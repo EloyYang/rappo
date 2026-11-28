@@ -438,4 +438,15 @@ div.ks-section-head { cursor: default; }
 .sp-memo-form .sp-memo-field { margin-bottom: 12px; }
 .sp-memo-form .sp-memo-label { font-weight: 600; font-size: 13px; margin-bottom: 4px; }
 .sp-memo-form .sp-memo-hint { font-size: 11px; margin-top: 3px; }
+
+/* 📧 확인할 메일 */
+.rd-mail { align-items: flex-start; padding: 10px 0; }
+.rd-mail-main { flex: 1; min-width: 0; }
+.rd-mail-top { display: flex; gap: 8px; align-items: baseline; }
+.rd-mail-from { font-weight: 700; }
+.rd-mail-when { color: var(--text-faint); font-size: 11.5px; }
+.rd-mail-subj { margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rd-mail-why { margin-top: 3px; color: var(--text-accent); font-size: 12.5px; }
+.rd-mail-act { display: flex; gap: 6px; flex: none; }
+.rd-mail-act button { font-size: 12px; padding: 2px 10px; }
 .sp-memo-form input { width: 100%; }
