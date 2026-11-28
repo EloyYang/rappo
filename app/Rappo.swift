@@ -178,6 +178,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     var setupWC: SetupWindow?
 
+    // MARK: 서버 모드 — 이 맥이 볼트를 들고, 다른 기기는 브라우저로 접속 (server.sh → server.py)
+    let serverItem = NSMenuItem(title: "다른 기기에서 접속 허용", action: #selector(toggleServer), keyEquivalent: "")
+    let serverAddrItem = NSMenuItem(title: "", action: #selector(copyServerAddress), keyEquivalent: "")
+    let serverOpenItem = NSMenuItem(title: "브라우저에서 라포 웹 열기", action: #selector(openServerPage), keyEquivalent: "")
+    var server: Process?
+    var serverTail = ""
+    var serverStopping = false
+    let serverPort = 8790
+
     // 코드 폴더: install.sh 로 만든 앱은 Info.plist 의 CNCodeDir, dmg 로 받은 앱은 앱 안의 코드를
     // ~/Library/Application Support/Rappo/code 로 옮겨 쓴다 (새 버전 앱이면 코드만 바꾸고 config.sh·state 는 그대로)
     static var supportCode: String {
@@ -222,6 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         startServices()
+        if UserDefaults.standard.bool(forKey: "serverOn") { startServer() }
     }
 
     // AI·보기만 맥에서 앱을 열면: 할 일이 없다고 알려 주고 끈다 (정리하기로 바꾸려면 다시 설치)
@@ -359,6 +369,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("지금 정리하기", #selector(runNow), "r")
         add("옵시디언에서 라포 홈 열기", #selector(openDashboard), "d")
         menu.addItem(.separator())
+        serverItem.target = self
+        menu.addItem(serverItem)
+        serverAddrItem.target = self
+        serverAddrItem.isHidden = true
+        menu.addItem(serverAddrItem)
+        serverOpenItem.target = self
+        serverOpenItem.isHidden = true
+        menu.addItem(serverOpenItem)
+        menu.addItem(.separator())
         add("설정…", #selector(openSettings), ",")
         add("Rappo 종료", #selector(quit), "q")
         item.menu = menu
@@ -397,6 +416,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         for (i, m) in dayItems.enumerated() { menu.insertItem(m, at: 1 + i) }
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        refreshServerMenu()
     }
 
     func setIcon(busy: Bool) {
@@ -850,7 +870,127 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func quit() {
         running?.terminate()
+        stopServer()
         NSApp.terminate(nil)
+    }
+
+
+    // MARK: - 서버 모드
+
+    func refreshServerMenu() {
+        let on = server?.isRunning == true
+        serverItem.state = on ? .on : .off
+        serverAddrItem.isHidden = !on
+        serverOpenItem.isHidden = !on
+        if on {
+            let addr = AppDelegate.lanAddresses().first.map { "http://\($0):\(serverPort)" } ?? "http://127.0.0.1:\(serverPort)"
+            serverAddrItem.title = "    \(addr)  — 눌러서 주소 복사"
+            serverAddrItem.toolTip = "같은 Wi-Fi(또는 Tailscale)의 다른 맥·아이패드·폰 브라우저에서 이 주소를 열고, 아이디·비밀번호로 로그인해요."
+            serverAddrItem.representedObject = addr
+        }
+    }
+
+    @objc func toggleServer() {
+        if server?.isRunning == true {
+            UserDefaults.standard.set(false, forKey: "serverOn")
+            stopServer()
+        } else {
+            UserDefaults.standard.set(true, forKey: "serverOn")
+            startServer()
+            // 처음이면(계정 없음) 이 맥 브라우저에서 계정 만들기 화면을 연다
+            let users = codeDir + "/state/server-users.json"
+            if !FileManager.default.fileExists(atPath: users) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.openServerPage() }
+            }
+        }
+        refreshServerMenu()
+    }
+
+    func startServer() {
+        if server?.isRunning == true { return }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.arguments = [codeDir + "/server.sh"]
+        p.currentDirectoryURL = URL(fileURLWithPath: codeDir)
+        p.environment = ProcessInfo.processInfo.environment.merging(s.env) { $1 }
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = pipe
+        serverTail = ""
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let d = h.availableData
+            guard !d.isEmpty, let t = String(data: d, encoding: .utf8) else { return }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.serverTail = String((self.serverTail + t).suffix(1500))
+            }
+        }
+        p.terminationHandler = { [weak self] proc in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                pipe.fileHandleForReading.readabilityHandler = nil
+                self.server = nil
+                self.refreshServerMenu()
+                if !self.serverStopping {
+                    UserDefaults.standard.set(false, forKey: "serverOn")
+                    let why = self.serverTail.contains("Address already in use") ? "포트 \(self.serverPort) 을 다른 프로그램이 쓰고 있어요." : String(self.serverTail.suffix(400))
+                    self.alert("Rappo 서버가 멈췄어요", why.isEmpty ? "로그가 없어요 (종료 코드 \(proc.terminationStatus))" : why)
+                }
+                self.serverStopping = false
+            }
+        }
+        do {
+            serverStopping = false
+            try p.run()
+            server = p
+        } catch {
+            alert("Rappo 서버를 켜지 못했어요", error.localizedDescription)
+        }
+        refreshServerMenu()
+    }
+
+    func stopServer() {
+        guard let p = server, p.isRunning else { server = nil; return }
+        serverStopping = true
+        p.terminate()          // server.py 가 SIGTERM 을 받으면 띄워 둔 로컬 모델도 함께 내린다
+        server = nil
+    }
+
+    @objc func copyServerAddress() {
+        guard let a = serverAddrItem.representedObject as? String else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(a, forType: .string)
+        notify("주소를 복사했어요", "\(a) — 다른 기기 브라우저에 붙여 넣으세요", header: "Rappo 서버")
+    }
+
+    @objc func openServerPage() {
+        NSWorkspace.shared.open(URL(string: "http://127.0.0.1:\(serverPort)/")!)
+    }
+
+    // 이 맥의 사설망 주소 (같은 Wi-Fi 192.168.x · 10.x · 172.16-31.x, Tailscale 100.64-127.x)
+    static func lanAddresses() -> [String] {
+        var out: [String] = []
+        var ifa: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifa) == 0, let first = ifa else { return out }
+        defer { freeifaddrs(ifa) }
+        for ptr in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let i = ptr.pointee
+            guard let sa = i.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET), (Int32(i.ifa_flags) & IFF_UP) != 0 else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(sa, socklen_t(sa.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                let a = String(cString: host)
+                let o = a.split(separator: ".").compactMap { Int($0) }
+                guard o.count == 4 else { continue }
+                let priv = o[0] == 10 || (o[0] == 192 && o[1] == 168) || (o[0] == 172 && (16...31).contains(o[1])) || (o[0] == 100 && (64...127).contains(o[1]))
+                if priv && !out.contains(a) { out.append(a) }
+            }
+        }
+        // 집·사무실 네트워크(192.168 · 10 · 172) 먼저, Tailscale(100.x) 은 뒤에
+        return out.sorted { ($0.hasPrefix("100.") ? 1 : 0) < ($1.hasPrefix("100.") ? 1 : 0) }
+    }
+
+    func applicationWillTerminate(_ n: Notification) {
+        stopServer()
     }
 
     func alert(_ title: String, _ text: String) {
