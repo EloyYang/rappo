@@ -187,12 +187,12 @@ async function homePage() {
   } }, icon(next === '진행 중' ? 'arrow' : 'check', 13));
   const paraRow = (it, kind) => {
     const doing = it.status === '진행 중';
-    const ctx = [...(it.projects || []), ...(it.areas || [])][0] || '';
     return h('div', { cls: 'row click', onclick: () => openNote('vault:' + it.path) },
       h('span', { cls: 'pill ' + (doing ? 'blue' : 'amber') }, doing ? '진행 중' : '시작 전'),
-      h('div', { cls: 't2' }, h('div', { cls: 'a' }, it.name), ctx ? h('div', { cls: 'b' }, ctx) : null),
-      it.end && kind === 'note' ? dday(it.end) : kind === 'project' && it.progress !== null && it.progress !== undefined ? h('span', { cls: 'm' }, `${it.progress}%`) : null,
-      step(it, doing ? (kind === 'project' ? '완료' : '완료') : '진행 중'));
+      h('div', { cls: 't2 stacked' }, h('div', { cls: 'a' }, it.name,
+          kind === 'project' && it.progress !== null && it.progress !== undefined ? h('span', { cls: 'm', style: 'margin-left:6px' }, `${it.progress}%`) : null),
+        propChips(it, kind, saveNote(it))),
+      step(it, doing ? '완료' : '진행 중'));
   };
   const pnotes = PA ? [...PA.board['진행 중'], ...PA.board['시작 전']] : [];
   const pprojs = PA ? [...PA.doing, ...PA.backlog] : [];
@@ -214,7 +214,7 @@ async function homePage() {
       h('button', { cls: 'btn', onclick: () => toggleAI(true) }, icon('spark', 14), 'AI 에게 묻기', h('kbd', {}, '⌘J')), h('button', { cls: 'btn pri', onclick: newTask }, icon('plus', 14), '할 일', h('kbd', {}, 'N'))),
     kpis,
     h('div', { cls: 'mt' }), await calendarCard(false),
-    h('div', { cls: 'grid g21 mt' }, tasksCard, h('div', { cls: 'stack' }, notesCard, projCard)),
+    h('div', { cls: 'grid g3 mt home3' }, tasksCard, notesCard, projCard),
     h('div', { cls: 'grid g3 mt' }, recentCard, mailCard, spendCard)];
 }
 
@@ -266,15 +266,113 @@ function whoInput(value) {
   return { el: wrap, input: inp };
 }
 
+// ---------- 속성 칩: 마감 · 프로젝트 · 영역 · 누구와 — 눌러서 바로 고치기, 없으면 + 로 넣기 ----------
+let paraNamesCache = null;
+async function paraNames() { if (!paraNamesCache) paraNamesCache = await api('/api/paranames').catch(() => ({ areas: [], projects: [] })); return paraNamesCache; }
+const PROP = {
+  end: { label: '마감', icon: 'calendar' },
+  project: { label: '프로젝트', icon: 'flag', cls: 'violet' },
+  area: { label: '영역', icon: 'layers', cls: '' },
+  with: { label: '누구와', icon: 'user', cls: 'blue' },
+};
+// it: { end, projects, areas, with } · kind: 'task' | 'note' | 'project' · save(setObj) → Promise
+function propChips(it, kind, save) {
+  const box = h('div', { cls: 'chipline', onclick: (e) => e.stopPropagation() });
+  const keys = kind === 'project' ? ['end', 'area', 'with'] : ['end', 'project', 'area', 'with'];
+  const vals = { end: it.end ? [it.end] : [], project: it.projects || [], area: it.areas || [], with: it.with || [] };
+  const missing = keys.filter((k) => !vals[k].length);
+  for (const k of keys) {
+    const P = PROP[k], v = vals[k];
+    const open = (e) => { e.stopPropagation(); propPop(e.currentTarget, k, v, kind, save); };
+    if (!v.length) continue;
+    if (k === 'end') {
+      const n = daysTo(it.end), done = it.status === 'x' || it.status === '완료';
+      box.append(h('button', { cls: 'pchip ' + (done ? '' : n < 0 ? 'red' : n <= 3 ? 'amber' : ''), onclick: open, title: `마감 ${it.end} — 눌러서 바꾸기` },
+        icon('calendar', 10), done ? it.end.slice(5).replace('-', '/') : n < 0 ? `${-n}일 지남` : n === 0 ? '오늘' : `D-${n}`));
+    } else for (const x of v) box.append(h('button', { cls: 'pchip ' + P.cls, onclick: open, title: `${P.label} — 눌러서 바꾸기` }, icon(P.icon, 10), x));
+  }
+  // 없는 속성: + 하나 → 넣을 속성 고르기
+  if (missing.length) box.append(h('button', { cls: 'pchip add', title: `속성 넣기: ${missing.map((k) => PROP[k].label).join(' · ')}`, onclick: (e) => {
+    e.stopPropagation();
+    const anchor = e.currentTarget;
+    document.querySelector('.pop')?.remove();
+    const menu = h('div', { cls: 'pop menu' }, h('div', { cls: 'pop-t' }, '속성 넣기'), ...missing.map((k) => h('div', { cls: 'sg-it', onmousedown: (ev) => { ev.preventDefault(); menu.remove(); propPop(anchor, k, [], kind, save); } },
+      h('span', { cls: 'li-ic', style: 'width:20px;height:20px' }, icon(PROP[k].icon, 11)), h('span', { cls: 't' }, PROP[k].label))));
+    document.body.append(menu);
+    const r = anchor.getBoundingClientRect();
+    menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+    menu.style.top = (r.bottom + 6 + menu.offsetHeight > window.innerHeight ? r.top - menu.offsetHeight - 6 : r.bottom + 6) + 'px';
+    const off = (ev) => { if (!menu.contains(ev.target)) { menu.remove(); document.removeEventListener('mousedown', off, true); } };
+    setTimeout(() => document.addEventListener('mousedown', off, true), 0);
+  } }, icon('plus', 10), vals.end.length + vals.project.length + vals.area.length + vals.with.length ? '' : '속성'));
+  return box;
+}
+// 작은 창: 마감은 날짜, 나머지는 여러 개 고르기(지우기 ×, 찾아서 넣기, 없는 이름은 새로)
+async function propPop(anchor, k, current, kind, save) {
+  document.querySelector('.pop')?.remove();
+  const P = PROP[k];
+  const pop = h('div', { cls: 'pop', onclick: (e) => e.stopPropagation() });
+  const close = () => { pop.remove(); document.removeEventListener('mousedown', outside, true); document.removeEventListener('keydown', esc); };
+  const outside = (e) => { if (!pop.contains(e.target)) close(); };
+  const esc = (e) => { if (e.key === 'Escape') close(); };
+  const commit = async (set) => { try { await save(set); toast(`${P.label} 바꿨어요 — 메인 맥에 저장`); close(); render(); } catch (x) { toast(x.message); } };
+  if (k === 'end') {
+    const d = h('input', { type: 'date', value: current[0] || '' });
+    pop.append(h('div', { cls: 'pop-t' }, icon('calendar', 12), P.label), d,
+      h('div', { cls: 'pop-foot' }, current.length ? h('button', { cls: 'btn sm ghost', onclick: () => commit({ end: '' }) }, '지우기') : null, h('span', { style: 'flex:1' }),
+        h('button', { cls: 'btn sm pri', onclick: () => commit({ end: d.value }) }, '저장')));
+    d.addEventListener('keydown', (e) => { if (e.key === 'Enter') commit({ end: d.value }); });
+  } else {
+    let vals = [...current];
+    const opts = k === 'with' ? (await peopleList()).map((p) => ({ name: p.name, sub: p.sub })) : ((await paraNames())[k === 'project' ? 'projects' : 'areas'] || []).map((n) => ({ name: n }));
+    const tags = h('div', { cls: 'pop-tags' });
+    const inp = h('input', { placeholder: `${P.label} 찾기 · 한 글자만 쳐도 돼요`, autocomplete: 'off' });
+    const list = h('div', { cls: 'pop-list' });
+    let sel = 0, shown = [];
+    const drawTags = () => tags.replaceChildren(...(vals.length ? vals.map((v) => h('span', { cls: 'pchip ' + (P.cls || '') }, icon(P.icon, 10), v,
+      h('button', { cls: 'x', 'aria-label': `${v} 빼기`, onclick: () => { vals = vals.filter((x) => x !== v); drawTags(); drawList(); } }, icon('x', 9)))) : [h('span', { cls: 'm' }, '없음')]));
+    const drawList = () => {
+      const q = inp.value.trim();
+      shown = opts.filter((o) => !vals.includes(o.name) && matchName(o.name, q)).slice(0, 7);
+      if (q && !opts.some((o) => o.name === q) && !vals.includes(q)) shown.push({ name: q, add: true });
+      sel = Math.min(sel, Math.max(0, shown.length - 1));
+      list.replaceChildren(...shown.map((o, i) => h('div', { cls: 'sg-it' + (i === sel ? ' on' : ''), onmousedown: (e) => { e.preventDefault(); pick(o); } },
+        o.add ? h('span', { cls: 'ic c-accent', style: 'width:18px;height:18px' }, icon('plus', 10)) : k === 'with' ? avatar(o.name, 'sm') : h('span', { cls: 'li-ic', style: 'width:18px;height:18px' }, icon(P.icon, 10)),
+        h('span', { cls: 't' }, o.add ? `새로: ${o.name}` : o.name), o.sub ? h('span', { cls: 'm' }, o.sub) : null)));
+    };
+    const pick = (o) => { if (!vals.includes(o.name)) vals.push(o.name); inp.value = ''; sel = 0; drawTags(); drawList(); inp.focus(); };
+    inp.addEventListener('input', () => { sel = 0; drawList(); });
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(sel + 1, shown.length - 1); drawList(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(sel - 1, 0); drawList(); }
+      else if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); if (shown[sel] && inp.value.trim()) pick(shown[sel]); else commit({ [k]: vals }); }
+      else if (e.key === 'Backspace' && !inp.value && vals.length) { vals.pop(); drawTags(); drawList(); }
+    });
+    drawTags(); drawList();
+    pop.append(h('div', { cls: 'pop-t' }, icon(P.icon, 12), P.label, k === 'with' ? h('span', { cls: 'm', style: 'margin-left:auto' }, '연락처에서 고르기') : null), tags, inp, list,
+      h('div', { cls: 'pop-foot' }, h('span', { cls: 'm' }, '↵ 저장 · esc 닫기'), h('span', { style: 'flex:1' }), h('button', { cls: 'btn sm', onclick: close }, '취소'),
+        h('button', { cls: 'btn sm pri', onclick: () => commit({ [k]: vals }) }, '저장')));
+    setTimeout(() => inp.focus(), 0);
+  }
+  document.body.append(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)) + 'px';
+  pop.style.top = (r.bottom + 6 + pop.offsetHeight > window.innerHeight ? Math.max(8, r.top - pop.offsetHeight - 6) : r.bottom + 6) + 'px';
+  setTimeout(() => { document.addEventListener('mousedown', outside, true); document.addEventListener('keydown', esc); }, 0);
+  pop.querySelector('input')?.focus();
+}
+const saveTask = (t) => (set) => api(`/api/tasks/${t.key}/props`, { method: 'POST', body: { set } });
+const saveNote = (it) => (set) => api('/api/note/props', { method: 'POST', body: { path: 'vault:' + it.path, set } });
+
 // ---------- ✅ 할 일 ----------
 function taskRow(t, compact) {
   const cb = h('input', { type: 'checkbox', checked: t.status === 'x', 'aria-label': '끝냄',
     onchange: async () => { await api(`/api/tasks/${t.key}`, { method: 'POST', body: { status: cb.checked ? 'x' : ' ' } }); toast(cb.checked ? '끝냈어요' : '되돌렸어요'); render(); } });
-  const meta = [t.who, SRC[t.src] || '', t.ctx || ''].filter(Boolean).join(' · ');
+  const meta = [SRC[t.src] || '', t.ctx || '', t.time && t.due ? `⏰ ${t.time}` : ''].filter(Boolean).join(' · ');
+  const whos = (t.who ? t.who.split(/\s*,\s*/) : t.noteWith || []).filter(Boolean);
   const row = h('div', { cls: 'row' + (t.status !== ' ' ? ' done' : '') }, cb, h('span', { cls: 'prio ' + PRIO_CLS[t.prio], title: `우선순위 ${t.prio || '보통'}` }),
-    h('div', { cls: 't2 click', title: '눌러서 노트 열기 · 고치기', onclick: () => openTaskNote(t) }, h('div', { cls: 'a' }, t.text), meta ? h('div', { cls: 'b' }, meta) : null),
-    h('span', { cls: 'tchips' }, ...(t.projects || []).map((x) => h('span', { cls: 'pill violet ip' }, icon('flag', 10), x)), ...(t.areas || []).map((x) => h('span', { cls: 'pill ip' }, icon('layers', 10), x))),
-    t.time && t.due ? h('span', { cls: 'm' }, t.time) : null, t.due ? (t.status === ' ' ? dday(t.due) : h('span', { cls: 'm' }, t.due.slice(5))) : null);
+    h('div', { cls: 't2 click stacked', title: '눌러서 노트 열기 · 고치기', onclick: () => openTaskNote(t) }, h('div', { cls: 'a' }, t.text), meta ? h('div', { cls: 'b' }, meta) : null,
+      propChips({ end: t.due, projects: t.projects, areas: t.areas, with: whos, status: t.status }, 'task', saveTask(t))));
   if (!compact && t.status === ' ') {
     const sel = h('select', { 'aria-label': '우선순위', onchange: async () => { await api(`/api/tasks/${t.key}`, { method: 'POST', body: { prio: sel.value } }); render(); } },
       ['높음', '보통', '낮음'].map((p) => h('option', { value: p, selected: (t.prio || '보통') === p }, p)));

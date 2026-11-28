@@ -412,3 +412,30 @@ b.neg { color: var(--green); }
 .icon-btn.step { width: 24px; height: 24px; border: 1px solid var(--line); border-radius: 7px; opacity: .7; }
 .row:hover .icon-btn.step { opacity: 1; border-color: var(--line2); }
 .icon-btn.step:hover { color: var(--ac-tx); border-color: var(--ac); }
+
+/* 속성 칩 */
+.t2.stacked { display: flex; flex-direction: column; align-items: stretch; gap: 2px; }
+.t2.stacked .a { max-width: 100%; }
+.chipline { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.pchip { display: inline-flex; align-items: center; gap: 4px; font: 550 11px/1.3 inherit; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--line); background: var(--soft); color: var(--tx2); cursor: pointer; max-width: 160px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pchip:hover { border-color: var(--ac); color: var(--tx); }
+.pchip.violet { background: var(--violet-soft); color: var(--violet); border-color: transparent; }
+.pchip.blue { background: var(--blue-soft); color: var(--blue); border-color: transparent; }
+.pchip.red { background: var(--red-soft); color: var(--red); border-color: transparent; }
+.pchip.amber { background: var(--amber-soft); color: var(--amber); border-color: transparent; }
+.pchip.add { border-style: dashed; background: none; color: var(--mu); opacity: .55; }
+.row:hover .pchip.add, .pchip.add:focus { opacity: 1; }
+.pop.menu { width: 180px; }
+.pchip .x { border: 0; background: none; color: inherit; padding: 0 0 0 2px; display: grid; place-items: center; cursor: pointer; opacity: .7; }
+.pchip .x:hover { opacity: 1; }
+.home3 .card { display: flex; flex-direction: column; }
+.home3 .row { align-items: flex-start; }
+.home3 .row > input[type=checkbox], .home3 .row > .prio, .home3 .row > .pill, .home3 .row > .icon-btn.step { margin-top: 2px; }
+/* 작은 창 */
+.pop { position: fixed; z-index: 40; width: 300px; background: var(--glass); backdrop-filter: blur(36px) saturate(170%); -webkit-backdrop-filter: blur(36px) saturate(170%); border: 1px solid var(--line2); border-radius: 12px; padding: 10px; box-shadow: 0 18px 50px rgba(0,0,0,.45); display: flex; flex-direction: column; gap: 8px; animation: pop .12s ease-out; }
+.pop-t { display: flex; align-items: center; gap: 6px; font-weight: 650; font-size: 12px; color: var(--tx2); }
+.pop-tags { display: flex; flex-wrap: wrap; gap: 4px; min-height: 22px; }
+.pop-tags .pchip { max-width: 220px; }
+.pop input { width: 100%; }
+.pop-list { display: flex; flex-direction: column; max-height: 220px; overflow: auto; }
+.pop-foot { display: flex; align-items: center; gap: 6px; }

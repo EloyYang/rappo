@@ -621,12 +621,12 @@ def frontmatter(p: Path) -> tuple[dict, list]:
     return fm, todos
 
 
-def link_names(v) -> list[str]:
+def link_names(v, alias: bool = False) -> list[str]:
     out = []
     for x in (v if isinstance(v, list) else [v] if v else []):
         x = str(x).strip()
-        m = re.match(r"^\[\[([^\]|#]+)", x)
-        x = (m.group(1) if m else x).split("/")[-1].strip()
+        m = re.match(r"^\[\[([^\]|#]+)(?:\|([^\]]+))?", x)
+        x = ((m.group(2) if alias and m.group(2) else m.group(1)) if m else x).split("/")[-1].strip()
         if x:
             out.append(unicodedata.normalize("NFC", x))
     return out
@@ -675,6 +675,7 @@ def para_items() -> list[dict]:
         items.append({"path": rel, "name": unicodedata.normalize("NFC", p.stem), "type": str(fm.get("type") or ""),
                       "status": str(fm.get("status") or ""), "end": str(fm.get("end") or "")[:10],
                       "created": _cts(fm, p), "areas": link_names(fm.get("area")), "projects": link_names(fm.get("project")),
+                      "with": link_names(fm.get("with"), alias=True),
                       "open": sum(1 for st, _ in todos if st == " "), "done": sum(1 for st, _ in todos if st != " "),
                       "next": next((t for st, t in todos if st == " "), ""), "dashboard": dash,
                       "pins": [t.replace("#대시보드", "").strip() for st, t in todos if st == " " and (dash or "#대시보드" in t)][:12]})
@@ -742,7 +743,7 @@ def para() -> dict:
 
     checklist = [{"path": i["path"], "name": i["name"], "tasks": i["pins"]} for i in items if i["pins"]]
 
-    keys = ("path", "name", "type", "status", "end", "created", "areas", "projects", "progress", "noteCount",
+    keys = ("path", "name", "type", "status", "end", "created", "areas", "projects", "with", "progress", "noteCount",
             "nextTodo", "active", "open", "openTasks", "lastInput", "d")
     slim = lambda xs, n=60: [{k: x.get(k) for k in keys if k in x} for x in xs[:n]]
     return {"today": tds,
@@ -997,6 +998,15 @@ def set_props(d: dict) -> dict:
                 name = safe_name(d[k])
                 now = link_names(fm.get(k))
                 up[k] = wiki([name] + [n for n in now if n != name])
+        # 바꾸기(set): 목록을 통째로 — 화면의 속성 칩에서 고칠 때
+        st_ = d.get("set") or {}
+        for k in ("area", "project"):
+            if k in st_:
+                up[k] = wiki([x for x in (st_[k] or []) if safe_name(x)])
+        if "with" in st_:
+            up["with"] = [contact_link(safe_name(x)) or f"[[{safe_name(x)}]]" for x in (st_["with"] or []) if safe_name(x)]
+        if "end" in st_:
+            up["end"] = st_["end"] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(st_["end"] or "")) else ""
         if not up:
             raise ValueError("바꿀 것이 없어요")
         new = fm_set(cur, up)
@@ -1111,8 +1121,10 @@ def make_task_note(t: dict) -> str:
     while find_note(name):
         name, n = f"{base} ({n})", n + 1
     who = t.get("who") or ""
-    wl = contact_link(who) if who else ""
-    with_ = f'with:\n  - "{wl}"\n' if wl else ""
+    names = [w.strip() for w in re.split(r"\s*,\s*", who) if w.strip()]
+    links = [contact_link(w) or f"[[{safe_name(w)}]]" for w in names]
+    wl = ", ".join(links)
+    with_ = ("with:\n" + "".join(f'  - "{x}"\n' for x in links)) if links else ""
     body = (f"---\ntype: note\nstatus: 시작 전\narea: []\nproject: []\n{with_}end: {t.get('due') or ''}\ncreated: {date.today()}\ntags: [할일]\n---\n"
             f"## 할 일\n- [ ] {t['text']}\n\n" + (f"- 누구와: {wl or who}\n" if who else "") + (f"- 무슨 일: {t['ctx']}\n" if t.get("ctx") else "")
             + (f"- 출처: {t['link']}\n" if t.get("link") else "") + "- 할 일 목록: [[할 일]]\n\n## 메모\n\n")
@@ -1136,9 +1148,27 @@ def tasks_with_notes() -> list[dict]:
                 for t in want.pop(nm):
                     t["projects"], t["areas"] = link_names(fm.get("project")), link_names(fm.get("area"))
                     t["noteStatus"] = str(fm.get("status") or "")
+                    t["noteWith"] = link_names(fm.get("with"), alias=True)
                 if not want:
                     break
     return ts
+
+
+def task_props(key: str, d: dict) -> dict:
+    """할 일 속성 칩에서 고치기: 누구와 · 마감은 할 일 줄(+ 이어진 노트), 프로젝트 · 영역은 이어진 노트(없으면 만들어서)."""
+    st = d.get("set") or {}
+    line_ch = {}
+    if "with" in st:
+        line_ch["who"] = ", ".join(safe_name(x) for x in (st["with"] or []) if safe_name(x))
+    if "end" in st:
+        line_ch["due"] = st["end"] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(st["end"] or "")) else ""
+    if line_ch:
+        update_task(key, line_ch)
+    note_set = {k: st[k] for k in ("area", "project", "with", "end") if k in st}
+    if note_set and ("area" in st or "project" in st or any(t["key"] == key and t["note"] for t in load_tasks())):
+        path = task_note(key)["path"]
+        set_props({"path": path, "set": note_set})
+    return {"ok": True}
 
 
 def task_note(key: str) -> dict:
@@ -1519,6 +1549,9 @@ class H(BaseHTTPRequestHandler):
                 return self.json(add_task(self.body()), 201)
             if u.path == "/api/person/new":
                 return self.json(new_person(self.body()), 201)
+            m = re.fullmatch(r"/api/tasks/([\w-]+)/props", u.path)
+            if m:
+                return self.json(task_props(m.group(1), self.body()))
             m = re.fullmatch(r"/api/tasks/([\w-]+)/note", u.path)
             if m:
                 return self.json(task_note(m.group(1)))
