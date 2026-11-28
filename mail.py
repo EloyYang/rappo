@@ -236,12 +236,29 @@ def _save_note(root: Path, thread: list[dict], new: list[dict]) -> tuple[str, st
     return name, head
 
 
+def accounts_line(rows: list[dict]) -> str:
+    """계정마다 최근 메일 수 (로그용 — 주소는 남기지 않고 메일 서비스 이름만)"""
+    acc: dict = {}
+    for m in rows:
+        host = m["box"].split("/")[2] if m["box"].count("/") >= 2 else m["box"]
+        a = acc.setdefault(host, {"n": 0, "sent": 0, "dom": set()})
+        a["n"] += 1
+        if m["sent"]:
+            a["sent"] += 1
+            if "@" in m["from"]:
+                a["dom"].add(m["from"].split("@")[1])
+    parts = [f"{'·'.join(sorted(a['dom'])) or '보낸 메일 없음'} {a['n']}통(보낸 {a['sent']})" for a in acc.values()]
+    return f"최근 {MAIL_DAYS}일 계정 {len(acc)}개 — " + (" / ".join(parts) or "메일 없음")
+
+
 def from_mail(root: Path, state_path: Path, limit: int = MAX_THREADS) -> int:
     """새로 온 메일에서만 할 일 찾기. 메일 앱이 없거나 권한이 없으면 조용히 0."""
     if os.environ.get("RAPPO_MAIL", "1").strip() in ("0", "n", "no", "off"):
         return 0
     db = envelope_index()
     if not db:
+        why = "전체 디스크 접근 권한이 없어요" if MAIL_ROOT.exists() and not os.access(MAIL_ROOT, os.R_OK) else "메일 앱에 받은 메일이 없어요"
+        print(f"  메일: 읽지 못함 — {why}", flush=True)
         return 0
     now = datetime.now()
     since = now - timedelta(days=MAIL_DAYS)
@@ -250,6 +267,7 @@ def from_mail(root: Path, state_path: Path, limit: int = MAX_THREADS) -> int:
     except Exception as e:
         print(f"  ! 메일 읽기 실패: {e}", file=sys.stderr)
         return 0
+    print("  메일: " + accounts_line(rows), flush=True)
     st = tasks.load_state(state_path)
     seen: dict = st.setdefault("mseen", {})       # {메일 열쇠: 날짜}
     mine = {m["from"] for m in rows if m["sent"] and m["from"]}
