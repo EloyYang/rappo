@@ -307,7 +307,8 @@ def _mail(m: dict) -> dict:
     return {"id": str(m.get("id", "")), "when": str(m.get("when", ""))[:16], "name": nm.split("<")[0].strip() or nm,
             "subject": str(m.get("subject", "")), "why": str(m.get("why", "")), "snippet": str(m.get("snippet", ""))[:600],
             "task": str(m.get("task", "")), "due": str(m.get("due", "")), "bulk": bool(m.get("bulk")),
-            "read": bool(m.get("read", True)), "replied": bool(m.get("replied"))}
+            "read": bool(m.get("read", True)), "replied": bool(m.get("replied")),
+            "link": str(m.get("link", "")) if str(m.get("link", "")).startswith("message://") else ""}
 
 
 def mails() -> dict:
@@ -317,6 +318,90 @@ def mails() -> dict:
     items = [_mail(m) for m in d.get("items", []) if m.get("id") not in done]
     recent = [_mail(m) for m in d.get("recent", [])]
     return {"items": items, "recent": recent, "updated": d.get("updated", "")}
+
+
+# ---------- 메일 본문 · 요약 ----------
+# 본문은 메인 맥의 메일 앱 데이터에서 그때그때 읽는다 (전체 디스크 접근 권한이 있는 Rappo 가 서버를 켰을 때만 됨).
+# 못 읽으면 앞부분 + '메일 앱에서 열기'(message:// 링크 — 같은 계정이 있는 맥·아이폰의 메일 앱에서 열림).
+BODY_CACHE: dict[str, dict] = {}
+MAIL_LOCK = threading.Lock()
+
+
+def _clean_full(body: str, mx: int = 20000) -> str:
+    sys.path.insert(0, str(HERE))
+    import mail as M
+    out = []
+    for line in (body or "").replace("\r", "").split("\n"):
+        if M.QUOTE_START.match(line) or line.strip() in ("--", "-- "):
+            break
+        out.append(line.rstrip())
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()[:mx]
+
+
+def mail_body(mid: str) -> dict:
+    """{"ok": True, "body": …} 또는 {"ok": False, "why": …}"""
+    if mid in BODY_CACHE:
+        return BODY_CACHE[mid]
+    sys.path.insert(0, str(HERE))
+    try:
+        import mail as M
+    except Exception as e:
+        return {"ok": False, "why": f"메일 모듈을 불러오지 못했어요: {e}"}
+    with MAIL_LOCK:
+        try:
+            db = M.envelope_index()
+        except Exception:
+            db = None
+        if not db:
+            return {"ok": False, "why": "이 서버는 메일 앱 데이터를 읽을 권한이 없어요 (Rappo 메뉴바에서 서버를 켜면 읽을 수 있어요)."}
+        try:
+            rows = M.list_recent(db, datetime.now() - timedelta(days=60))
+            m = next((r for r in rows if M._key(r) == mid), None)
+            if not m:
+                return {"ok": False, "why": "메일 앱에서 이 메일을 찾지 못했어요 (지워졌거나 60일보다 오래됨)."}
+            files = M._emlx_index(db, {m["id"]})
+            if m["id"] not in files:
+                body = m.get("summary") or ""
+                res = {"ok": bool(body), "body": body, "partial": True,
+                       "why": "" if body else "본문 파일이 아직 내려받아지지 않았어요."}
+            else:
+                info = M.read_emlx(files[m["id"]])
+                res = {"ok": True, "body": _clean_full(info.get("body") or ""), "to": info.get("to", [])}
+        except Exception as e:
+            return {"ok": False, "why": f"메일을 읽다가 문제가 생겼어요: {str(e)[:120]}"}
+    if res.get("ok"):
+        BODY_CACHE[mid] = res
+    return res
+
+
+def mail_summary(mid: str) -> dict:
+    """로컬 AI 요약 (한 번 만든 것은 state/mail-summaries.json 에 두고 다시 씀)."""
+    cache = _rw("mail-summaries.json")
+    if mid in cache:
+        return {"summary": cache[mid], "cached": True}
+    m = next((x for x in mails()["items"] + mails()["recent"] if x["id"] == mid), None)
+    if not m:
+        raise KeyError(mid)
+    b = mail_body(mid)
+    text = b["body"] if b.get("ok") else m["snippet"]
+    if not text.strip():
+        return {"summary": "", "cached": False}
+    sys.path.insert(0, str(HERE))
+    import llm
+    if not llm.local_up():
+        raise RuntimeError("메인 맥의 로컬 AI 가 준비되지 않았어요.")
+    prompt = ("다음 메일을 한국어로 요약해. 형식:\n- 핵심: 한두 문장\n- 요청·할 일: 나에게 바라는 것 (없으면 '없음')\n- 날짜·마감: 있으면 적기 (없으면 '없음')\n"
+              "추측하지 말고 메일에 있는 것만. 설명 없이 위 형식만.\n\n"
+              f"보낸 사람: {m['name']}\n제목: {m['subject']}\n받은 때: {m['when']}\n\n{text[:4000]}")
+    with AI_LOCK:
+        out = llm.local(prompt, max_tokens=400, temperature=0.1, timeout=300)
+    out = re.sub(r"\*\*(.+?)\*\*", r"\1", out).strip()
+    if out:
+        with ACC_LOCK:
+            c = _rw("mail-summaries.json")
+            c[mid] = out
+            _rw("mail-summaries.json", c)
+    return {"summary": out, "cached": False}
 
 
 def mail_hits(q: str, n: int = 10) -> list[dict]:
@@ -424,14 +509,15 @@ def recent(n: int = 8) -> list[dict]:
 
 
 def search(q: str, n: int = 30) -> list[dict]:
-    """노트 찾기: 문장 그대로 있으면 맨 앞, 아니면 낱말(조사 뗀)이 많이 들어간 노트 순. 질문처럼 써도 찾게."""
+    """찾기: 통화·카톡·회의 노트 + PARA 노트·프로젝트·영역·리소스·아카이브 + 메일.
+    문장 그대로 있으면 맨 앞, 아니면 낱말(조사 뗀)이 많이 들어간 순. 제목에 있으면 더 위로."""
     q = q.strip()
     if len(q) < 2:
         return []
     ql = q.lower()
     ws = [w.lower() for w in _words(q)] or [ql]
     hits = []
-    for p in notes():
+    for p, path, kind in all_docs():
         try:
             text = p.read_text(encoding="utf-8")
         except Exception:
@@ -441,17 +527,25 @@ def search(q: str, n: int = 30) -> list[dict]:
         got = [w for w in ws if w in low or w in name]
         if not exact and (not got or (len(ws) > 1 and len(got) < max(1, len(ws) - 1))):
             continue
-        key = ql if ql in low else next((w for w in got if w in low), "")
-        i = low.find(key) if key else -1
-        s0 = max(0, i - 40)
-        snip = re.sub(r"\s+", " ", text[s0:i + len(key) + 80]) if i >= 0 else ""
-        rel = rel_of(p)
-        info = note_info(p)
-        score = (2 if exact else 0) + len(got) + sum(1 for w in got if w in name)
-        hits.append((score, info["when"], {"path": rel, "title": info["title"], "kind": kind_of(rel), "snippet": snip}))
+        # 미리보기는 속성(---) 밖 본문에서
+        body = re.sub(r"^---\n[\s\S]*?\n---\n?", "", text)
+        blow = body.lower()
+        key = ql if ql in blow else next((w for w in got if w in blow), "")
+        i = blow.find(key) if key else -1
+        snip = re.sub(r"\s+", " ", body[max(0, i - 40):i + len(key) + 80] if i >= 0 else body[:120]).strip()
+        if path.startswith("vault:"):
+            fm, _ = frontmatter(p)
+            when = _cts(fm, p)
+            title = unicodedata.normalize("NFC", p.stem)
+            where = path[6:].rsplit("/", 1)[0]
+        else:
+            info = note_info(p)
+            when, title, where = info["when"], info["title"], ""
+        score = (3 if ql in name else 0) + (2 if exact else 0) + len(got) + sum(2 for w in got if w in name)
+        hits.append((score, when, {"path": path, "title": title, "kind": kind, "snippet": snip, "where": where}))
     hits.sort(key=lambda x: (x[0], x[1]), reverse=True)
     notes_ = [h for _, _, h in hits[:n]]
-    return sorted(mail_hits(q, 8) + notes_, key=lambda h: 0)[: n + 8]
+    return mail_hits(q, 8) + notes_
 
 
 def read_note(rel: str) -> dict:
@@ -536,6 +630,23 @@ def vault_notes():
         yield p, rel
 
 
+PARA_KIND = {"project": "project", "area": "area", "resource": "resource", "note": "pnote", "archive": "archive"}
+
+
+def all_docs():
+    """검색·AI 가 보는 노트 전부: (파일, API 경로, 종류). 통화기록 폴더 + 볼트의 PARA 노트."""
+    for p in notes():
+        rel = rel_of(p)
+        yield p, rel, kind_of(rel)
+    for p, rel in vault_notes():
+        if rel.startswith(BASE + "/"):
+            continue
+        fm, _ = frontmatter(p)
+        t = str(fm.get("type") or "")
+        kind = "archive" if rel.startswith("4. Archive/") else PARA_KIND.get(t, "note")
+        yield p, "vault:" + rel, kind
+
+
 def _cts(fm: dict, p: Path) -> str:
     c = str(fm.get("created") or "")[:10]
     return c if re.fullmatch(r"\d{4}-\d{2}-\d{2}", c) else datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d")
@@ -544,19 +655,29 @@ def _cts(fm: dict, p: Path) -> str:
 TODO_ST, CLOSED_ST = ("시작 전", "진행 중"), ("완료", "중단", "아카이브")
 
 
-def para() -> dict:
-    """PARA 대시보드: 진행 중 프로젝트(진척·다음 할 일) · 할 일 보드 · 마감 · 영역 · 최근 추가 · 인박스."""
+def para_items() -> list[dict]:
     items = []
     for p, rel in vault_notes():
         if rel.startswith(BASE + "/"):
             continue
         fm, todos = frontmatter(p)
+        dash = str(fm.get("dashboard", "")).lower() == "true"
         items.append({"path": rel, "name": unicodedata.normalize("NFC", p.stem), "type": str(fm.get("type") or ""),
                       "status": str(fm.get("status") or ""), "end": str(fm.get("end") or "")[:10],
                       "created": _cts(fm, p), "areas": link_names(fm.get("area")), "projects": link_names(fm.get("project")),
                       "open": sum(1 for st, _ in todos if st == " "), "done": sum(1 for st, _ in todos if st != " "),
-                      "next": next((t for st, t in todos if st == " "), "")})
-    td = date.today().isoformat()
+                      "next": next((t for st, t in todos if st == " "), ""), "dashboard": dash,
+                      "pins": [t.replace("#대시보드", "").strip() for st, t in todos if st == " " and (dash or "#대시보드" in t)][:12]})
+    return items
+
+
+def para() -> dict:
+    """PARA 대시보드 — 옵시디언 PARA 대시보드와 같은 순서·같은 기준:
+    숫자 칸 5개 → 할 일 보드 | 최근 추가 · 마감 일정 · 체크리스트 → 진행 중 프로젝트 → 영역 · 리소스 · 아카이브."""
+    items = para_items()
+    td = date.today()
+    tds = td.isoformat()
+    dd = lambda d: (date.fromisoformat(d) - td).days if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d or "") else None
     notes = [i for i in items if i["type"] == "note"]
     projects = [i for i in items if i["type"] == "project" and not i["path"].startswith("4. Archive/")]
     for pr in projects:
@@ -566,28 +687,62 @@ def para() -> dict:
         done = sum(1 for n in tracked if n["status"] == "완료") + pr["done"] + sum(n["done"] for n in mine)
         pr["progress"] = round(done / total * 100) if total else None
         pr["noteCount"] = len(mine)
+        pr["openTasks"] = pr["open"] + sum(n["open"] for n in mine)
         nx = sorted((n for n in mine if n["status"] in TODO_ST), key=lambda n: n["end"] or "9999")
         pr["nextTodo"] = nx[0]["name"] if nx else pr["next"]
         pr["last"] = max([pr["created"]] + [n["created"] for n in mine])
     doing = sorted((x for x in projects if x["status"] == "진행 중"), key=lambda x: x["last"], reverse=True)
-    waiting = sorted((x for x in projects if x["status"] in ("시작 안 함", "")), key=lambda x: x["last"], reverse=True)
-    board = {st: sorted((n for n in notes if n["status"] == st), key=lambda n: n["end"] or "9999") for st in TODO_ST}
-    dated = sorted((i for i in items if i["type"] in ("note", "project") and i["end"] and i["status"] not in CLOSED_ST
-                    and i["status"] != "메모용"), key=lambda i: i["end"])
+    backlog = sorted((x for x in projects if x["status"] == "시작 안 함"), key=lambda x: x["last"], reverse=True)
+    todos = [n for n in notes if n["status"] in TODO_ST]
+    two_weeks = (td - timedelta(days=14)).isoformat()
+    board = {
+        "시작 전": sorted((n for n in notes if n["status"] == "시작 전"), key=lambda n: n["end"] or "9999"),
+        "진행 중": sorted((n for n in notes if n["status"] == "진행 중"), key=lambda n: n["end"] or "9999"),
+        "완료": sorted((n for n in notes if n["status"] == "완료" and (n["end"] or n["created"]) >= two_weeks),
+                     key=lambda n: n["end"] or n["created"], reverse=True),
+    }
+    dated = [i for i in items if i["type"] in ("note", "project") and i["end"] and i["status"] not in CLOSED_ST and i["status"] != "메모용"]
+    for i in dated:
+        i["d"] = dd(i["end"])
+    dated = [i for i in dated if i["d"] is not None]
+    overdue = sorted((i for i in dated if i["d"] < 0), key=lambda i: i["d"])
+    soon7 = sorted((i for i in dated if 0 <= i["d"] <= 7), key=lambda i: i["d"])
+    upcoming = sorted((i for i in dated if 0 <= i["d"] <= 14), key=lambda i: i["d"])
+    inbox = sorted((i for i in items if i["path"].startswith("0. Inbox/")), key=lambda i: i["created"], reverse=True)
+    recent = sorted((i for i in items if i["type"] in ("note", "project")), key=lambda i: i["created"], reverse=True)[:8]
+
+    # 영역 · 리소스 · 아카이브: 이어진 노트 수와 최근 입력 (같은 이름 폴더 안 노트 포함)
+    def linked(x):
+        folder = x["path"].rsplit("/", 1)[0] if "/" in x["path"] else ""
+        own = folder.split("/")[-1] == x["name"]
+        return [n for n in items if n is not x and n["type"] in ("note", "subpage") and
+                (x["name"] in n["areas"] or x["name"] in n["projects"] or (own and n["path"].startswith(folder + "/")))]
+    def fill(x):
+        ln = linked(x)
+        x["noteCount"] = len(ln)
+        x["lastInput"] = max([x["created"]] + [n["created"] for n in ln])
     areas = [i for i in items if i["type"] == "area" and not i["path"].startswith("4. Archive/")]
+    resources = [i for i in items if i["type"] == "resource" and not i["path"].startswith("4. Archive/")]
+    archives = [i for i in items if i["path"].startswith("4. Archive/") and i["type"] in ("project", "area", "resource", "archive")]
+    for x in areas + resources + archives:
+        fill(x)
     for a in areas:
         a["active"] = sum(1 for x in projects if a["name"] in x["areas"] and x["status"] not in CLOSED_ST)
-        a["noteCount"] = sum(1 for n in items if a["name"] in n["areas"])
-    areas.sort(key=lambda a: (-a["active"], -a["noteCount"]))
-    recent = sorted((i for i in items if i["type"] in ("note", "project")), key=lambda i: i["created"], reverse=True)[:10]
-    inbox = [i for i in items if i["path"].startswith("0. Inbox/")]
-    slim = lambda xs, n=50: [{k: x.get(k) for k in ("path", "name", "type", "status", "end", "created", "areas", "projects",
-                                                    "progress", "noteCount", "nextTodo", "active", "open")} for x in xs[:n]]
-    return {"today": td, "doing": slim(doing), "waiting": slim(waiting, 12), "board": {k: slim(v) for k, v in board.items()},
-            "late": slim([d for d in dated if d["end"] < td]), "upcoming": slim([d for d in dated if d["end"] >= td], 15),
-            "areas": slim(areas, 30), "recent": slim(recent), "inbox": slim(inbox, 20),
-            "counts": {"doing": len(doing), "waiting": len(waiting), "todo": len(board["시작 전"]), "inprog": len(board["진행 중"]),
-                       "late": sum(1 for d in dated if d["end"] < td), "inbox": len(inbox), "areas": len(areas)}}
+    by_recent = lambda xs: sorted(xs, key=lambda x: x["lastInput"], reverse=True)
+
+    checklist = [{"path": i["path"], "name": i["name"], "tasks": i["pins"]} for i in items if i["pins"]]
+
+    keys = ("path", "name", "type", "status", "end", "created", "areas", "projects", "progress", "noteCount",
+            "nextTodo", "active", "open", "openTasks", "lastInput", "d")
+    slim = lambda xs, n=60: [{k: x.get(k) for k in keys if k in x} for x in xs[:n]]
+    return {"today": tds,
+            "counts": {"todos": len(todos), "todoDoing": sum(1 for n in todos if n["status"] == "진행 중"),
+                       "todoWait": sum(1 for n in todos if n["status"] == "시작 전"), "doing": len(doing),
+                       "overdue": len(overdue), "soon7": len(soon7), "backlog": len(backlog), "inbox": len(inbox)},
+            "board": {k: slim(v) for k, v in board.items()}, "recent": slim(recent), "overdue": slim(overdue, 10),
+            "upcoming": slim(upcoming), "checklist": checklist[:12], "doing": slim(doing), "backlog": slim(backlog, 30),
+            "inbox": slim(inbox, 30), "areas": slim(by_recent(areas)), "resources": slim(by_recent(resources)),
+            "archives": slim(by_recent(archives))}
 
 
 def contacts() -> dict:
@@ -706,27 +861,34 @@ def ai_context(q: str, n: int = 4, size: int = 700) -> tuple[str, list[dict]]:
     ws = [w.lower() for w in _words(q)]
     scored = []
     if ws:
-        for p in notes():
+        docs = []
+        for p, path, kind in all_docs():
             try:
                 text = p.read_text(encoding="utf-8")
             except Exception:
                 continue
-            low, name = text.lower(), unicodedata.normalize("NFC", p.stem).lower()
-            score = sum(low.count(w) for w in ws) + sum(5 for w in ws if w in name)
+            docs.append((p, path, kind, text, text.lower(), unicodedata.normalize("NFC", p.stem).lower()))
+        # 흔한 낱말(프로젝트·진행 등)보다 드문 낱말(이름·고유명사)에 무게를 둔다
+        import math
+        N = max(1, len(docs))
+        idf = {w: math.log((N + 1) / (1 + sum(1 for d in docs if w in d[4] or w in d[5]))) + 0.1 for w in ws}
+        for p, path, kind, text, low, name in docs:
+            score = sum(idf[w] * ((10 if w in low else 0) + min(low.count(w), 5) + (25 if w in name else 0)) for w in ws)
             if score:
-                scored.append((score, p.stat().st_mtime, p, text, low))
+                scored.append((score, p.stat().st_mtime, p, text, low, path, kind))
     scored.sort(key=lambda x: (-x[0], -x[1]))
     if scored:                                  # 약하게 걸린 노트는 빼기 (가장 잘 맞는 것의 1/4 미만)
         top = scored[0][0]
         scored = [x for x in scored if x[0] * 4 >= top]
     parts, src = [], []
-    for _, mt, p, text, low in scored[:n]:
+    for _, mt, p, text, low, path, kind in scored[:n]:
         i = min([low.find(w) for w in ws if low.find(w) >= 0] or [0])
         body = re.sub(r"^---[\s\S]*?\n---\n", "", text)
         s = max(0, i - size // 3)
-        rel, info = rel_of(p), note_info(p)
+        rel = path[6:] if path.startswith("vault:") else rel_of(p)
+        info = note_info(p) if not path.startswith("vault:") else {"when": _cts(frontmatter(p)[0], p), "title": unicodedata.normalize("NFC", p.stem)}
         parts.append(f"[{rel}] ({info['when'][:10]})\n{re.sub(r'[ \t]+', ' ', text[s:s + size]).strip()}")
-        src.append({"path": rel, "title": info["title"], "kind": kind_of(rel)})
+        src.append({"path": path, "title": info["title"], "kind": kind})
     open_ = [t for t in load_tasks() if t["status"] == " "][:30]
     tl = "\n".join(f"- {t['text']}" + (f" (마감 {t['due']})" if t["due"] else "") + (f" · {t['who']}" if t["who"] else "") for t in open_)
     td = date.today().isoformat()
@@ -856,6 +1018,8 @@ class H(BaseHTTPRequestHandler):
                 return self.json(mails())
             if u.path == "/api/search":
                 return self.json({"items": search(q.get("q", [""])[0])})
+            if u.path == "/api/mailbody":
+                return self.json(mail_body(q.get("id", [""])[0]))
             if u.path == "/api/mailone":
                 mid = q.get("id", [""])[0]
                 m = mails()
@@ -922,6 +1086,15 @@ class H(BaseHTTPRequestHandler):
                 return self.json({"error": "forbidden"}, 403)
             if u.path == "/api/tasks":
                 return self.json(add_task(self.body()), 201)
+            if u.path == "/api/mailsum":
+                try:
+                    return self.json(mail_summary(str(self.body().get("id", ""))))
+                except RuntimeError as e:
+                    return self.json({"error": str(e)}, 503)
+                except KeyError:
+                    raise
+                except Exception as e:
+                    return self.json({"error": f"요약하지 못했어요: {str(e)[:120]}"}, 503)
             if u.path == "/api/ai":
                 d = self.body()
                 try:
