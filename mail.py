@@ -104,15 +104,26 @@ def list_recent(db: Path, since: datetime) -> list[dict]:
         top = con.execute(f"SELECT MAX({date_col}) FROM messages").fetchone()[0] or 0
         cut = since.timestamp() - (978307200 if float(top) < 1_300_000_000 else 0)
         rows = con.execute(q, (cut,)).fetchall()
+        # Gmail: 메일은 '전체보관함'에 한 번만 있고 보낸편지함·스팸 등은 라벨(labels 표)로 붙는다
+        lab: dict = {}
+        if "labels" in {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}:
+            lc = _cols(con, "labels")
+            if {"message_id", "mailbox_id"} <= lc:
+                for mid_, url_ in con.execute(
+                        "SELECT l.message_id, mb.url FROM labels l JOIN mailboxes mb ON mb.ROWID = l.mailbox_id "
+                        f"WHERE l.message_id IN (SELECT ROWID FROM messages WHERE {date_col} >= ?)", (cut,)):
+                    lab.setdefault(mid_, []).append(unquote(url_ or ""))
+        last = lambda b: b.rsplit("/", 1)[-1] if "/" in b else b
         out = []
         for rid, dr, addr, name, subj, url, conv, deleted, ds, summary in rows:
             when = _ts(ds) or _ts(dr)
             box = unquote(url or "")
-            if deleted or not when or when < since or SKIP_BOX_RE.search(box):
+            boxes = [box] + lab.get(rid, [])
+            if deleted or not when or when < since or any(SKIP_BOX_RE.search(last(b)) for b in boxes):
                 continue
             out.append({"id": rid, "when": when, "from": (addr or "").lower(), "name": name or "",
                         "subject": subj or "", "box": box, "conv": conv or f"r{rid}", "summary": summary or "",
-                        "sent": bool(SENT_RE.search(box.rsplit("/", 1)[-1] if "/" in box else box))})
+                        "sent": any(SENT_RE.search(last(b)) for b in boxes)})
         con.close()
         return out
     finally:
@@ -271,6 +282,8 @@ def from_mail(root: Path, state_path: Path, limit: int = MAX_THREADS) -> int:
         return 0
     print("  메일: " + accounts_line(rows), flush=True)
     st = tasks.load_state(state_path)
+    if st.get("mver") != 2:                        # Gmail 라벨을 보기 전에 '본 것'으로 친 메일은 다시 본다
+        st["mseen"], st["mver"] = {}, 2
     seen: dict = st.setdefault("mseen", {})       # {메일 열쇠: 날짜}
     mine = {m["from"] for m in rows if m["sent"] and m["from"]}
     for m in rows:
