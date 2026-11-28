@@ -94,6 +94,7 @@ def list_recent(db: Path, since: datetime) -> list[dict]:
                "m.date_sent" if has("date_sent") else f"m.{date_col}"]
         summ = "summaries" in {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")} and has("summary")
         sel.append("su.summary" if summ else "NULL")
+        sel.append("m.read" if has("read") else "1")
         q = (f"SELECT {', '.join(sel)} FROM messages m "
              "LEFT JOIN addresses a ON a.ROWID = m.sender "
              "LEFT JOIN subjects s ON s.ROWID = m.subject "
@@ -115,14 +116,14 @@ def list_recent(db: Path, since: datetime) -> list[dict]:
                     lab.setdefault(mid_, []).append(unquote(url_ or ""))
         last = lambda b: b.rsplit("/", 1)[-1] if "/" in b else b
         out = []
-        for rid, dr, addr, name, subj, url, conv, deleted, ds, summary in rows:
+        for rid, dr, addr, name, subj, url, conv, deleted, ds, summary, read in rows:
             when = _ts(ds) or _ts(dr)
             box = unquote(url or "")
             boxes = [box] + lab.get(rid, [])
             if deleted or not when or when < since or any(SKIP_BOX_RE.search(last(b)) for b in boxes):
                 continue
             out.append({"id": rid, "when": when, "from": (addr or "").lower(), "name": name or "",
-                        "subject": subj or "", "box": box, "conv": conv or f"r{rid}", "summary": summary or "",
+                        "subject": subj or "", "box": box, "conv": conv or f"r{rid}", "summary": summary or "", "read": bool(read),
                         "sent": any(SENT_RE.search(last(b)) for b in boxes)})
         con.close()
         return out
@@ -264,6 +265,78 @@ def accounts_line(rows: list[dict]) -> str:
     return f"최근 {MAIL_DAYS}일 계정 {len(acc)}개 — " + (" / ".join(parts) or "메일 없음")
 
 
+INBOX_FILE = "mail-inbox.json"   # 옵시디언 플러그인 폴더 — 라포 홈 '확인할 메일' 칸이 읽는다
+JUDGE_MAX = 15                   # 한 번 실행할 때 AI 에 물어볼 안 읽은 메일 수 (나머지는 다음 실행에)
+AUTO_RE = re.compile(r"no-?reply|do-?not-?reply|noti|alert|mailer|newsletter|news@|info@|marketing|promo|account|support@|help@", re.I)
+
+
+def _judge(m: dict) -> dict | None:
+    """안 읽은 메일 하나: 내가 직접 확인·답장·처리해야 하나? → {"need": bool, "why": 한 줄}"""
+    p = ("다음 메일을 '나'가 직접 확인하거나 답장·처리해야 하는지 판단해.\n"
+         "true: 사람이 나에게 직접 보낸 요청·질문·확인 부탁, 회신이 필요한 것, 일정·마감·서류 제출·결제 기한처럼 내가 챙겨야 하는 것.\n"
+         "false: 광고·뉴스레터·홍보, 자동 알림(로그인·배송·결제 완료·영수증), 단순 참고·공지, 이미 끝난 일. 애매하면 false.\n"
+         'why: 무엇을 해야 하는지 한 줄 (25자 안, 예: "견적서 회신 요청", "12/3까지 서류 제출").\n'
+         '설명 없이 JSON 하나만: {"need": true 또는 false, "why": ""}\n\n---\n'
+         f"보낸 사람: {_who(m)} <{m['from']}>\n제목: {m['subject']}\n받은 때: {m['when']:%Y-%m-%d %H:%M}\n\n{(m['text'] or '')[:1200]}")
+    try:
+        out = tasks.llm.generate(p, ctx=4096, temperature=0, timeout=300)
+        mm = re.search(r"\{.*\}", out, re.S)
+        d = __import__("json").loads(mm.group(0)) if mm else None
+        if isinstance(d, dict):
+            return {"need": d.get("need") is True, "why": re.sub(r"\s+", " ", str(d.get("why", ""))).strip()[:40]}
+    except Exception as e:
+        print(f"     ! 메일 판단 실패: {e}", file=sys.stderr)
+    return None
+
+
+def inbox(root: Path, db: Path, rows: list[dict], st: dict, limit: int = JUDGE_MAX) -> int:
+    """안 읽은 받은 메일 중 로컬 AI 가 '확인해야 한다'고 본 것만 라포 홈에 보여 줄 목록으로.
+    한 번 판단한 메일은 다시 묻지 않고, 메일 앱에서 읽으면 목록에서 빠진다."""
+    vault = tasks._vault_of(root)
+    if not vault:
+        return 0
+    judged: dict = st.setdefault("mjudge", {})     # {메일 열쇠: {need, why, day}}
+    unread = [m for m in rows if not m["read"] and not m["me"]]
+    ask = [m for m in unread if m["key"] not in judged]
+    ask.sort(key=lambda m: m["when"], reverse=True)
+    if ask:
+        files = _emlx_index(db, {m["id"] for m in ask[:limit]})
+        for m in ask[:limit]:
+            info = {}
+            if m["id"] in files:
+                try:
+                    info = read_emlx(files[m["id"]])
+                except Exception:
+                    info = {}
+            m["mid"] = info.get("mid", "")
+            if info.get("bulk") or AUTO_RE.search(m["from"]):
+                judged[m["key"]] = {"need": False, "why": "", "day": f"{m['when']:%Y-%m-%d}"}
+                continue
+            m["text"] = clean_body(info.get("body") or m["summary"])
+            j = _judge(m)
+            if j is None:
+                continue
+            judged[m["key"]] = {**j, "day": f"{m['when']:%Y-%m-%d}", "mid": m["mid"]}
+    items = []
+    for m in sorted(unread, key=lambda m: m["when"], reverse=True):
+        j = judged.get(m["key"])
+        if j and j["need"]:
+            mid = j.get("mid") or ""
+            items.append({"id": m["key"], "when": f"{m['when']:%Y-%m-%d %H:%M}", "from": _who(m), "subject": m["subject"],
+                          "why": j["why"], "link": f"message://{quote(mid, safe='')}" if mid else ""})
+    out = vault / ".obsidian" / "plugins" / "rappo" / INBOX_FILE
+    if out.parent.is_dir():
+        out.write_text(__import__("json").dumps({"updated": f"{datetime.now():%Y-%m-%d %H:%M}", "items": items},
+                                                ensure_ascii=False, indent=1), encoding="utf-8")
+    cut = f"{datetime.now() - timedelta(days=MAIL_DAYS):%Y-%m-%d}"
+    for k in [k for k, v in judged.items() if v.get("day", "") < cut]:
+        del judged[k]
+    if ask:
+        print(f"  메일: 안 읽은 메일 {len(ask[:limit])}통 판단 → 확인할 메일 {len(items)}통" +
+              (f" (나머지 {len(ask) - limit}통은 다음에)" if len(ask) > limit else ""), flush=True)
+    return len(items)
+
+
 def from_mail(root: Path, state_path: Path, limit: int = MAX_THREADS) -> int:
     """새로 온 메일에서만 할 일 찾기. 메일 앱이 없거나 권한이 없으면 조용히 0."""
     if os.environ.get("RAPPO_MAIL", "1").strip() in ("0", "n", "no", "off"):
@@ -293,6 +366,15 @@ def from_mail(root: Path, state_path: Path, limit: int = MAX_THREADS) -> int:
     uniq = {}
     for m in sorted(rows, key=lambda m: (m["when"], not m["me"])):
         uniq.setdefault(m["key"], m)
+    # 같은 메일이 여러 편지함에 있으면 하나라도 읽었으면 읽은 것
+    for m in rows:
+        if m["read"]:
+            uniq[m["key"]]["read"] = True
+    try:
+        inbox(root, db, list(uniq.values()), st)
+        tasks.save_state(state_path, st)
+    except Exception as e:
+        print(f"  ! 확인할 메일 고르기 실패: {e}", file=sys.stderr)
     threads: dict = {}
     for m in uniq.values():
         threads.setdefault(m["conv"], []).append(m)
