@@ -1939,7 +1939,7 @@ class ContactDash {
       for (const p of mon.slice(0, 2)) {
         const xx = rowEl(sbd);
         xx.createSpan({ cls: 'rd-muted rd-when', text: `${p.date.slice(5).replace('-', '/')} ${p.time}` });
-        xx.createSpan({ cls: 'rd-text', text: shopLabel(P, p.merchant) });
+        xx.createSpan({ cls: 'rd-text', text: shopLabel(P, p.merchant) + (payMemoOf(P, p) ? ` · 📝 ${payMemoOf(P, p)}` : '') });
         xx.createSpan({ cls: 'sp-amt', text: won(p.amount) });
       }
       const nCheck = mon.filter((p) => p.check).length;
@@ -2374,34 +2374,46 @@ function catLabel(c) { return CAT_LABEL[c] || `🏷 ${c}`; }
 const shopClean = (s) => String(s || '').replace(/^(주식회사|\(주\)|㈜)\s*/, '').replace(/\s*주식회사$/, '');
 const shopMemoOf = (plugin, merchant) => String((plugin.data.shopMemo || {})[merchant] || '').trim();
 function shopLabel(plugin, merchant) { const m = shopMemoOf(plugin, merchant); return m ? `${shopClean(merchant)}(${m})` : shopClean(merchant); }
-// 결제처 이름 칸: 누르면 메모 달기·고치기·지우기
-function shopEl(parent, plugin, merchant, onSaved) {
+// 결제 한 건 메모: 이 결제에서 뭘 샀는지(data.json 의 payMemo, 결제 키 단위)
+const payKey = (p) => (/^[pc][0-9a-fk]+$/.test(p.key) ? p.key : `${p.date} ${p.time}|${p.amount}|${p.merchant}`);
+const payMemoOf = (plugin, p) => String((plugin.data.payMemo || {})[payKey(p)] || '').trim();
+// 결제처 이름 칸: 누르면 메모 창. p 를 주면(결제 내역 한 줄) 이 결제 메모도 같은 창에서
+function shopEl(parent, plugin, merchant, onSaved, p) {
   const memo = shopMemoOf(plugin, merchant);
   const s = parent.createSpan({ cls: 'sp-shop', text: shopClean(merchant), attr: { 'aria-label': memo ? '메모 고치기' : '어디인지 메모 달기' } });
   s.createSpan({ cls: memo ? 'sp-memo' : 'sp-memo-add', text: memo ? `(${memo})` : '✎' });
-  s.onclick = (e) => { e.stopPropagation(); askShopMemo(plugin, merchant, onSaved); };
+  s.onclick = (e) => { e.stopPropagation(); askMemos(plugin, merchant, p, onSaved, 'shop'); };
   return s;
 }
-function askShopMemo(plugin, merchant, onSaved) {
-  const old = shopMemoOf(plugin, merchant);
+// 메모 창: 결제처 메모(이 이름의 결제 모두) + 이 결제 메모(이 줄만). 둘 다 비워도 되고, 비우면 그 메모는 지워진다
+function askMemos(plugin, merchant, p, onSaved, focus) {
+  const D = plugin.data, oldShop = shopMemoOf(plugin, merchant), oldPay = p ? payMemoOf(plugin, p) : '';
   const m = new Modal(plugin.app);
-  m.titleEl.setText(`「${shopClean(merchant)}」 메모`);
-  m.contentEl.addClass('ks-task-form');
-  m.contentEl.createDiv({ cls: 'rd-muted', text: '어디인지 적어 두면 이 이름의 결제(지난 것·앞으로 올 것 모두) 옆에 함께 보여요. 결제 기록은 바뀌지 않아요.' });
-  const inp = m.contentEl.createEl('input', { type: 'text', value: old, attr: { placeholder: '예: 동네 빵집' } });
-  const btns = m.contentEl.createDiv({ cls: 'ks-guess-btns' });
-  const save = async (v) => {
-    const D = plugin.data, memo = { ...(D.shopMemo || {}) };
-    if (v) memo[merchant] = v; else delete memo[merchant];
-    D.shopMemo = memo;
+  m.titleEl.setText(p ? `${p.date.slice(5).replace('-', '/')} ${shopClean(merchant)} ${won(p.amount)}` : `「${shopClean(merchant)}」 메모`);
+  m.contentEl.addClass('ks-task-form', 'sp-memo-form');
+  const field = (label, hint, value, placeholder) => {
+    const w = m.contentEl.createDiv({ cls: 'sp-memo-field' });
+    const l = w.createDiv({ cls: 'sp-memo-label' }); l.createSpan({ text: label }); l.createSpan({ cls: 'rd-muted', text: ' (선택)' });
+    const inp = w.createEl('input', { type: 'text', value, attr: { placeholder } });
+    w.createDiv({ cls: 'rd-muted sp-memo-hint', text: hint });
+    return inp;
+  };
+  const shopIn = field('결제처 메모', `「${shopClean(merchant)}」 결제 모두에 이름(메모)로 보여요 · 지난 것·앞으로 올 것 모두`, oldShop, '예: 동네 빵집');
+  const payIn = p ? field('뭘 샀는지', '이 결제 한 줄에만 보여요', oldPay, '예: 점심 세트 2개') : null;
+  m.contentEl.createDiv({ cls: 'rd-muted sp-memo-hint', text: '둘 다 비워 둬도 돼요. 결제 기록 파일은 바뀌지 않아요.' });
+  const put = (store, key, v) => { const o = { ...(D[store] || {}) }; if (v) o[key] = v; else delete o[key]; D[store] = o; };
+  const save = async () => {
+    put('shopMemo', merchant, shopIn.value.trim());
+    if (p) put('payMemo', payKey(p), payIn.value.trim());
     await plugin.saveData(D);
     m.close();
     if (onSaved) onSaved();
   };
-  if (old) btns.createEl('button', { text: '메모 지우기' }).onclick = () => save('');
-  btns.createEl('button', { text: '저장', cls: 'mod-cta' }).onclick = () => save(inp.value.trim());
-  inp.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) save(inp.value.trim()); };
-  m.open(); setTimeout(() => { inp.focus(); inp.select(); }, 50);
+  m.contentEl.createDiv({ cls: 'ks-guess-btns' }).createEl('button', { text: '저장', cls: 'mod-cta' }).onclick = save;
+  for (const inp of [shopIn, payIn]) if (inp) inp.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) save(); };
+  m.open();
+  const first = focus === 'pay' && payIn ? payIn : shopIn;
+  setTimeout(() => { first.focus(); first.select(); }, 50);
 }
 const won = (n) => `${n < 0 ? '-' : ''}${Math.abs(Math.round(n)).toLocaleString()}원`;
 
@@ -2614,7 +2626,7 @@ class SpendView {
       const x = lb.createDiv({ cls: 'rd-list-row sp-row' + (p.amount < 0 ? ' is-cancel' : '') + (p.canceledBy ? ' is-canceled' : '') });
       x.createSpan({ cls: 'rd-muted rd-when', text: `${p.date.slice(5).replace('-', '/')} ${p.time}` });
       const t = x.createDiv({ cls: 'rd-text sp-what' });
-      shopEl(t, P, p.merchant, () => this.render());
+      shopEl(t, P, p.merchant, () => this.render(), p);
       if (p.item && p.item !== '-') t.createSpan({ cls: 'rd-muted', text: ` · ${p.item}` });
       // 같은 달 같은 금액 결제와 취소를 짝지어 보여 준다
       const md = (d) => d.slice(5).replace('-', '/');
@@ -2658,6 +2670,9 @@ class SpendView {
     const total = cur.reduce((s, p) => s + p.amount, 0);
     const cutMD = isNow ? today().slice(5) : '12-31';
     const lastSame = all.filter((p) => p.date.startsWith(`${y - 1}-`) && p.date.slice(5) <= cutMD).reduce((s, p) => s + p.amount, 0);
+      { const pm = payMemoOf(P, p);   // 뭘 샀는지 메모: 있으면 글, 없으면 마우스 올릴 때 📝
+        const e = t.createSpan({ cls: pm ? 'sp-paymemo' : 'sp-paymemo-add', text: pm ? `📝 ${pm}` : '📝', attr: { 'aria-label': pm ? '메모 고치기' : '뭘 샀는지 메모' } });
+        e.onclick = (ev) => { ev.stopPropagation(); askMemos(P, p.merchant, p, () => this.render(), 'pay'); }; }
     const months = isNow ? Number(today().slice(5, 7)) : 12;
     const byM = new Array(13).fill(0), cnt = new Array(13).fill(0);
     for (const p of cur) { const mm = Number(p.date.slice(5, 7)); byM[mm] += p.amount; if (p.amount > 0 && !p.canceledBy) cnt[mm]++; }
