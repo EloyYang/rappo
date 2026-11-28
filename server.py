@@ -302,12 +302,44 @@ def read_json(p: Path, default):
         return default
 
 
+def _mail(m: dict) -> dict:
+    nm = str(m.get("name") or m.get("from") or "")
+    return {"id": str(m.get("id", "")), "when": str(m.get("when", ""))[:16], "name": nm.split("<")[0].strip() or nm,
+            "subject": str(m.get("subject", "")), "why": str(m.get("why", "")), "snippet": str(m.get("snippet", ""))[:600],
+            "task": str(m.get("task", "")), "due": str(m.get("due", "")), "bulk": bool(m.get("bulk")),
+            "read": bool(m.get("read", True)), "replied": bool(m.get("replied"))}
+
+
 def mails() -> dict:
+    """확인할 메일(items) + 최근 받은 메일(recent) — Rappo 가 플러그인 폴더에 써 둔 mail-inbox.json."""
     d = read_json(plugin_dir() / "mail-inbox.json", {})
     done = set(read_json(plugin_dir() / "data.json", {}).get("mailDone") or [])
-    keep = ("id", "when", "from", "name", "subject", "why", "snippet", "task", "due")
-    items = [{k: m.get(k, "") for k in keep} for m in d.get("items", []) if m.get("id") not in done]
-    return {"items": items, "updated": d.get("updated", "")}
+    items = [_mail(m) for m in d.get("items", []) if m.get("id") not in done]
+    recent = [_mail(m) for m in d.get("recent", [])]
+    return {"items": items, "recent": recent, "updated": d.get("updated", "")}
+
+
+def mail_hits(q: str, n: int = 10) -> list[dict]:
+    """메일에서 찾기 (제목 · 보낸 사람 · 앞부분)."""
+    ql = q.strip().lower()
+    ws = [w.lower() for w in _words(q)] or [ql]
+    m = mails()
+    seen, out = set(), []
+    for x in m["items"] + m["recent"]:
+        if x["id"] in seen:
+            continue
+        seen.add(x["id"])
+        text = f'{x["subject"]} {x["name"]} {x["snippet"]} {x["why"]}'.lower()
+        got = [w for w in ws if w in text]
+        if ql in text or (got and len(got) >= max(1, len(ws) - 1)):
+            key = ql if ql in text else got[0]
+            sn = f'{x["snippet"]}'
+            i = sn.lower().find(key)
+            snip = (sn[max(0, i - 40):i + 100] if i >= 0 else sn[:120]).replace("\n", " ")
+            out.append((2 if ql in text else len(got), x["when"], {"path": "mail:" + x["id"], "title": f'{x["name"]} · {x["subject"]}',
+                                                                   "kind": "mail", "snippet": snip}))
+    out.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    return [h for _, _, h in out[:n]]
 
 
 def cal_today(td: str) -> list[dict]:
@@ -339,7 +371,7 @@ def notes():
 
 def kind_of(rel: str) -> str:
     top = rel.split("/")[0]
-    return {"통화": "call", "카톡": "kakao", "회의": "meeting", "연락처": "contact", "소비": "spend"}.get(top, "note")
+    return {"통화": "call", "카톡": "kakao", "회의": "meeting", "연락처": "contact", "소비": "spend", "메일": "mail"}.get(top, "note")
 
 
 FM_WHEN = re.compile(r"^(?:datetime|last_message|date|created):\s*\"?(\d{4}-\d{2}-\d{2})[T ]?(\d{2}:\d{2})?", re.M)
@@ -392,25 +424,34 @@ def recent(n: int = 8) -> list[dict]:
 
 
 def search(q: str, n: int = 30) -> list[dict]:
+    """노트 찾기: 문장 그대로 있으면 맨 앞, 아니면 낱말(조사 뗀)이 많이 들어간 노트 순. 질문처럼 써도 찾게."""
     q = q.strip()
     if len(q) < 2:
         return []
     ql = q.lower()
+    ws = [w.lower() for w in _words(q)] or [ql]
     hits = []
     for p in notes():
         try:
             text = p.read_text(encoding="utf-8")
         except Exception:
             continue
-        i = text.lower().find(ql)
-        if i < 0 and ql not in unicodedata.normalize("NFC", p.stem).lower():
+        low, name = text.lower(), unicodedata.normalize("NFC", p.stem).lower()
+        exact = ql in low or ql in name
+        got = [w for w in ws if w in low or w in name]
+        if not exact and (not got or (len(ws) > 1 and len(got) < max(1, len(ws) - 1))):
             continue
-        s = max(0, i - 40)
-        snip = re.sub(r"\s+", " ", text[s:i + len(q) + 60]) if i >= 0 else ""
+        key = ql if ql in low else next((w for w in got if w in low), "")
+        i = low.find(key) if key else -1
+        s0 = max(0, i - 40)
+        snip = re.sub(r"\s+", " ", text[s0:i + len(key) + 80]) if i >= 0 else ""
         rel = rel_of(p)
-        hits.append((note_info(p)["when"], {"path": rel, "title": note_info(p)["title"], "kind": kind_of(rel), "snippet": snip}))
-    hits.sort(key=lambda x: x[0], reverse=True)
-    return [h for _, h in hits[:n]]
+        info = note_info(p)
+        score = (2 if exact else 0) + len(got) + sum(1 for w in got if w in name)
+        hits.append((score, info["when"], {"path": rel, "title": info["title"], "kind": kind_of(rel), "snippet": snip}))
+    hits.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    notes_ = [h for _, _, h in hits[:n]]
+    return sorted(mail_hits(q, 8) + notes_, key=lambda h: 0)[: n + 8]
 
 
 def read_note(rel: str) -> dict:
@@ -576,6 +617,7 @@ def contacts() -> dict:
     wk = (td - timedelta(days=7)).isoformat()
     return {"contacts": out, "rooms": rooms[:40],
             "counts": {"contacts": len(out), "rooms": len(rooms), "week": sum(1 for c in out if c["last"] >= wk),
+                       "mailTodo": len(mails()["items"]), "mailRecent": sum(1 for x in mails()["recent"] if not x["bulk"]),
                        "calls": sum(c["calls"] for c in out)}}
 
 
@@ -598,7 +640,11 @@ def person(name: str) -> dict:
     calls.sort(key=lambda x: x["when"], reverse=True)
     talks.sort(key=lambda x: x["when"], reverse=True)
     tasks_ = [t for t in load_tasks() if name in t["who"]]
-    return {"name": name, "info": info, "calls": calls[:40], "talks": talks[:24], "tasks": tasks_}
+    m = mails()
+    ml = [x for x in m["items"] + m["recent"] if name and (name in x["name"] or x["name"] in (name,))]
+    uniq = list({x["id"]: x for x in ml}.values())
+    return {"name": name, "info": info, "calls": calls[:40], "talks": talks[:24], "tasks": tasks_,
+            "mails": sorted(uniq, key=lambda x: x["when"], reverse=True)[:20]}
 
 
 def spend() -> dict:
@@ -643,7 +689,7 @@ def home() -> dict:
 # 개인 데이터라 로컬 모델만 쓴다 (claude 등 바깥으로 보내지 않음). 로컬 모델이 없으면 안내만.
 AI_LOCK = threading.Lock()
 JOSA = re.compile(r"(은|는|이|가|을|를|에|에서|에게|한테|랑|하고|와|과|의|도|만|로|으로|까지|부터|이랑|께|요|야|지|니|나|냐)$")
-STOP = {"챙겨", "일과", "주에", "이번", "이번주", "다음", "다음주", "오늘", "내일", "어제", "챙겨야", "챙길", "일정", "할일", "정리", "정리해", "요약", "요약해",
+STOP = {"어떻게", "됐어", "됐지", "됐나", "했지", "했나", "뭐였지", "언제였지", "얼마", "얼마나", "몇", "말한", "말했", "얘기", "이야기", "챙겨", "일과", "주에", "이번", "이번주", "다음", "다음주", "오늘", "내일", "어제", "챙겨야", "챙길", "일정", "할일", "정리", "정리해", "요약", "요약해",
         "알려", "그리고", "있는", "없는", "해야", "하는", "뭐", "뭐야", "언제", "어디", "누구", "무엇", "어떻게", "알려줘", "알려", "줘", "있어", "했어", "했지", "그거", "관련", "내용", "정리", "해줘"}
 
 
@@ -688,7 +734,14 @@ def ai_context(q: str, n: int = 4, size: int = 700) -> tuple[str, list[dict]]:
     evs = sorted((e for e in read_json(plugin_dir() / "calendar-events.json", {}).get("events", [])
                   if td <= str(e.get("start", ""))[:10] <= lim), key=lambda e: str(e.get("start", "")))[:30]
     cl = "\n".join(f"- {str(e['start'])[:10]}{'' if e.get('allDay') else ' ' + str(e['start'])[11:16]} {e.get('title', '')}" for e in evs)
-    return ("## 남은 할 일\n" + (tl or "(없음)") + "\n\n## 앞으로 2주 캘린더\n" + (cl or "(없음)") + "\n\n## 관련 노트\n" + ("\n\n".join(parts) or "(찾은 노트 없음)")), src
+    mh = mail_hits(q, 3) if ws else []
+    m_all = {x["id"]: x for x in mails()["items"] + mails()["recent"]}
+    ml = "\n".join(f'- {m_all[h["path"][5:]]["when"]} {m_all[h["path"][5:]]["name"]}: {m_all[h["path"][5:]]["subject"]} — {m_all[h["path"][5:]]["snippet"][:300]}'
+                   for h in mh if h["path"][5:] in m_all)
+    for h in mh:
+        src.append({"path": h["path"], "title": h["title"], "kind": "mail"})
+    return ("## 남은 할 일\n" + (tl or "(없음)") + "\n\n## 앞으로 2주 캘린더\n" + (cl or "(없음)") +
+            "\n\n## 관련 메일\n" + (ml or "(없음)") + "\n\n## 관련 노트\n" + ("\n\n".join(parts) or "(찾은 노트 없음)")), src
 
 
 def ai_ask(q: str, history: list) -> dict:
@@ -704,7 +757,7 @@ def ai_ask(q: str, history: list) -> dict:
                    for h in (history or [])[-6:] if isinstance(h, dict))
     td = date.today()
     prompt = (f"너는 '나'의 연락·할 일 비서야. 오늘은 {td:%Y-%m-%d} ({WEEK[td.weekday()]}요일).\n"
-              "아래 자료(나의 통화·카톡·회의 노트 일부와 할 일 목록)만 근거로 한국어로 짧고 정확하게 답해. "
+              "아래 자료(나의 통화·카톡·회의 노트 일부, 메일, 할 일, 캘린더)만 근거로 한국어로 짧고 정확하게 답해. "
               "자료에 없으면 모른다고 말하고 지어내지 마. 근거가 된 노트 이름을 끝에 '출처:' 로 적어.\n\n"
               f"{ctx}\n\n" + (f"## 앞선 대화\n{hist}\n" if hist else "") + f"## 질문\n{q}")
     with AI_LOCK:
@@ -803,6 +856,13 @@ class H(BaseHTTPRequestHandler):
                 return self.json(mails())
             if u.path == "/api/search":
                 return self.json({"items": search(q.get("q", [""])[0])})
+            if u.path == "/api/mailone":
+                mid = q.get("id", [""])[0]
+                m = mails()
+                x = next((x for x in m["items"] + m["recent"] if x["id"] == mid), None)
+                if not x:
+                    raise KeyError(mid)
+                return self.json(x)
             if u.path == "/api/para":
                 return self.json(para())
             if u.path == "/api/contacts":

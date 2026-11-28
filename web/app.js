@@ -57,11 +57,13 @@ const ICON = {
   wallet: 'M4 7a2 2 0 0 1 2-2h11v4M4 7v11a2 2 0 0 0 2 2h14V9H6a2 2 0 0 1-2-2zM16.5 14.5h.01',
   gift: 'M4 11h16v9a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM3 7h18v4H3zM12 7v14M12 7S10.5 3 8 3.8 9 7 12 7zM12 7s1.5-4 4-3.2S15 7 12 7z',
   arrow: 'M5 12h14M13 6l6 6-6 6',
+  arrowup: 'M12 19V5M6 11l6-6 6 6',
+  x: 'M6 6l12 12M18 6 6 18',
   back: 'M19 12H5M11 6l-6 6 6 6',
   logout: 'M15 4h3a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-3M10 16l4-4-4-4M14 12H4',
   gear: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 13.5l1.6 1.2-2 3.4-1.9-.7a7 7 0 0 1-2.3 1.3L14.5 21h-4l-.3-2.3a7 7 0 0 1-2.3-1.3l-1.9.7-2-3.4 1.6-1.2a7 7 0 0 1 0-3L4 9.3l2-3.4 1.9.7a7 7 0 0 1 2.3-1.3L10.5 3h4l.3 2.3a7 7 0 0 1 2.3 1.3l1.9-.7 2 3.4-1.6 1.2a7 7 0 0 1 0 3z',
 };
-const KIND_ICON = { call: 'phone', kakao: 'chat', meeting: 'mic', contact: 'user', spend: 'card', note: 'file' };
+const KIND_ICON = { call: 'phone', kakao: 'chat', meeting: 'mic', contact: 'user', spend: 'card', note: 'file', mail: 'mail' };
 function icon(name, size) {
   const NS = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(NS, 'svg');
@@ -105,7 +107,7 @@ function kpi(ic, label, value, hint, tone, on) {
     h('div', { cls: 'k-top' }, tile(ic, TONE[tone]), h('span', {}, label)),
     h('div', { cls: 'k-v' }, value), h('div', { cls: 'k-h' }, hint));
 }
-const plain = (t) => String(t || '').replace(/\[\[(?:[^\]|]+\|)?([^\]]+)\]\]/g, '$1').replace(/\*\*|__|`/g, '').replace(/<br\s*\/?>/gi, ' ').replace(/\s+/g, ' ').trim();
+const plain = (t) => String(t || '').replace(/<[^>]{0,400}>/g, ' ').replace(/<[^>]*$/, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\[\[(?:[^\]|]+\|)?([^\]]+)\]\]/g, '$1').replace(/\*\*|__|`/g, '').replace(/<br\s*\/?>/gi, ' ').replace(/\s+/g, ' ').trim();
 const empty = (t) => h('div', { cls: 'empty' }, t);
 function head(title, sub, ...acts) {
   return h('div', { cls: 'head' }, h('div', {}, h('h1', {}, title), sub ? h('div', { cls: 'sub' }, sub) : null), h('div', { cls: 'acts' }, ...acts));
@@ -114,7 +116,7 @@ function head(title, sub, ...acts) {
 // ---------- 틀: 사이드바 + 본문 ----------
 const NAV = [
   ['home', 'home', '라포 홈', 'c-accent'], ['tasks', 'check', '할 일', 'c-orange'], ['para', 'layers', 'PARA', 'c-blue'], ['people', 'users', '연락', 'c-violet'],
-  ['mail', 'mail', '메일', 'c-teal'], ['search', 'search', '검색', 'c-gray'], ['ai', 'spark', 'AI', 'c-pink'],
+  ['search', 'search', '검색', 'c-gray'],
 ];
 function shell(content) {
   const b = cache.badges || {};
@@ -130,8 +132,9 @@ function shell(content) {
         h('button', { cls: 'icon-btn', title: '내 계정', 'aria-label': '내 계정', onclick: go('account') }, icon('gear', 14)),
         h('button', { cls: 'icon-btn', title: '로그아웃', 'aria-label': '로그아웃', onclick: async () => { await api('/api/logout', { method: 'POST' }); await start(); } }, icon('logout', 14)))));
   const top = h('div', { cls: 'topbar' }, h('button', { cls: 'cmdk', onclick: () => palette() },
-    icon('search', 15), h('span', { cls: 'q' }, '검색하거나 명령 실행…'), h('kbd', {}, '⌘'), h('kbd', {}, 'K')));
-  return h('div', { cls: 'shell' }, side, h('main', { cls: 'main' }, top, ...content));
+    icon('search', 15), h('span', { cls: 'q' }, '검색하거나 AI 에게 묻기…'), h('kbd', {}, '⌘'), h('kbd', {}, 'K')),
+    h('button', { cls: 'ai-toggle' + (aiOpen ? ' on' : ''), title: 'AI 패널 (⌘J)', onclick: () => toggleAI() }, icon('spark', 15), 'AI', h('kbd', {}, '⌘J')));
+  return h('div', { cls: 'shell' + (aiOpen ? ' ai-open' : '') }, side, h('main', { cls: 'main' }, top, ...content), aiPanel());
 }
 
 // ---------- 로그인 (NAS 처럼 아이디 · 비밀번호) ----------
@@ -168,7 +171,7 @@ async function homePage() {
   const kpis = h('div', { cls: 'grid g4' },
     kpi('check', '남은 할 일', d.tasks.open, `마감 지남 ${d.tasks.late} · 3일 안 ${d.tasks.soon}`, d.tasks.late ? 'red' : 'amber', go('tasks')),
     kpi('calendar', '오늘 일정', ti.length, ti[0] ? `${ti[0].time || '종일'} ${ti[0].text}` : '정해진 일정이 없어요', 'blue', null),
-    kpi('mail', '확인할 메일', d.mailCount, d.mails[0] ? `${d.mails[0].name || d.mails[0].from} · ${d.mails[0].why || d.mails[0].subject}` : '챙길 메일이 없어요', 'violet', go('mail')),
+    kpi('mail', '확인할 메일', d.mailCount, d.mails[0] ? `${d.mails[0].name || d.mails[0].from} · ${d.mails[0].why || d.mails[0].subject}` : '챙길 메일이 없어요', 'violet', go('people')),
     kpi('card', '이번 달 지출', won(sp.total), `${sp.count}건 · ${sp.month || ''}`, 'green', null));
 
   const sorted = [...open].sort((a, b) => (PRIO_RANK[a.prio] - PRIO_RANK[b.prio]) || (a.due || '9999').localeCompare(b.due || '9999'));
@@ -182,13 +185,13 @@ async function homePage() {
   const recentCard = card('최근 연락', null, go('people'), h('div', { cls: 'list' }, d.recent.map((n) =>
     h('div', { cls: 'row click', onclick: () => openNote(n.path) }, lic(KIND_ICON[n.kind]),
       h('div', { cls: 't2' }, h('div', { cls: 'a' }, n.title), h('div', { cls: 'b' }, n.path.split('/')[0])), h('span', { cls: 'm' }, ago(n.when))))));
-  const mailCard = card('확인할 메일', d.mailCount, go('mail'), h('div', { cls: 'list' }, d.mails.length ? d.mails.map(mailRow) : [empty('안 읽은 메일 중 챙길 게 없어요')]));
+  const mailCard = card('확인할 메일', d.mailCount, go('people'), h('div', { cls: 'list' }, d.mails.length ? d.mails.map(mailRow) : [empty('안 읽은 메일 중 챙길 게 없어요')]));
   const spendCard = card('최근 지출', sp.count, null, h('div', { cls: 'list' }, sp.recent.length
     ? sp.recent.slice(0, 5).map((r) => h('div', { cls: 'row' }, h('span', { cls: 't' }, r.shop || '결제'), r.amount < 0 ? h('span', { cls: 'pill green' }, '취소') : null, h('span', { cls: 'm' }, r.date.slice(5)), h('b', {}, won(r.amount))))
     : [empty('이번 달 결제가 없어요')]));
   const now = new Date();
   return [head(hello, `${now.getMonth() + 1}월 ${now.getDate()}일 ${WEEK[now.getDay()]}요일 · 연락 · 할 일 · 메일 · 소비`,
-      h('button', { cls: 'btn', onclick: go('ai') }, icon('spark', 14), 'AI 에게 묻기', h('kbd', {}, '7')), h('button', { cls: 'btn pri', onclick: newTask }, icon('plus', 14), '할 일', h('kbd', {}, 'N'))),
+      h('button', { cls: 'btn', onclick: () => toggleAI(true) }, icon('spark', 14), 'AI 에게 묻기', h('kbd', {}, '⌘J')), h('button', { cls: 'btn pri', onclick: newTask }, icon('plus', 14), '할 일', h('kbd', {}, 'N'))),
     kpis,
     h('div', { cls: 'grid g21 mt' }, tasksCard, h('div', { cls: 'stack' }, todayCard, daysCard)),
     h('div', { cls: 'grid g3 mt' }, recentCard, mailCard, spendCard)];
@@ -273,8 +276,9 @@ async function paraPage() {
 
 // ---------- 👥 연락 ----------
 let peopleQ = '';
+let mailAll = false;
 async function peoplePage() {
-  const C = await api('/api/contacts');
+  const [C, ML] = await Promise.all([api('/api/contacts'), api('/api/mail')]);
   const c = C.counts;
   const grid = h('div', { cls: 'people' });
   const draw = () => {
@@ -289,13 +293,19 @@ async function peoplePage() {
   draw();
   const rooms = card('카톡방', C.rooms.length, null, h('div', { cls: 'list' }, C.rooms.slice(0, 15).map((r) =>
     h('div', { cls: 'row click', onclick: () => openPerson(r.room) }, lic('chat'), h('span', { cls: 't' }, r.room), h('span', { cls: 'm' }, `${r.months}개월 · ${ago(r.last)}`)))));
-  return [head('연락 대시보드', '연락처 · 통화 · 카톡을 사람 기준으로'),
+  const todo = card('확인할 메일', ML.items.length, null, h('div', { cls: 'list' }, ML.items.length ? ML.items.map((m) => mailRow(m, true)) : [empty('안 읽은 메일 중 챙길 게 없어요')]));
+  const rec = ML.recent.filter((m) => mailAll || !m.bulk);
+  const recent = h('div', { cls: 'card' }, h('div', { cls: 'card-h' }, h('span', { cls: 'card-t' }, '받은 메일'), h('span', { cls: 'cnt' }, rec.length),
+      h('div', { cls: 'seg', style: 'margin-left:auto' }, [[false, '사람이 보낸 것'], [true, '광고·알림 포함']].map(([k, t]) => h('button', { cls: mailAll === k ? 'on' : '', onclick: () => { mailAll = k; render(); } }, t)))),
+    h('div', { cls: 'list' }, rec.length ? rec.slice(0, 20).map((m) => mailRow(m, false)) : [empty('최근 받은 메일이 없어요')]));
+  return [head('연락 대시보드', '사람 · 통화 · 카톡 · 메일을 한곳에서'),
     h('div', { cls: 'grid g4' },
-      kpi('users', '연락처', c.contacts, '연락처 노트', 'violet', null),
-      kpi('calendar', '이번 주 연락', c.week, '최근 7일 안에 연락한 사람', 'blue', null),
+      kpi('users', '연락처', c.contacts, `이번 주 연락 ${c.week}명`, 'violet', null),
       kpi('phone', '통화', c.calls, '연락처별 통화 수 합계', 'green', null),
-      kpi('chat', '카톡방', c.rooms, '대화가 정리된 방', 'amber', null)),
-    h('div', { cls: 'grid g21 mt' }, card('사람', C.contacts.length, null, q, h('div', { style: 'height:12px' }), grid), rooms)];
+      kpi('chat', '카톡방', c.rooms, '대화가 정리된 방', 'amber', null),
+      kpi('mail', '확인할 메일', ML.items.length, ML.items[0] ? `${ML.items[0].name} · ${ML.items[0].why || ML.items[0].subject}` : `받은 메일 ${c.mailRecent}통 (사람이 보낸 것)`, 'blue', null)),
+    h('div', { cls: 'grid g21 mt' }, card('사람', C.contacts.length, null, q, h('div', { style: 'height:12px' }), grid), h('div', { cls: 'stack' }, todo, rooms)),
+    h('div', { cls: 'mt' }), recent];
 }
 function openPerson(name) { cache.person = name; page = 'person'; render(); }
 async function personPage() {
@@ -305,34 +315,43 @@ async function personPage() {
     lic('phone'), h('div', { cls: 't2' }, h('div', { cls: 'a' }, x.summary || x.title), h('div', { cls: 'b' }, `${x.when} · ${x.duration || ''}`)))) : [empty('통화 기록이 없어요')]));
   const talks = card('카톡', P.talks.length, null, h('div', { cls: 'list' }, P.talks.length ? P.talks.map((x) => h('div', { cls: 'row click', onclick: () => openNote(x.path) },
     lic('chat'), h('span', { cls: 't' }, x.title), h('span', { cls: 'm' }, ago(x.when)))) : [empty('카톡 기록이 없어요')]));
+  const pm = card('메일', (P.mails || []).length, null, h('div', { cls: 'list' }, (P.mails || []).length ? P.mails.map((m) => mailRow(m, false)) : [empty('이 사람과 주고받은 최근 메일이 없어요')]));
   const tasks = card('함께 할 일', P.tasks.length, null, h('div', { cls: 'list' }, P.tasks.length ? P.tasks.map((t) => taskRow(t, true)) : [empty('이 사람과 관련된 할 일이 없어요')]));
   return [h('div', { cls: 'head' }, h('div', { style: 'display:flex;gap:14px;align-items:center' }, avatar(P.name, 'lg'),
       h('div', {}, h('h1', {}, P.name), h('div', { cls: 'sub' }, [i.last ? `마지막 연락 ${ago(i.last)}` : '', i.calls ? `통화 ${i.calls}번` : '', i.memo || ''].filter(Boolean).join(' · ') || '연락처 노트가 없는 대화방'))),
     h('div', { cls: 'acts' }, h('button', { cls: 'btn', onclick: go('people') }, icon('back', 14), '연락'), i.path ? h('button', { cls: 'btn', onclick: () => openNote(i.path) }, '연락처 노트') : null)),
-    h('div', { cls: 'grid g2' }, calls, h('div', { cls: 'stack' }, tasks, talks))];
+    h('div', { cls: 'grid g2' }, h('div', { cls: 'stack' }, calls, pm), h('div', { cls: 'stack' }, tasks, talks))];
 }
 
-// ---------- 📧 메일 ----------
-function mailRow(m) {
-  return h('div', { cls: 'row' }, avatar(m.name || m.from),
-    h('div', { cls: 't2' }, h('div', { cls: 'a' }, m.why || m.subject), h('div', { cls: 'b', title: m.snippet || '' }, `${m.name || m.from} · ${m.subject}`)),
-    m.due ? dday(m.due) : h('span', { cls: 'm' }, String(m.when || '').slice(5, 10)),
-    h('button', { cls: 'btn sm', title: '할 일로', onclick: async () => {
-      await api('/api/tasks', { method: 'POST', body: { text: m.task || m.subject, due: m.due || '', who: m.name || '', ctx: `메일: ${m.subject}`.slice(0, 120) } });
-      toast('할 일로 옮겼어요');
-    } }, icon('plus', 12), '할 일'));
+// ---------- 메일 (연락 안에서) ----------
+function mailRow(m, todo) {
+  const addTask = h('button', { cls: 'btn sm', title: '할 일로', onclick: async (e) => {
+    e.stopPropagation();
+    await api('/api/tasks', { method: 'POST', body: { text: m.task || m.subject, due: m.due || '', who: m.name || '', ctx: `메일: ${m.subject}`.slice(0, 120) } });
+    toast('할 일로 옮겼어요');
+  } }, icon('plus', 12), '할 일');
+  return h('div', { cls: 'row click' + (m.read === false ? ' unread' : ''), onclick: () => openMail(m.id) }, avatar(m.name),
+    h('div', { cls: 't2' }, h('div', { cls: 'a' }, todo ? (m.why || m.subject) : m.subject), h('div', { cls: 'b', title: m.snippet || '' }, todo ? `${m.name} · ${m.subject}` : `${m.name} · ${plain(m.snippet).slice(0, 80)}`)),
+    m.replied ? h('span', { cls: 'pill green' }, '답장함') : null,
+    m.due ? dday(m.due) : h('span', { cls: 'm' }, ago(m.when) || String(m.when || '').slice(5, 10)), todo ? addTask : null);
 }
-async function mailPage() {
-  const ml = await api('/api/mail');
-  return [head('확인할 메일', ml.updated ? `안 읽은 메일 중 로컬 AI 가 '내가 챙겨야 한다'고 본 것 · ${String(ml.updated).replace('T', ' ').slice(0, 16)} 정리` : '안 읽은 메일 중 챙길 것'),
-    card(null, null, null, h('div', { cls: 'list' }, ml.items.length ? ml.items.map(mailRow) : [empty('안 읽은 메일 중 챙길 게 없어요')]))];
+async function openMail(id) {
+  const m = await api('/api/mailone?id=' + encodeURIComponent(id));
+  const back = page;
+  $root.replaceChildren(shell([
+    head(m.subject || '(제목 없음)', `${m.name} · ${m.when}`, h('button', { cls: 'btn', onclick: () => { page = back; render(); } }, icon('back', 14), '돌아가기'),
+      h('button', { cls: 'btn', onclick: () => openPerson(m.name) }, icon('user', 14), m.name),
+      h('button', { cls: 'btn pri', onclick: async () => { await api('/api/tasks', { method: 'POST', body: { text: m.task || m.subject, due: m.due || '', who: m.name || '', ctx: `메일: ${m.subject}`.slice(0, 120) } }); toast('할 일로 옮겼어요'); } }, icon('plus', 14), '할 일로')),
+    card(null, null, null, h('div', { cls: 'props' }, m.why ? h('span', { cls: 'pill violet' }, m.why) : null, m.replied ? h('span', { cls: 'pill green' }, '답장함') : null, m.bulk ? h('span', { cls: 'pill' }, '광고·알림') : null),
+      h('div', { cls: 'note' }, h('p', {}, plain(m.snippet) || '(내용 없음)'), h('p', { cls: 'm', style: 'margin-top:14px' }, '메일 앞부분만 보여요. 전체 내용은 메인 맥의 메일 앱에서 볼 수 있어요.')))]));
+  window.scrollTo(0, 0);
 }
 
 // ---------- 🔍 검색 · 노트 ----------
 let lastQ = '';
 async function searchPage() {
   const out = h('div', { cls: 'list' });
-  const q = h('input', { cls: 'search', placeholder: '통화·카톡·회의 노트에서 찾기 (두 글자 이상)', value: lastQ });
+  const q = h('input', { cls: 'search', placeholder: '통화·카톡·회의 노트와 메일에서 찾기 (두 글자 이상)', value: lastQ });
   const run = async () => {
     lastQ = q.value;
     const r = await api('/api/search?q=' + encodeURIComponent(q.value));
@@ -340,9 +359,11 @@ async function searchPage() {
       h('div', { cls: 't2' }, h('div', { cls: 'a' }, n.title), h('div', { cls: 'b' }, plain(n.snippet))))) : [empty(q.value.length < 2 ? '' : '찾은 게 없어요')]));
   };
   let tm; q.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(run, 250); });
+  q.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && q.value.trim().length >= 2) { e.preventDefault(); clearTimeout(tm); run(); askAI(q.value.trim()); } });
   if (lastQ) run();
   setTimeout(() => q.focus(), 0);
-  return [head('검색', '메인 맥의 노트 전체에서 찾아요'), card(null, null, null, q, h('div', { style: 'height:8px' }), out)];
+  return [head('검색', '글자를 치면 노트와 메일에서 찾고, ↵ 를 누르면 오른쪽 AI 가 같은 질문에 답해요'),
+    card(null, null, null, h('div', { cls: 'search-wrap' }, icon('search', 16), q, h('span', { cls: 'hint' }, 'AI 에게 묻기', h('kbd', {}, '↵'))), h('div', { style: 'height:8px' }), out)];
 }
 function md(text) {
   // 아주 단순한 마크다운: 제목 · 목록 · 인용 · 문단 (모두 글자로만)
@@ -360,6 +381,7 @@ function md(text) {
   return box;
 }
 async function openNote(path) {
+  if (String(path).startsWith('mail:')) return openMail(path.slice(5));
   const n = await api('/api/note?path=' + encodeURIComponent(path));
   const back = page;
   const props = Object.entries(n.props || {}).filter(([, v]) => v);
@@ -369,34 +391,58 @@ async function openNote(path) {
   window.scrollTo(0, 0);
 }
 
-// ---------- ✨ AI ----------
+// ---------- AI: 오른쪽 패널 (화면을 옮겨도 대화가 남아 있음) ----------
 const chat = [];
-async function aiPage() {
+let aiOpen = false, aiEl = null, aiDraw = null, aiInput = null, aiBusy = false;
+try { aiOpen = localStorage.getItem('rappo-ai-open') === '1'; } catch (e) { /* */ }
+function aiPanel() {
+  if (aiEl) return aiEl;
   const log = h('div', { cls: 'chat' });
-  const draw = () => {
+  aiDraw = () => {
     log.replaceChildren(...(chat.length ? chat.map((m) => h('div', { cls: 'msg ' + m.role },
-      h('div', { cls: 'bubble' }, m.text),
+      h('div', { cls: 'bubble' + (m.pending ? ' pending' : '') }, m.text),
       m.sources && m.sources.length ? h('div', { cls: 'srcs' }, m.sources.map((n) => h('a', { cls: 'pill ip', onclick: () => openNote(n.path) }, icon(KIND_ICON[n.kind], 11), n.title))) : null,
       m.meta ? h('div', { cls: 'm', style: 'margin-top:4px' }, m.meta) : null))
-      : [empty('예) "견적 얘기 어떻게 됐지?", "이번 주 마감인 할 일 정리해 줘" — 메인 맥의 로컬 AI 가 통화·카톡·회의 노트와 할 일·캘린더를 찾아보고 답해요. 내용은 메인 맥 밖으로 나가지 않아요.')]));
+      : [h('div', { cls: 'ai-empty' }, h('span', { cls: 'ic c-accent', style: 'width:34px;height:34px;border-radius:10px' }, icon('spark', 17)),
+          h('div', { cls: 'ai-empty-t' }, '무엇이든 물어보세요'),
+          h('div', { cls: 'm', style: 'white-space:normal;text-align:center' }, '메인 맥의 로컬 AI 가 통화·카톡·회의 노트, 메일, 할 일·캘린더를 찾아보고 답해요. 내용은 메인 맥 밖으로 나가지 않아요.'),
+          ...['이번 주 마감인 할 일 정리해 줘', '최근에 누구랑 가장 많이 연락했어?', '다음 주 일정 알려줘'].map((t) => h('button', { cls: 'chip-q', onclick: () => askAI(t) }, t)))]));
     log.scrollTop = log.scrollHeight;
   };
-  const q = h('input', { placeholder: '로컬 AI 에게 묻기' });
-  const btn = h('button', { cls: 'btn pri', type: 'submit' }, '묻기');
-  const form = h('form', { cls: 'ask', onsubmit: async (e) => {
-    e.preventDefault();
-    const text = q.value.trim(); if (!text) return;
-    const history = chat.filter((m) => !m.pending).map((m) => ({ role: m.role, text: m.text }));
-    chat.push({ role: 'user', text }); const wait = { role: 'ai', text: '생각하는 중… (처음엔 모델을 띄우느라 조금 걸려요)', pending: true }; chat.push(wait);
-    q.value = ''; btn.disabled = true; draw();
-    try {
-      const r = await api('/api/ai', { method: 'POST', body: { q: text, history } });
-      Object.assign(wait, { text: r.answer || '(빈 답)', sources: r.sources, meta: `${r.model} · ${r.secs}초`, pending: false });
-    } catch (x) { Object.assign(wait, { text: x.message, pending: false }); }
-    btn.disabled = false; draw(); q.focus();
-  } }, q, btn);
-  draw(); setTimeout(() => { q.focus(); if (cache.ask) { q.value = cache.ask; cache.ask = ''; form.requestSubmit(); } }, 0);
-  return [head('AI', '메인 맥의 로컬 모델 — 내 노트만 근거로 답해요'), card(null, null, null, log, form)];
+  aiInput = h('textarea', { rows: 1, placeholder: '로컬 AI 에게 묻기…', onkeydown: (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); askAI(aiInput.value); }
+  }, oninput: () => { aiInput.style.height = 'auto'; aiInput.style.height = Math.min(aiInput.scrollHeight, 140) + 'px'; } });
+  aiEl = h('aside', { cls: 'ai-panel' },
+    h('div', { cls: 'ai-head' }, h('span', { cls: 'ic c-accent' }, icon('spark', 13)), h('span', { cls: 'ai-title' }, 'AI'),
+      h('span', { cls: 'm' }, '로컬 모델 · 내 노트만 근거'),
+      h('button', { cls: 'icon-btn', title: '새 대화', 'aria-label': '새 대화', onclick: () => { if (!aiBusy) { chat.length = 0; aiDraw(); } } }, icon('pen', 14)),
+      h('button', { cls: 'icon-btn', title: '닫기 (⌘J)', 'aria-label': '닫기', onclick: () => toggleAI(false) }, icon('x', 14))),
+    log,
+    h('div', { cls: 'ai-input' }, aiInput, h('button', { cls: 'send', title: '보내기 (↵)', 'aria-label': '보내기', onclick: () => askAI(aiInput.value) }, icon('arrowup', 14))));
+  aiDraw();
+  return aiEl;
+}
+function toggleAI(open) {
+  aiOpen = open === undefined ? !aiOpen : open;
+  try { localStorage.setItem('rappo-ai-open', aiOpen ? '1' : '0'); } catch (e) { /* */ }
+  document.querySelector('.shell')?.classList.toggle('ai-open', aiOpen);
+  document.querySelector('.ai-toggle')?.classList.toggle('on', aiOpen);
+  if (aiOpen) setTimeout(() => aiInput?.focus(), 160);
+}
+async function askAI(text) {
+  text = String(text || '').trim();
+  if (!text || aiBusy) return;
+  aiPanel(); toggleAI(true);
+  const history = chat.filter((m) => !m.pending).map((m) => ({ role: m.role, text: m.text }));
+  chat.push({ role: 'user', text });
+  const wait = { role: 'ai', text: '노트를 찾아보는 중… (처음엔 모델을 띄우느라 20초쯤 걸려요)', pending: true };
+  chat.push(wait);
+  aiInput.value = ''; aiBusy = true; aiDraw();
+  try {
+    const r = await api('/api/ai', { method: 'POST', body: { q: text, history } });
+    Object.assign(wait, { text: r.answer || '(빈 답)', sources: r.sources, meta: `${r.model} · ${r.secs}초`, pending: false });
+  } catch (x) { Object.assign(wait, { text: x.message, pending: false }); }
+  aiBusy = false; aiDraw(); aiInput.focus();
 }
 
 // ---------- 👤 내 계정 ----------
@@ -435,30 +481,34 @@ async function palette(initial) {
       h('span', {}, '이동', h('kbd', {}, '↑'), h('kbd', {}, '↓')), h('span', {}, '열기', h('kbd', {}, '↵')), h('span', {}, '닫기', h('kbd', {}, 'esc')))));
   document.body.append(bg);
   let items = [], sel = 0, notes = [], tm;
+  // 창이 열릴 때 마우스가 목록 위에 그냥 놓여 있으면 고르지 않는다 (실제로 움직였을 때만)
+  let lastXY = null;
+  const mouseMoved = (e) => { const xy = e.screenX + ',' + e.screenY; if (lastXY === null) { lastXY = xy; return false; } if (xy === lastXY) return false; lastXY = xy; return true; };
   const build = () => {
     const q = inp.value.trim().toLowerCase();
     const has = (x) => !q || String(x).toLowerCase().includes(q);
     const groups = [];
     const pages = NAV.filter(([, , t]) => has(t)).map(([k, ic, t, col], i) => ({ ic, col, t, kind: '화면', key: String(NAV.findIndex((n) => n[0] === k) + 1), run: go(k) }));
-    if (pages.length) groups.push(['화면', pages]);
     const acts = [];
-    if (q) acts.push({ ic: 'spark', col: 'c-pink', t: `AI 에게 묻기: ${inp.value.trim()}`, kind: '로컬 AI', run: () => { page = 'ai'; cache.ask = inp.value.trim(); render(); } });
+    const askT = inp.value.trim();
+    if (q) acts.push({ ic: 'spark', col: 'c-accent', t: `AI 에게 묻기: ${askT}`, kind: '오른쪽 AI', run: () => askAI(askT) });
     if (q) acts.push({ ic: 'plus', col: 'c-orange', t: `할 일로 더하기: ${inp.value.trim()}`, kind: '할 일', run: async () => { await api('/api/tasks', { method: 'POST', body: { text: inp.value.trim() } }); toast('할 일을 더했어요'); render(); } });
     if (!q) acts.push({ ic: 'plus', col: 'c-orange', t: '새 할 일', kind: '할 일', key: 'N', run: newTask });
-    if (acts.length) groups.push(['명령', acts]);
+    if (q) { if (acts.length) groups.push(['명령', acts]); if (pages.length) groups.push(['화면', pages]); }
+    else { if (pages.length) groups.push(['화면', pages]); if (acts.length) groups.push(['명령', acts]); groups.push(['AI', [{ ic: 'spark', col: 'c-accent', t: 'AI 패널 열기', kind: '', key: '⌘J', run: () => toggleAI(true) }]]); }
     const tk = ts.items.filter((t) => t.status === ' ' && q && (has(t.text) || has(t.who))).slice(0, 5)
       .map((t) => ({ ic: 'check', col: 'c-orange', t: t.text, sub: t.who, kind: t.due ? `마감 ${t.due.slice(5)}` : '할 일', run: go('tasks') }));
     if (tk.length) groups.push(['할 일', tk]);
     const ps = (cs.contacts || []).filter((p) => q && (has(p.name) || has(p.memo))).slice(0, 5)
       .map((p) => ({ ic: 'user', col: 'c-violet', t: p.name, sub: p.memo, kind: p.last ? ago(p.last) : '사람', run: () => openPerson(p.name) }));
     if (ps.length) groups.push(['사람', ps]);
-    if (notes.length) groups.push(['노트', notes.slice(0, 8).map((n) => ({ ic: KIND_ICON[n.kind], col: 'c-gray', t: n.title, sub: plain(n.snippet), kind: n.path.split('/')[0], run: () => openNote(n.path) }))]);
+    if (notes.length) groups.push(['노트 · 메일', notes.slice(0, 8).map((n) => ({ ic: KIND_ICON[n.kind], col: 'c-gray', t: n.title, sub: plain(n.snippet), kind: n.path.split('/')[0], run: () => openNote(n.path) }))]);
     items = groups.flatMap(([, xs]) => xs);
     sel = Math.min(sel, Math.max(0, items.length - 1));
     let i = 0;
     list.replaceChildren(...(items.length ? groups.flatMap(([g, xs]) => [h('div', { cls: 'pal-g' }, g), ...xs.map((it) => {
       const idx = i++;
-      return h('div', { cls: 'pal-it' + (idx === sel ? ' on' : ''), onmousemove: () => { if (sel !== idx) { sel = idx; build(); } }, onclick: () => { close(); it.run(); } },
+      return h('div', { cls: 'pal-it' + (idx === sel ? ' on' : ''), onmousemove: (e) => { if (!mouseMoved(e)) return; if (sel !== idx) { sel = idx; build(); } }, onclick: () => { close(); it.run(); } },
         tile(it.ic, it.col), h('span', { cls: 't' }, it.t, it.sub ? h('span', { cls: 'sub' }, it.sub) : null),
         it.key ? h('kbd', {}, it.key) : h('span', { cls: 'kind' }, it.kind || ''));
     })]) : [empty('찾는 게 없어요')]));
@@ -482,21 +532,22 @@ async function palette(initial) {
 document.addEventListener('keydown', (e) => {
   if (!me.ok) return;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); palette(); return; }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') { e.preventDefault(); toggleAI(); return; }
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
   if (typing || palOpen || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (/^[1-7]$/.test(e.key)) { page = NAV[Number(e.key) - 1][0]; render(); }
+  if (/^[1-5]$/.test(e.key)) { page = NAV[Number(e.key) - 1][0]; render(); }
   else if (e.key === 'n') { e.preventDefault(); newTask(); }
   else if (e.key === '/') { e.preventDefault(); palette(); }
 });
 
-const PAGES = { home: homePage, tasks: tasksPage, para: paraPage, people: peoplePage, person: personPage, mail: mailPage, search: searchPage, ai: aiPage, account: accountPage };
+const PAGES = { home: homePage, tasks: tasksPage, para: paraPage, people: peoplePage, person: personPage, search: searchPage, account: accountPage };
 async function render() {
   if (!$root.querySelector('.shell')) $root.replaceChildren(shell([h('div', { cls: 'skel' }, '불러오는 중…')]));
   try {
     if (!cache.host) {
       const d = await api('/api/home');
       cache.host = d.host;
-      cache.badges = { tasks: d.tasks.open || '', mail: d.mailCount || '' };
+      cache.badges = { tasks: d.tasks.open || '', people: d.mailCount || '' };
     }
     const content = await PAGES[page]();
     $root.replaceChildren(shell(content));
