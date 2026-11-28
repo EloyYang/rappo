@@ -560,7 +560,11 @@ def read_note(rel: str) -> dict:
     fm, _ = frontmatter(p)
     keep = {k: (", ".join(link_names(v)) if isinstance(v, list) else str(v)) for k, v in fm.items()
             if k in ("type", "status", "area", "project", "end", "name", "datetime", "duration", "phone", "with", "memo")}
-    return {"path": rel, "title": unicodedata.normalize("NFC", p.stem), "props": keep,
+    raw = p.read_text(encoding="utf-8")
+    edit = {"type": str(fm.get("type") or ""), "status": str(fm.get("status") or ""), "end": str(fm.get("end") or "")[:10],
+            "area": link_names(fm.get("area")), "project": link_names(fm.get("project"))}
+    return {"path": rel, "title": unicodedata.normalize("NFC", p.stem), "props": keep, "hash": text_hash(raw), "fm": edit,
+            "vault": base == VAULT, "vpath": unicodedata.normalize("NFC", p.relative_to(VAULT.resolve()).as_posix()), "body": re.sub(r"^---\n[\s\S]*?\n---\n?", "", raw)[:200000],
             "text": re.sub(r"^---\n[\s\S]*?\n---\n?", "", p.read_text(encoding="utf-8"))[:60000]}
 
 
@@ -824,6 +828,217 @@ def upcoming_days() -> list[dict]:
     return [e for e in d.get("events", []) if str(e.get("date", "")) >= td][:10]
 
 
+# ---------- 쓰기: 새 노트 · 노트 고치기 · 속성 바꾸기 (끌어다 놓기) ----------
+# 메인 맥의 볼트 파일을 바로 고친다 → 옵시디언(PARA Auto Mover 포함)이 그대로 받아서 정리한다.
+WRITE_LOCK = threading.Lock()
+NOTE_ST = ["메모용", "시작 전", "진행 중", "완료", "중단"]
+PROJECT_ST = ["시작 안 함", "진행 중", "완료", "중단"]
+
+
+def safe_name(s: str) -> str:
+    s = re.sub(r'[\\/:*?"<>|#^\[\]\r\n\t]', " ", str(s or ""))
+    return re.sub(r"\s+", " ", s).strip(" .")[:80].strip()
+
+
+def vault_file(rel: str, must_exist: bool = True) -> Path:
+    """볼트 안 .md 파일만 (숨김·밑줄 폴더, 볼트 밖은 안 됨)."""
+    rel = rel[6:] if rel.startswith("vault:") else rel
+    p = (VAULT / rel).resolve()
+    if VAULT.resolve() not in p.parents or p.suffix != ".md":
+        raise PermissionError(rel)
+    parts = p.relative_to(VAULT.resolve()).parts
+    if any(x.startswith(IGNORE_TOP) for x in parts[:-1]) or parts[-1].startswith("."):
+        raise PermissionError(rel)
+    if must_exist and not p.exists():
+        raise KeyError(rel)
+    return p
+
+
+def text_hash(t: str) -> str:
+    return hashlib.sha1(t.encode("utf-8")).hexdigest()[:16]
+
+
+def _yaml_val(v) -> str:
+    if isinstance(v, list):
+        return "\n" + "".join(f'  - "{str(x).replace(chr(34), "")}"\n' for x in v) if v else " []\n"
+    v = str(v)
+    return f' "{v}"\n' if re.search(r'[:#\[\]{}]|^\s|\s$', v) else f" {v}\n"
+
+
+def fm_set(text: str, updates: dict) -> str:
+    """앞 속성(---) 의 키만 바꾸고 나머지 줄은 그대로. 값이 None 이면 키를 지운다."""
+    if text.startswith("---\n") and "\n---" in text[4:]:
+        end = text.index("\n---", 4)
+        head, rest = text[4:end], text[end + 4:]
+    else:
+        head, rest = "", "\n" + text
+    lines = head.split("\n") if head else []
+    def kv(k, v):
+        return f"{k}:{_yaml_val(v)}" if isinstance(v, list) and v else f"{k}:{_yaml_val(v).rstrip(chr(10))}\n"
+    body, skip, done = "", False, set()
+    for line in lines:
+        m = re.match(r"^([A-Za-z_][\w-]*):", line)
+        if m:
+            k = m.group(1)
+            skip = k in updates
+            if skip:
+                done.add(k)
+                if updates[k] is not None:
+                    body += kv(k, updates[k])        # 같은 자리에 새 값
+                continue
+            body += line + "\n"
+        elif skip and re.match(r"^\s+-\s", line):
+            continue
+        else:
+            skip = False
+            body += line + "\n"
+    for k, v in updates.items():
+        if k not in done and v is not None:
+            body += kv(k, v)
+    return "---\n" + body + "---" + (rest if rest.startswith("\n") else "\n" + rest)
+
+
+def wiki(names) -> list:
+    return [f"[[{safe_name(n)}]]" for n in names if safe_name(n)]
+
+
+def _fill_tpl(t: str, title: str) -> str:
+    now = datetime.now()
+    def date_fmt(m):
+        f = (m.group(1) or ":YYYY-MM-DD")[1:]
+        return f.replace("YYYY", f"{now:%Y}").replace("MM", f"{now:%m}").replace("DD", f"{now:%d}").replace("HH", f"{now:%H}").replace("mm", f"{now:%M}")
+    t = re.sub(r"\{\{date(:[^}]*)?\}\}", date_fmt, t)
+    return t.replace("{{title}}", title).replace("{{time}}", f"{now:%H:%M}")
+
+
+def new_item(d: dict) -> dict:
+    kind = d.get("kind") if d.get("kind") in ("note", "project", "area") else "note"
+    name = safe_name(d.get("name"))
+    if not name:
+        raise ValueError("이름을 적어 주세요")
+    folder = {"project": f"1. Projects/{name}", "area": f"2. Areas/{name}"}.get(kind, "0. Inbox")
+    p = vault_file(f"{folder}/{name}.md", must_exist=False)
+    if p.exists():
+        raise ValueError(f"같은 이름이 이미 있어요: {folder}/{name}.md")
+    tpl = VAULT / "_Templates" / {"project": "프로젝트.md", "area": "영역.md"}.get(kind, "노트.md")
+    text = _fill_tpl(tpl.read_text(encoding="utf-8"), name) if tpl.exists() else f"---\ntype: {kind}\ncreated: {date.today()}\n---\n"
+    up = {"type": kind}
+    st = str(d.get("status") or "")
+    if st in (NOTE_ST if kind == "note" else PROJECT_ST) or (kind == "area" and st == "영역"):
+        up["status"] = st
+    if kind != "area" and d.get("area"):
+        up["area"] = wiki(d["area"] if isinstance(d["area"], list) else [d["area"]])
+    if kind == "note" and d.get("project"):
+        up["project"] = wiki(d["project"] if isinstance(d["project"], list) else [d["project"]])
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(d.get("end") or "")):
+        up["end"] = d["end"]
+    text = fm_set(text, up)
+    body = str(d.get("body") or "").strip()
+    if body:
+        text = text.rstrip("\n") + "\n\n" + body[:100000] + "\n"
+    with WRITE_LOCK:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if p.exists():
+            raise ValueError("같은 이름이 이미 있어요")
+        p.write_text(text, encoding="utf-8")
+    return {"path": "vault:" + unicodedata.normalize("NFC", p.relative_to(VAULT.resolve()).as_posix())}
+
+
+def save_note(d: dict) -> dict:
+    """노트 고치기: 본문 + 속성(status·end·area·project). 그사이 옵시디언에서 바뀌었으면 덮어쓰지 않고 알린다."""
+    p = vault_file(str(d.get("path", "")))
+    with WRITE_LOCK:
+        cur = p.read_text(encoding="utf-8")
+        if d.get("base") and d["base"] != text_hash(cur):
+            raise FileExistsError("그사이 메인 맥에서 이 노트가 바뀌었어요. 다시 열어서 고쳐 주세요.")
+        new = cur
+        if "body" in d:
+            m = re.match(r"^---\n[\s\S]*?\n---\n?", cur)
+            new = (m.group(0) if m else "") + str(d["body"])[:200000]
+            if not new.endswith("\n"):
+                new += "\n"
+        props = d.get("props") or {}
+        up = {}
+        if "status" in props:
+            up["status"] = str(props["status"])[:20] or None
+        if "end" in props:
+            up["end"] = props["end"] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(props["end"] or "")) else None
+        for k in ("area", "project"):
+            if k in props:
+                v = props[k] if isinstance(props[k], list) else [x for x in re.split(r"\s*,\s*", str(props[k] or "")) if x]
+                up[k] = wiki(v)
+        if up:
+            new = fm_set(new, up)
+        if new != cur:
+            p.write_text(new, encoding="utf-8")
+    return {"ok": True, "hash": text_hash(new)}
+
+
+def set_props(d: dict) -> dict:
+    """끌어다 놓기: 상태 바꾸기, 영역·프로젝트에 넣기 (맨 앞에 넣고 나머지는 그대로 — PARA 대시보드와 같게)."""
+    p = vault_file(str(d.get("path", "")))
+    with WRITE_LOCK:
+        cur = p.read_text(encoding="utf-8")
+        fm, _ = frontmatter(p)
+        up = {}
+        if d.get("status") is not None:
+            st = str(d["status"])
+            if st not in NOTE_ST + PROJECT_ST:
+                raise ValueError("알 수 없는 상태예요")
+            up["status"] = st
+        for k in ("area", "project"):
+            if d.get(k):
+                name = safe_name(d[k])
+                now = link_names(fm.get(k))
+                up[k] = wiki([name] + [n for n in now if n != name])
+        if not up:
+            raise ValueError("바꿀 것이 없어요")
+        new = fm_set(cur, up)
+        p.write_text(new, encoding="utf-8")
+    return {"ok": True}
+
+
+# ---------- 캘린더 (Rappo 앱이 내보낸 calendar-events.json, 고치기는 calendar-edits.json → Rappo 앱이 맥·구글 캘린더에) ----------
+def calendar() -> dict:
+    d = read_json(plugin_dir() / "calendar-events.json", None)
+    if d is None:
+        return {"connected": False, "events": [], "calendars": [], "allCalendars": []}
+    keep = ("id", "title", "start", "end", "allDay", "location", "notes", "color", "calendar", "calId", "editable")
+    evs = [{k: e.get(k) for k in keep} for e in d.get("events", [])]
+    allc = d.get("allCalendars") or list({e["calId"]: {"id": e["calId"], "title": e.get("calendar", ""), "color": e.get("color", ""), "source": ""}
+                                          for e in evs if e.get("calId")}.values())
+    return {"connected": True, "events": evs, "calendars": d.get("calendars", []), "allCalendars": allc, "defaultCal": d.get("defaultCal", "")}
+
+
+def cal_edit(d: dict) -> dict:
+    op = d.get("op")
+    if op not in ("add", "update", "delete"):
+        raise ValueError("알 수 없는 일정 작업이에요")
+    out = {"op": op}
+    if op != "add":
+        out["id"] = str(d.get("id") or "")[:300]
+        if not out["id"]:
+            raise ValueError("일정 id 가 없어요")
+    if op != "delete":
+        title = re.sub(r"[\r\n]+", " ", str(d.get("title") or "")).strip()[:200]
+        if not title:
+            raise ValueError("제목을 적어 주세요")
+        st, en = str(d.get("start") or ""), str(d.get("end") or "")
+        if not (re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", st) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", en)):
+            raise ValueError("날짜·시간 형식이 맞지 않아요")
+        out.update(title=title, start=st, end=en, allDay=bool(d.get("allDay")), location=str(d.get("location") or "")[:200],
+                   notes=str(d.get("notes") or "")[:2000])
+        if d.get("calId"):
+            out["calId"] = str(d["calId"])[:300]
+    p = plugin_dir() / "calendar-edits.json"
+    with WRITE_LOCK:
+        ops = read_json(p, [])
+        ops = ops if isinstance(ops, list) else []
+        ops.append(out)
+        p.write_text(json.dumps(ops, ensure_ascii=False, indent=1), encoding="utf-8")
+    return {"ok": True}
+
+
 def home() -> dict:
     td = date.today().isoformat()
     ts = load_tasks()
@@ -1027,6 +1242,12 @@ class H(BaseHTTPRequestHandler):
                 if not x:
                     raise KeyError(mid)
                 return self.json(x)
+            if u.path == "/api/calendar":
+                return self.json(calendar())
+            if u.path == "/api/paranames":
+                its = para_items()
+                return self.json({"areas": sorted(i["name"] for i in its if i["type"] == "area" and not i["path"].startswith("4. Archive/")),
+                                  "projects": sorted(i["name"] for i in its if i["type"] == "project" and not i["path"].startswith("4. Archive/"))})
             if u.path == "/api/para":
                 return self.json(para())
             if u.path == "/api/contacts":
@@ -1086,6 +1307,15 @@ class H(BaseHTTPRequestHandler):
                 return self.json({"error": "forbidden"}, 403)
             if u.path == "/api/tasks":
                 return self.json(add_task(self.body()), 201)
+            if u.path in ("/api/note/new", "/api/note/save", "/api/note/props", "/api/calendar/edit"):
+                d = self.body()
+                try:
+                    fn = {"/api/note/new": new_item, "/api/note/save": save_note, "/api/note/props": set_props, "/api/calendar/edit": cal_edit}[u.path]
+                    return self.json(fn(d))
+                except PermissionError:
+                    return self.json({"error": "이 위치에는 쓸 수 없어요"}, 403)
+                except FileExistsError as e:
+                    return self.json({"error": str(e)}, 409)
             if u.path == "/api/mailsum":
                 try:
                     return self.json(mail_summary(str(self.body().get("id", ""))))

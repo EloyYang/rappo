@@ -119,7 +119,7 @@ function head(title, sub, ...acts) {
 
 // ---------- 틀: 사이드바 + 본문 ----------
 const NAV = [
-  ['home', 'home', '라포 홈', 'c-accent'], ['tasks', 'check', '할 일', 'c-orange'], ['para', 'layers', 'PARA', 'c-blue'], ['people', 'users', '연락', 'c-violet'],
+  ['home', 'home', '라포 홈', 'c-accent'], ['tasks', 'check', '할 일', 'c-orange'], ['calendar', 'calendar', '캘린더', 'c-red'], ['para', 'layers', 'PARA', 'c-blue'], ['people', 'users', '연락', 'c-violet'],
   ['search', 'search', '검색', 'c-gray'],
 ];
 function shell(content) {
@@ -127,7 +127,7 @@ function shell(content) {
   const side = h('nav', { cls: 'side' },
     h('div', { cls: 'brand' }, h('div', { cls: 'logo' }, 'R'), 'Rappo'),
     NAV.map(([k, ic, t, col], i) => [
-      i === 2 ? h('div', { cls: 'side-group' }, '노트') : i === 4 ? h('div', { cls: 'side-group' }, '도구') : null,
+      i === 3 ? h('div', { cls: 'side-group' }, '노트') : i === 5 ? h('div', { cls: 'side-group' }, '도구') : null,
       h('button', { cls: 'nav' + (page === k || (k === 'people' && page === 'person') ? ' on' : ''), onclick: go(k), title: `${t} (${i + 1})` },
         tile(ic, col), h('span', {}, t), b[k] ? h('span', { cls: 'badge' }, b[k]) : null, h('kbd', { cls: 'key' }, String(i + 1)))]),
     h('div', { cls: 'side-foot' },
@@ -197,6 +197,7 @@ async function homePage() {
   return [head(hello, `${now.getMonth() + 1}월 ${now.getDate()}일 ${WEEK[now.getDay()]}요일 · 연락 · 할 일 · 메일 · 소비`,
       h('button', { cls: 'btn', onclick: () => toggleAI(true) }, icon('spark', 14), 'AI 에게 묻기', h('kbd', {}, '⌘J')), h('button', { cls: 'btn pri', onclick: newTask }, icon('plus', 14), '할 일', h('kbd', {}, 'N'))),
     kpis,
+    h('div', { cls: 'mt' }), await calendarCard(false),
     h('div', { cls: 'grid g21 mt' }, tasksCard, h('div', { cls: 'stack' }, todayCard, daysCard)),
     h('div', { cls: 'grid g3 mt' }, recentCard, mailCard, spendCard)];
 }
@@ -240,6 +241,68 @@ async function tasksPage() {
 // ---------- 🗂 PARA ----------
 const ST_PILL = { '진행 중': 'blue', '시작 전': 'amber', '시작 안 함': '', '완료': 'green', '중단': 'red', '메모용': '' };
 const vnote = (it) => () => openNote('vault:' + it.path);
+// ---------- 창 (폼) ----------
+function formModal(title, body, buttons) {
+  const close = () => { bg.remove(); document.removeEventListener('keydown', esc); };
+  const esc = (e) => { if (e.key === 'Escape') close(); };
+  const bg = h('div', { cls: 'pal-bg', onclick: (e) => { if (e.target === bg) close(); } },
+    h('div', { cls: 'pal form' }, h('div', { cls: 'pal-title' }, title, h('button', { cls: 'icon-btn', style: 'margin-left:auto', onclick: () => close(), 'aria-label': '닫기' }, icon('x', 14))),
+      h('div', { cls: 'form-body' }, body), h('div', { cls: 'form-foot' }, ...buttons(close))));
+  document.addEventListener('keydown', esc);
+  document.body.append(bg);
+  setTimeout(() => bg.querySelector('input,textarea,select')?.focus(), 30);
+  return close;
+}
+const field = (label, el) => h('label', { cls: 'fld' }, h('span', {}, label), el);
+
+// ---------- 끌어다 놓기 (PARA) ----------
+let dragItem = null;
+function draggable(el, it) {
+  el.setAttribute('draggable', 'true');
+  el.addEventListener('dragstart', (e) => { dragItem = it; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', it.name); el.classList.add('dragging'); document.body.classList.add('is-dragging'); });
+  el.addEventListener('dragend', () => { dragItem = null; el.classList.remove('dragging'); document.body.classList.remove('is-dragging'); document.querySelectorAll('.drop-over').forEach((x) => x.classList.remove('drop-over')); });
+  return el;
+}
+function dropZone(el, accept, onDrop) {
+  el.addEventListener('dragover', (e) => { if (dragItem && accept(dragItem)) { e.preventDefault(); el.classList.add('drop-over'); } });
+  el.addEventListener('dragleave', (e) => { if (!el.contains(e.relatedTarget)) el.classList.remove('drop-over'); });
+  el.addEventListener('drop', async (e) => {
+    e.preventDefault(); el.classList.remove('drop-over');
+    const it = dragItem; dragItem = null;
+    if (!it || !accept(it)) return;
+    try { await onDrop(it); render(); } catch (x) { toast(x.message); }
+  });
+  return el;
+}
+const setProps = (it, body, msg) => api('/api/note/props', { method: 'POST', body: { path: 'vault:' + it.path, ...body } }).then(() => toast(msg));
+
+// 새 노트 · 프로젝트 · 영역 (메인 맥 볼트에 바로 — _Templates 서식 그대로)
+async function newItemModal(kind, status) {
+  const names = await api('/api/paranames').catch(() => ({ areas: [], projects: [] }));
+  const LABEL = { note: '새 노트', project: '새 프로젝트', area: '새 영역' };
+  const opts = kind === 'note' ? ['시작 전', '진행 중', '메모용', '완료'] : kind === 'project' ? ['시작 안 함', '진행 중'] : [];
+  const name = h('input', { placeholder: '이름' });
+  const st = opts.length ? h('select', {}, opts.map((o) => h('option', { value: o, selected: o === (status || opts[0]) }, o))) : null;
+  const dl = (id, xs) => h('datalist', { id }, xs.map((x) => h('option', { value: x })));
+  const area = kind !== 'area' ? h('input', { placeholder: '영역 (쉼표로 여러 개)', list: 'dl-areas' }) : null;
+  const proj = kind === 'note' ? h('input', { placeholder: '프로젝트', list: 'dl-projects' }) : null;
+  const end = kind !== 'area' ? h('input', { type: 'date' }) : null;
+  const body = h('textarea', { rows: 6, placeholder: '내용 (마크다운, 비워 둬도 돼요)' });
+  const err = h('div', { cls: 'err' });
+  formModal(LABEL[kind], [name, h('div', { cls: 'fld-row' }, st ? field('상태', st) : null, end ? field('마감', end) : null),
+    area ? field('영역', area) : null, proj ? field('프로젝트', proj) : null, kind === 'note' ? field('내용', body) : null, err,
+    dl('dl-areas', names.areas), dl('dl-projects', names.projects),
+    h('div', { cls: 'm' }, kind === 'note' ? '0. Inbox 에 만들어요 — 영역·프로젝트를 정하면 PARA Auto Mover 가 옮겨 줘요.' : `${kind === 'project' ? '1. Projects' : '2. Areas'}/이름/ 에 만들어요.`)],
+  (close) => [h('button', { cls: 'btn', onclick: close }, '취소'), h('button', { cls: 'btn pri', onclick: async () => {
+    err.textContent = '';
+    try {
+      const r = await api('/api/note/new', { method: 'POST', body: { kind, name: name.value, status: st ? st.value : '', end: end ? end.value : '',
+        area: area ? area.value.split(',').map((x) => x.trim()).filter(Boolean) : [], project: proj && proj.value.trim() ? [proj.value.trim()] : [], body: body.value } });
+      close(); toast('메인 맥 볼트에 만들었어요'); openNote(r.path);
+    } catch (x) { err.textContent = x.message; }
+  } }, '만들기')]);
+}
+
 // 목록 창 (숫자 칸 · 전체 보기)
 function listModal(title, groups) {
   const close = () => bg.remove();
@@ -268,25 +331,27 @@ async function paraPage() {
     kpi('inbox', 'Inbox 정리', c.inbox, '분류가 필요한 노트', c.inbox ? 'green' : '', () => listModal('Inbox 정리', [['0. Inbox', P.inbox]])));
 
   // 할 일 보드 (시작 전 · 진행 중 · 완료 최근 2주) + 보드 안 찾기
-  const tcard = (n) => h('div', { cls: 'tcard', onclick: vnote(n) }, h('div', { cls: 'a' }, n.name),
-    h('div', { cls: 'b' }, n.end && n.status !== '완료' ? dday(n.end) : null, ...n.projects.map((x) => h('span', { cls: 'pill violet' }, x)), ...n.areas.map((x) => h('span', { cls: 'pill' }, x))));
+  const tcard = (n) => draggable(h('div', { cls: 'tcard', onclick: vnote(n) }, h('div', { cls: 'a' }, n.name),
+    h('div', { cls: 'b' }, n.end && n.status !== '완료' ? dday(n.end) : null, ...n.projects.map((x) => h('span', { cls: 'pill violet' }, x)), ...n.areas.map((x) => h('span', { cls: 'pill' }, x)))), { ...n, type: 'note' });
   const cols = h('div', { cls: 'board b3' });
   const drawBoard = () => {
     const q = boardQ.trim().toLowerCase();
     const hay = (n) => [n.name, ...n.projects, ...n.areas].join(' ').toLowerCase();
     cols.replaceChildren(...[['시작 전', ''], ['진행 중', ''], ['완료', '최근 2주']].map(([st, hint]) => {
       const xs = P.board[st].filter((n) => !q || hay(n).includes(q));
-      return h('div', { cls: 'col' }, h('div', { cls: 'col-h' }, h('span', { cls: 'pill ' + ST_PILL[st] }, st), h('span', { cls: 'cnt' }, xs.length), hint && !q ? h('span', { cls: 'm' }, hint) : null),
-        xs.length ? xs.map(tcard) : empty('비어 있어요'));
+      return dropZone(h('div', { cls: 'col' }, h('div', { cls: 'col-h' }, h('span', { cls: 'pill ' + ST_PILL[st] }, st), h('span', { cls: 'cnt' }, xs.length), hint && !q ? h('span', { cls: 'm' }, hint) : null,
+          h('button', { cls: 'icon-btn col-add', title: `'${st}' 노트 만들기`, 'aria-label': `'${st}' 노트 만들기`, onclick: () => newItemModal('note', st) }, icon('plus', 13))),
+        xs.length ? xs.map(tcard) : empty('여기로 끌어다 놓을 수 있어요')),
+        (it) => it.type === 'note' && it.status !== st, (it) => setProps(it, { status: st }, `${it.name} → ${st}`));
     }));
   };
   drawBoard();
   const bq = h('input', { cls: 'mini-search', placeholder: '노트·프로젝트·영역 검색', value: boardQ, oninput: (e) => { boardQ = e.target.value; drawBoard(); } });
   const board = h('div', { cls: 'card' }, h('div', { cls: 'card-h' }, h('span', { cls: 'card-t' }, '할 일 보드'), h('span', { style: 'margin-left:auto' }, bq)), cols);
 
-  const recent = card('최근 추가', null, null, h('div', { cls: 'list' }, P.recent.map((x) => h('div', { cls: 'row click', onclick: vnote(x) },
+  const recent = card('최근 추가', null, null, h('div', { cls: 'list' }, P.recent.map((x) => draggable(h('div', { cls: 'row click', onclick: vnote(x) },
     h('span', { cls: 'pill ' + (x.type === 'project' ? 'violet' : ST_PILL[x.status] || '') }, x.type === 'project' ? '프로젝트' : x.status || '노트'),
-    h('span', { cls: 't' }, x.name), h('span', { cls: 'm' }, agoDate(x.created))))));
+    h('span', { cls: 't' }, x.name), h('span', { cls: 'm' }, agoDate(x.created))), x))));
   const dlRow = (x) => h('div', { cls: 'row click', onclick: vnote(x) }, dday(x.end), h('span', { cls: 't' }, x.name), h('span', { cls: 'm' }, x.end.slice(5).replace('-', '/')));
   const deadlines = card('마감 일정', P.overdue.length + P.upcoming.length, null, h('div', { cls: 'list' },
     !P.overdue.length && !P.upcoming.length ? [empty('2주 안에 마감이 없어요')] : [
@@ -297,29 +362,37 @@ async function paraPage() {
         ...g.tasks.map((t) => h('div', { cls: 'row' }, h('span', { cls: 'mdcb' }), h('span', { cls: 't' }, t)))]))
     : h('div', { cls: 'empty' }, '보고 싶은 체크리스트만 모아 볼 수 있어요. 노트 속성에 dashboard: true 를 넣거나, 할 일 줄 끝에 #대시보드 를 붙이세요.'));
 
-  const projCard = (p) => h('div', { cls: 'card proj', onclick: vnote(p) },
+  const projCard = (p) => dropZone(draggable(h('div', { cls: 'card proj', onclick: vnote(p) },
     h('div', { style: 'display:flex;justify-content:space-between;gap:8px;align-items:center' }, h('div', { cls: 'pn' }, p.name), p.end ? dday(p.end) : null),
     h('div', { cls: 'chips' }, p.areas.map((a) => h('span', { cls: 'pill' }, a)), h('span', { cls: 'pill blue' }, `노트 ${p.noteCount}`), p.openTasks ? h('span', { cls: 'pill amber' }, `할 일 ${p.openTasks}`) : null),
     h('div', {}, h('div', { style: 'display:flex;justify-content:space-between;font-size:12px;color:var(--mu);margin-bottom:4px' },
       h('span', {}, '진척'), h('span', {}, p.progress === null ? '—' : `${p.progress}%`)), h('div', { cls: 'bar' }, h('i', { style: `width:${p.progress || 0}%` }))),
-    p.nextTodo ? h('div', { cls: 'nx' }, `다음 → ${p.nextTodo}`) : null);
+    p.nextTodo ? h('div', { cls: 'nx' }, `다음 → ${p.nextTodo}`) : null), { ...p, type: 'project' }),
+    (it) => it.type === 'note' && !(it.projects || []).includes(p.name), (it) => setProps(it, { project: p.name }, `${it.name} → 프로젝트 ${p.name}`));
 
   const KIND = { project: '프로젝트', area: '영역', resource: '리소스', archive: '아카이브' };
-  const tileGrid = (title, list, meta) => {
+  const tileGrid = (title, list, meta, droppable) => {
     const TOP = 8;
     const all = () => listModal(`${title} 전체 (최근 입력 순)`, [[title, list.map((x) => ({ ...x, meta: meta(x) }))]]);
     return h('div', { cls: 'card mt' }, h('div', { cls: 'card-h' }, h('span', { cls: 'card-t' }, title), h('span', { cls: 'cnt' }, list.length), h('span', { cls: 'm' }, '최근 입력 순'),
         list.length ? h('a', { cls: 'more', onclick: all }, '전체 보기') : null),
-      list.length ? h('div', { cls: 'tiles' }, ...list.slice(0, TOP).map((x) => h('div', { cls: 'card area', onclick: vnote(x) }, h('div', { cls: 'an' }, x.name),
-          h('div', { cls: 'as' }, meta(x)), x.lastInput ? h('div', { cls: 'as faint' }, `최근 입력 ${agoDate(x.lastInput)}`) : null)),
+      list.length ? h('div', { cls: 'tiles' }, ...list.slice(0, TOP).map((x) => {
+          const t = h('div', { cls: 'card area', onclick: vnote(x) }, h('div', { cls: 'an' }, x.name),
+            h('div', { cls: 'as' }, meta(x)), x.lastInput ? h('div', { cls: 'as faint' }, `최근 입력 ${agoDate(x.lastInput)}`) : null);
+          return droppable ? dropZone(t, (it) => ['note', 'project', 'resource'].includes(it.type) && it.path !== x.path && !(it.areas || []).includes(x.name),
+            (it) => setProps(it, { area: x.name }, `${it.name} → ${title} ${x.name}`)) : t;
+        }),
         list.length > TOP ? h('div', { cls: 'card area more-tile', onclick: all }, `+ ${list.length - TOP}개 더 보기`) : null) : empty('없음'));
   };
-  return [head('PARA 대시보드', '오늘 할 일과 진행 상황'), kpis,
+  return [head('PARA 대시보드', '오늘 할 일과 진행 상황 · 카드를 끌어다 상태·프로젝트·영역을 바꿀 수 있어요',
+      h('button', { cls: 'btn pri', onclick: () => newItemModal('note') }, icon('plus', 14), '새 노트'),
+      h('button', { cls: 'btn', onclick: () => newItemModal('project') }, icon('flag', 14), '새 프로젝트'),
+      h('button', { cls: 'btn', onclick: () => newItemModal('area') }, icon('layers', 14), '새 영역')), kpis,
     h('div', { cls: 'grid g21 mt' }, board, h('div', { cls: 'stack' }, recent, deadlines, checklist)),
     h('div', { cls: 'card-h', style: 'margin-top:22px' }, h('span', { cls: 'card-t' }, '진행 중 프로젝트'), h('span', { cls: 'cnt' }, P.doing.length)),
     P.doing.length ? h('div', { cls: 'grid g3' }, P.doing.map(projCard)) : card(null, null, null, empty('진행 중인 프로젝트가 없어요')),
-    tileGrid('영역', P.areas, (a) => `프로젝트 ${a.active || 0} · 노트 ${a.noteCount || 0}`),
-    tileGrid('리소스', P.resources, (r) => `노트 ${r.noteCount || 0}`),
+    tileGrid('영역', P.areas, (a) => `프로젝트 ${a.active || 0} · 노트 ${a.noteCount || 0}`, true),
+    tileGrid('리소스', P.resources, (r) => `노트 ${r.noteCount || 0}`, true),
     tileGrid('아카이브', P.archives, (r) => [KIND[r.type] || '', r.type === 'project' ? r.status : '', `노트 ${r.noteCount || 0}`].filter(Boolean).join(' · '))];
 }
 
@@ -447,9 +520,46 @@ async function openNote(path) {
   const back = page;
   const props = Object.entries(n.props || {}).filter(([, v]) => v);
   $root.replaceChildren(shell([
-    head(n.title, null, h('button', { cls: 'btn', onclick: () => { page = back; render(); } }, icon('back', 14), '돌아가기')),
+    head(n.title, n.vpath, h('button', { cls: 'btn', onclick: () => { page = back; render(); } }, icon('back', 14), '돌아가기'),
+      h('button', { cls: 'btn pri', onclick: () => editNote(n, back) }, icon('pen', 14), '고치기', h('kbd', {}, 'E'))),
     card(null, null, null, props.length ? h('div', { cls: 'props' }, props.map(([k, v]) => h('span', { cls: 'pill ' + (k === 'status' ? ST_PILL[v] || '' : '') }, `${k} · ${v}`))) : null, md(n.text))]));
   window.scrollTo(0, 0);
+  noteKey = (e) => { if (e.key === 'e' && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) { e.preventDefault(); editNote(n, back); } };
+}
+let noteKey = null;
+document.addEventListener('keydown', (e) => { if (noteKey && !e.metaKey && !e.ctrlKey && document.querySelector('.note')) noteKey(e); });
+
+// 노트 고치기: 본문 + 속성 → 메인 맥 파일에 저장 (그사이 옵시디언에서 바뀌었으면 덮어쓰지 않음)
+async function editNote(n, back) {
+  noteKey = null;
+  const names = await api('/api/paranames').catch(() => ({ areas: [], projects: [] }));
+  const isPara = n.vault && ['note', 'project', 'area', 'resource'].includes(n.fm.type);
+  const opts = n.fm.type === 'project' ? ['시작 안 함', '진행 중', '완료', '중단'] : ['메모용', '시작 전', '진행 중', '완료', '중단'];
+  const st = h('select', {}, [h('option', { value: '' }, '—'), ...opts.map((o) => h('option', { value: o, selected: o === n.fm.status }, o))]);
+  const end = h('input', { type: 'date', value: n.fm.end || '' });
+  const area = h('input', { value: (n.fm.area || []).join(', '), list: 'dl-areas', placeholder: '영역 (쉼표로 여러 개)' });
+  const proj = h('input', { value: (n.fm.project || []).join(', '), list: 'dl-projects', placeholder: '프로젝트' });
+  const ta = h('textarea', { cls: 'editor', spellcheck: 'false' });
+  ta.value = n.body;
+  const err = h('div', { cls: 'err' });
+  let base = n.hash;
+  const save = async () => {
+    err.textContent = '';
+    const body = { path: 'vault:' + n.vpath, base, body: ta.value };
+    if (isPara) body.props = { status: st.value, end: end.value, area: area.value, project: n.fm.type === 'note' ? proj.value : undefined };
+    if (body.props && body.props.project === undefined) delete body.props.project;
+    try { const r = await api('/api/note/save', { method: 'POST', body }); base = r.hash; toast('메인 맥에 저장했어요'); openNote('vault:' + n.vpath); }
+    catch (x) { err.textContent = x.message; }
+  };
+  ta.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); save(); } });
+  $root.replaceChildren(shell([
+    head(n.title, '고치는 중 · ⌘S 로 저장 · 메인 맥 파일에 바로 반영돼요', h('button', { cls: 'btn', onclick: () => openNote('vault:' + n.vpath) }, '취소'),
+      h('button', { cls: 'btn pri', onclick: save }, icon('check', 14), '저장', h('kbd', {}, '⌘S'))),
+    isPara ? h('div', { cls: 'card edit-props' }, h('div', { cls: 'fld-row' }, field('상태', st), field('마감', end), field('영역', area),
+      n.fm.type === 'note' ? field('프로젝트', proj) : null), h('datalist', { id: 'dl-areas' }, names.areas.map((x) => h('option', { value: x }))),
+      h('datalist', { id: 'dl-projects' }, names.projects.map((x) => h('option', { value: x })))) : null,
+    h('div', { cls: 'card mt' }, ta, err)]));
+  ta.focus();
 }
 
 // ---------- AI: 오른쪽 패널 (화면을 옮겨도 대화가 남아 있음) ----------
@@ -596,12 +706,108 @@ document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') { e.preventDefault(); toggleAI(); return; }
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
   if (typing || palOpen || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (/^[1-5]$/.test(e.key)) { page = NAV[Number(e.key) - 1][0]; render(); }
+  if (/^[1-6]$/.test(e.key)) { page = NAV[Number(e.key) - 1][0]; render(); }
   else if (e.key === 'n') { e.preventDefault(); newTask(); }
   else if (e.key === '/') { e.preventDefault(); palette(); }
 });
 
-const PAGES = { home: homePage, tasks: tasksPage, para: paraPage, people: peoplePage, person: personPage, search: searchPage, account: accountPage };
+// ---------- 📆 캘린더 (맥·구글 캘린더 — Rappo 앱이 내보낸 일정, 고치면 Rappo 앱이 캘린더에 반영) ----------
+let calOff = 0, calPick = false;
+const calHidden = () => { try { return new Set(JSON.parse(localStorage.getItem('rappo-cal-hidden') || '[]')); } catch (e) { return new Set(); } };
+const ymd = (x) => `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+const hm = (t) => `${Number(t.slice(0, 2)) < 12 ? '오전' : '오후'} ${((Number(t.slice(0, 2)) + 11) % 12) + 1}${t.slice(3) === '00' ? '시' : ':' + t.slice(3)}`;
+async function calendarCard(big) {
+  const data = await api('/api/calendar').catch(() => ({ connected: false, events: [] }));
+  const hidden = calHidden();
+  const evs = data.events.filter((e) => !hidden.has(e.calId)).map((e) => ({ ...e, d: e.start.slice(0, 10), de: e.end.slice(0, 10), t: e.allDay ? '' : e.start.slice(11, 16), te: e.allDay ? '' : e.end.slice(11, 16) }))
+    .sort((a, b) => a.start.localeCompare(b.start));
+  const now = new Date(), td = today();
+  const base = new Date(now.getFullYear(), now.getMonth() + calOff, 1), y = base.getFullYear(), m = base.getMonth();
+  const wrap = h('div', { cls: 'card cal' + (big ? ' big' : '') });
+  const redraw = async () => { const nw = await calendarCard(big); wrap.replaceWith(nw); };
+  const nav = (d) => () => { calOff = d === 0 ? 0 : calOff + d; redraw(); };
+  const pick = data.connected && data.allCalendars.length ? h('div', { cls: 'cal-pick-wrap' },
+    h('button', { cls: 'btn sm' + (hidden.size ? ' on' : ''), onclick: () => { calPick = !calPick; redraw(); } }, hidden.size ? `캘린더 ${data.allCalendars.length - hidden.size}/${data.allCalendars.length}` : '캘린더', ' ▾'),
+    calPick ? h('div', { cls: 'cal-pick' }, data.allCalendars.map((c) => h('div', { cls: 'cal-pick-row' + (hidden.has(c.id) ? '' : ' on'), onclick: () => {
+        const s2 = calHidden(); if (s2.has(c.id)) s2.delete(c.id); else s2.add(c.id); localStorage.setItem('rappo-cal-hidden', JSON.stringify([...s2])); redraw();
+      } }, h('span', { cls: 'cal-box', style: `--c:${c.color || '#8b5cf6'}` }), h('span', {}, c.title || '(이름 없음)'), c.source ? h('span', { cls: 'm' }, c.source) : null)),
+      h('div', { cls: 'cal-pick-foot' }, h('a', { onclick: () => { localStorage.setItem('rappo-cal-hidden', '[]'); redraw(); } }, '모두 보기'), h('a', { onclick: () => { calPick = false; redraw(); } }, '닫기'))) : null) : null;
+  const headEl = h('div', { cls: 'cal-head' },
+    h('button', { cls: 'icon-btn', onclick: nav(-1), 'aria-label': '이전 달' }, icon('back', 14)),
+    h('span', { cls: 'cal-title' }, `${y}년 ${m + 1}월`),
+    h('button', { cls: 'icon-btn', onclick: nav(1), 'aria-label': '다음 달' }, icon('arrow', 14)),
+    calOff ? h('button', { cls: 'btn sm', onclick: nav(0) }, '오늘') : null,
+    h('span', { style: 'flex:1' }), pick,
+    data.connected ? h('button', { cls: 'btn sm pri', onclick: () => eventModal(null, td, data, redraw) }, icon('plus', 12), '일정') : h('span', { cls: 'm' }, '캘린더 연결 전 (Rappo 설정 › 캘린더 › 접근 허용)'));
+  const grid = h('div', { cls: 'cal-grid' }, ...WEEK.split('').map((w, i) => h('div', { cls: 'cal-wh' + (i === 0 || i === 6 ? ' we' : '') }, w)));
+  const first = new Date(y, m, 1), startD = new Date(y, m, 1 - first.getDay());
+  const per = big ? 3 : 2;
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(startD); d.setDate(startD.getDate() + i);
+    const ds = ymd(d), inM = d.getMonth() === m;
+    const day = evs.filter((e) => e.allDay ? (e.d <= ds && ds < (e.de > e.d ? e.de : ymd(new Date(new Date(e.d + 'T12:00:00').getTime() + 864e5)))) : e.d === ds);
+    const cell = h('div', { cls: 'cal-cell' + (inM ? '' : ' out') + (ds === td ? ' today' : ''), title: data.connected ? '빈 곳을 누르면 이 날 일정 추가' : '',
+      onclick: (e) => { if (data.connected && !e.target.closest('.chip')) eventModal(null, ds, data, redraw); } },
+      h('div', { cls: 'cal-num' }, d.getDate() === 1 && !inM ? `${d.getMonth() + 1}월 1일` : String(d.getDate())),
+      ...day.slice(0, per).map((e) => h('div', { cls: 'chip' + (e.allDay ? ' all' : ''), style: `--c:${e.color || '#8b5cf6'}`, title: `${e.title}${e.allDay ? '' : ' · ' + hm(e.t)}${e.location ? ' · ' + e.location : ''}`, onclick: () => eventModal(e, e.d, data, redraw) },
+        h('span', { cls: 'chip-t' }, e.title || '(제목 없음)'), e.allDay ? null : h('span', { cls: 'chip-h' }, e.t))),
+      day.length > per ? h('div', { cls: 'cal-more' }, `+${day.length - per}`) : null);
+    grid.append(cell);
+  }
+  const nowHM = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  const list = h('div', { cls: 'cal-list' });
+  const evRow = (e) => h('div', { cls: 'cal-ev', style: `--c:${e.color || '#8b5cf6'}`, onclick: () => eventModal(e, e.d, data, redraw) },
+    h('div', { cls: 'cal-ev-t' }, e.title || '(제목 없음)'), e.allDay ? h('div', { cls: 'm' }, '하루 종일') : h('div', { cls: 'm' }, `${hm(e.t)}~${hm(e.te)}${e.location ? ' · ' + e.location : ''}`));
+  const todays = evs.filter((e) => e.d === td && (e.allDay || e.te > nowHM));
+  if (todays.length) list.append(h('div', { cls: 'cal-day' }, '오늘'), ...todays.slice(0, 4).map(evRow));
+  let last = '', shown = 0;
+  for (const e of evs.filter((x) => x.d > td && x.d <= ymd(new Date(now.getTime() + 14 * 864e5)))) {
+    if (shown >= (big ? 12 : 6)) break;
+    if (e.d !== last) { last = e.d; const dd = new Date(e.d + 'T12:00:00'); list.append(h('div', { cls: 'cal-day' }, `${dd.getMonth() + 1}월 ${dd.getDate()}일 ${WEEK[dd.getDay()]}요일`)); }
+    list.append(evRow(e)); shown++;
+  }
+  if (!list.childNodes.length) list.append(empty('2주 안에 일정이 없어요'));
+  wrap.append(headEl, h('div', { cls: 'cal-body' }, grid, list));
+  return wrap;
+}
+function eventModal(e, dateStr, data, done) {
+  const editable = !e || e.editable !== false;
+  const title = h('input', { placeholder: '제목', value: e ? e.title : '' });
+  const date = h('input', { type: 'date', value: e ? e.d : dateStr });
+  const all = h('input', { type: 'checkbox' }); all.checked = e ? !!e.allDay : false;
+  const st = h('input', { type: 'time', value: e && !e.allDay ? e.t : '10:00' });
+  const en = h('input', { type: 'time', value: e && !e.allDay ? e.te : '11:00' });
+  const loc = h('input', { placeholder: '장소', value: e ? e.location || '' : '' });
+  const memo = h('textarea', { rows: 3, placeholder: '메모' }); memo.value = e ? (e.notes || '').replace(/\n— Rappo$/, '') : '';
+  const cal = !e && (data.calendars || []).length ? h('select', {}, data.calendars.map((k) => h('option', { value: k.id, selected: k.id === data.defaultCal }, k.title))) : null;
+  const sync = () => { st.disabled = en.disabled = all.checked || !editable; };
+  all.addEventListener('change', sync); sync();
+  [title, date, all, loc, memo].forEach((x) => { x.disabled = !editable; });
+  const err = h('div', { cls: 'err' });
+  const push = async (op, msg, close) => {
+    try { await api('/api/calendar/edit', { method: 'POST', body: op }); close(); toast(msg); setTimeout(done, 3500); }
+    catch (x) { err.textContent = x.message; }
+  };
+  formModal(e ? (editable ? '일정 고치기' : '일정 보기') : '새 일정', [title, h('div', { cls: 'fld-row' }, field('날짜', date), h('label', { cls: 'fld chk' }, all, h('span', {}, '하루 종일')), field('시작', st), field('끝', en)),
+    loc, memo, cal ? field('캘린더', cal) : null, e ? h('div', { cls: 'm' }, `캘린더: ${e.calendar || ''}${editable ? '' : ' (읽기 전용)'}`) : null, err,
+    h('div', { cls: 'm' }, '저장하면 메인 맥의 Rappo 가 맥 캘린더(구글 캘린더 포함)에 넣어요.')],
+  (close) => [
+    e && editable ? h('button', { cls: 'btn ghost danger', onclick: () => { if (window.confirm(`'${e.title}' 일정을 캘린더에서 지울까요? 구글 캘린더에서도 지워져요.`)) push({ op: 'delete', id: e.id }, '일정을 지웠어요 (곧 캘린더에 반영)', close); } }, '삭제') : null,
+    h('span', { style: 'flex:1' }),
+    h('button', { cls: 'btn', onclick: close }, '닫기'),
+    editable ? h('button', { cls: 'btn pri', onclick: () => {
+      if (!title.value.trim() || !date.value) { title.focus(); return; }
+      const nx = (d) => { const x = new Date(d + 'T12:00:00'); x.setDate(x.getDate() + 1); return ymd(x); };
+      push({ op: e ? 'update' : 'add', id: e ? e.id : undefined, title: title.value.trim(), allDay: all.checked,
+        start: all.checked ? `${date.value}T00:00` : `${date.value}T${st.value || '10:00'}`, end: all.checked ? `${nx(date.value)}T00:00` : `${date.value}T${en.value || st.value || '11:00'}`,
+        location: loc.value, notes: memo.value, calId: cal ? cal.value : undefined }, e ? '일정을 고쳤어요 (곧 캘린더에 반영)' : '일정을 넣었어요 (곧 캘린더에 반영)', close);
+    } }, '저장') : null]);
+}
+async function calendarPage() {
+  return [head('캘린더', '맥 캘린더 · 구글 캘린더 — 메인 맥의 Rappo 가 가져오고, 여기서 고치면 다시 넣어요'), await calendarCard(true)];
+}
+
+const PAGES = { home: homePage, tasks: tasksPage, calendar: calendarPage, para: paraPage, people: peoplePage, person: personPage, search: searchPage, account: accountPage };
 async function render() {
   if (!$root.querySelector('.shell')) $root.replaceChildren(shell([h('div', { cls: 'skel' }, '불러오는 중…')]));
   try {
