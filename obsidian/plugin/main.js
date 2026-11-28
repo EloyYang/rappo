@@ -1768,54 +1768,98 @@ function careList(recent) {
     .sort((a, b) => b.gap / (b.every || 1) - a.gap / (a.every || 1));
 }
 // ---------- 📧 확인할 메일: 안 읽은 메일 중 로컬 AI 가 '내가 확인해야 한다'고 본 것 (Rappo 가 mail-inbox.json 으로) ----------
-async function mailInbox(P) {
+async function mailData(P) {
   try {
     const d = JSON.parse(await P.app.vault.adapter.read(`${P.manifest.dir}/mail-inbox.json`));
     const done = new Set(P.data.mailDone || []);
-    return (d.items || []).filter((m) => !done.has(m.id));
-  } catch (e) { return []; }   // 메일 연결 전
+    return { items: (d.items || []).filter((m) => !done.has(m.id)), recent: d.recent || [], updated: d.updated || '' };
+  } catch (e) { return { items: [], recent: [], updated: '' }; }   // 메일 연결 전
+}
+async function mailInbox(P) { return (await mailData(P)).items; }
+// 메일 한 통 → 할 일 초안 (로컬 AI). 못 하면 제목으로.
+async function mailTaskDraft(P, m) {
+  if (m.task) return { task: m.task, due: m.due || '' };
+  try {
+    const out = await P.ai.chat([{ role: 'user', content:
+      `다음 메일을 보고 '내'가 해야 할 일을 하나로 정리해. 기준 날짜: ${m.when.slice(0, 10)}.\n` +
+      'task: 동사로 끝나게 짧게 (예: "계약서 검토 의견 회신하기"), due: 마감 YYYY-MM-DD (없으면 빈 문자열).\n' +
+      `설명 없이 JSON 하나만: {"task": "", "due": ""}\n\n보낸 사람: ${m.from}\n제목: ${m.subject}\n\n${m.snippet || ''}` }],
+      { max: 200, temp: 0 });
+    const j = JSON.parse((/\{[\s\S]*\}/.exec(out) || ['{}'])[0]);
+    const due = /^\d{4}-\d{2}-\d{2}$/.test(j.due || '') ? j.due : '';
+    if (j.task) return { task: String(j.task).slice(0, 60), due };
+  } catch (e) { console.warn('Rappo: 메일 할 일 초안', e); }
+  return { task: m.subject.replace(/^((re|fw|fwd|회신|전달)\s*:\s*)+/i, ''), due: '' };
 }
 class MailView {
-  constructor(plugin, root) { this.plugin = plugin; this.app = plugin.app; this.root = root; }
+  constructor(plugin, root) { this.plugin = plugin; this.app = plugin.app; this.root = root; this.showBulk = false; }
   async render() {
     const r = this.root, P = this.plugin;
     r.empty(); r.addClass('ks-root');
-    const list = await mailInbox(P);
-    const bar = r.createDiv({ cls: 'ks-recent-bar' });
-    bar.createSpan({ cls: 'ks-hint', text: '메일 앱에서 아직 안 읽은 메일 중, 로컬 AI 가 직접 확인·답장해야 한다고 본 것만 모았어요.' });
-    helpTip(bar, '메일 앱에서 읽으면 다음 정리 때 여기서 빠져요. 확인함 을 누르면 바로 숨기고, 할 일 추가 로 할 일에 넣을 수 있어요.');
-    if (!list.length) { r.createDiv({ cls: 'rd-empty', text: '확인할 메일이 없어요.' }); return; }
-    for (const m of list) {
-      const row = r.createDiv({ cls: 'rd-list-row rd-mail' });
-      const main = row.createDiv({ cls: 'rd-mail-main' });
+    const { items: list, recent, updated } = await mailData(P);
+    const tasked = new Set(P.data.mailTasked || []);
+    const open = (m) => { try { require('electron').shell.openExternal(m.link); } catch (e) { window.open(m.link); } };
+    const addTask = async (m, btn, after) => {
+      btn.disabled = true; const t0 = btn.getText(); btn.setText('AI 정리 중…');
+      const d = await mailTaskDraft(P, m);
+      btn.disabled = false; btn.setText(t0);
+      const near = d.due && -daysSince(d.due) <= 3;
+      new TaskModal(P, { fresh: true, text: d.task, due: d.due, who: m.from, ctx: `메일: ${m.subject}`.slice(0, 80), prio: near ? '높음' : '보통' }, async (v) => {
+        const md = m.when.slice(5, 10).split('-').map(Number);
+        await P.tasks.add({ ...v, link: m.link ? `[메일 ${md[0]}/${md[1]}](${m.link})` : `메일 ${md[0]}/${md[1]}` });
+        P.data.mailTasked = [...new Set([...(P.data.mailTasked || []), m.id])].slice(-500);
+        await P.saveData(P.data);
+        new Notice(`✅ 할 일에 넣었어요: ${v.text}`);
+        after ? await after() : this.render();
+      }).open();
+    };
+    const row = (box, m, opts) => {
+      const el = box.createDiv({ cls: 'rd-list-row rd-mail' + (m.bulk ? ' is-bulk' : '') });
+      const main = el.createDiv({ cls: 'rd-mail-main' });
       const top = main.createDiv({ cls: 'rd-mail-top' });
       top.createSpan({ cls: 'rd-mail-from', text: m.from });
       top.createSpan({ cls: 'rd-mail-when', text: m.when.slice(5, 10).replace('-', '/') + ' ' + m.when.slice(11) });
+      if (opts.tags) {
+        if (!m.read) top.createSpan({ cls: 'rd-mail-tag unread', text: '안 읽음' });
+        if (m.replied) top.createSpan({ cls: 'rd-mail-tag', text: '답장함' });
+        if (tasked.has(m.id)) top.createSpan({ cls: 'rd-mail-tag done', text: '할 일 넣음' });
+      }
       main.createDiv({ cls: 'rd-mail-subj', text: m.subject || '(제목 없음)' });
       if (m.why) main.createDiv({ cls: 'rd-mail-why', text: `👉 ${m.why}` });
-      const act = row.createDiv({ cls: 'rd-mail-act' });
-      if (m.link) {
-        const o = act.createEl('button', { text: '메일 열기' });
-        o.onclick = () => { try { require('electron').shell.openExternal(m.link); } catch (e) { window.open(m.link); } };
-      }
+      else if (m.snippet) main.createDiv({ cls: 'rd-mail-snip', text: m.snippet });
+      const act = el.createDiv({ cls: 'rd-mail-act' });
+      if (m.link) act.createEl('button', { text: '메일 열기' }).onclick = () => open(m);
+      const mk = act.createEl('button', { text: '할 일 추가', cls: opts.cta ? 'mod-cta' : '' });
+      mk.onclick = () => addTask(m, mk, opts.after);
+      if (opts.hide) act.createEl('button', { text: '확인함' }).onclick = opts.hide;
+    };
+
+    // 확인할 메일 (로컬 AI 가 고른 것)
+    const h1 = r.createDiv({ cls: 'rd-mail-head' });
+    h1.createSpan({ cls: 'rd-mail-h', text: `확인할 메일 ${list.length}` });
+    helpTip(h1, '메일 앱에서 아직 안 읽은 메일 중, 로컬 AI 가 직접 확인·답장해야 한다고 본 것이에요. 메일 앱에서 읽거나 답장하면 다음 정리 때 빠져요.');
+    if (!list.length) r.createDiv({ cls: 'rd-empty', text: '지금은 챙길 메일이 없어요. 아래 최근 메일에서 골라 할 일로 만들 수 있어요.' });
+    for (const m of list) {
       const hide = async () => {
         P.data.mailDone = [...new Set([...(P.data.mailDone || []), m.id])].slice(-500);
         await P.saveData(P.data);
         this.render();
       };
-      // 할 일 추가: 로컬 AI 가 정리한 할 일·마감을 채워 둔 창 — 고쳐서 저장하면 할 일에 넣고 이 메일은 목록에서 숨김
-      const mk = act.createEl('button', { text: '할 일 추가', cls: 'mod-cta' });
-      mk.onclick = () => {
-        const near = m.due && -daysSince(m.due) <= 3;
-        new TaskModal(P, { fresh: true, text: m.task || m.why || m.subject, due: m.due || '', who: m.from, ctx: `메일: ${m.subject}`.slice(0, 80), prio: near ? '높음' : '보통' }, async (v) => {
-          const md = m.when.slice(5, 10).split('-').map(Number);
-          await P.tasks.add({ ...v, link: m.link ? `[메일 ${md[0]}/${md[1]}](${m.link})` : `메일 ${md[0]}/${md[1]}` });
-          new Notice(`✅ 할 일에 넣었어요: ${v.text}`);
-          await hide();
-        }).open();
-      };
-      act.createEl('button', { text: '확인함' }).onclick = hide;
+      row(r, m, { cta: true, hide, after: hide });
     }
+
+    // 최근 받은 메일 (7일)
+    const shown = recent.filter((m) => this.showBulk || !m.bulk);
+    const h2 = r.createDiv({ cls: 'rd-mail-head' });
+    h2.createSpan({ cls: 'rd-mail-h', text: `최근 받은 메일 ${shown.length}` });
+    if (updated) h2.createSpan({ cls: 'rd-mail-when', text: `${updated.slice(5, 10).replace('-', '/')} ${updated.slice(11)} 정리` });
+    const lab = h2.createEl('label', { cls: 'ks-check' });
+    const cb = lab.createEl('input', { type: 'checkbox' });
+    cb.checked = this.showBulk;
+    lab.appendText(` 광고·알림도 (${recent.filter((m) => m.bulk).length})`);
+    cb.onchange = () => { this.showBulk = cb.checked; this.render(); };
+    if (!recent.length) { r.createDiv({ cls: 'rd-empty', text: '아직 메일 목록이 없어요. Rappo 정리가 한 번 돌면 최근 7일 메일이 여기 보여요.' }); return; }
+    for (const m of shown) row(r, m, { tags: true });
   }
 }
 class ViewModal extends Modal {
