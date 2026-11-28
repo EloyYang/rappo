@@ -22,7 +22,14 @@ import tempfile
 from datetime import datetime, timedelta
 from email.utils import getaddresses, parseaddr
 from pathlib import Path
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote as _unquote
+
+
+def unquote(u: str) -> str:
+    """메일 앱은 한글 편지함 이름을 자모로 나눠(NFD) 적어서 '보낸'·'스팸' 같은 말이 안 걸린다 → 합쳐서(NFC) 읽기"""
+    return unicodedata.normalize("NFC", _unquote(u))
+
+import unicodedata
 
 import tasks
 
@@ -111,8 +118,12 @@ def list_recent(db: Path, since: datetime) -> list[dict]:
             lc = _cols(con, "labels")
             if {"message_id", "mailbox_id"} <= lc:
                 # labels.message_id 가 메일의 어느 번호를 가리키는지 메일 앱 버전마다 달라서, 가장 많이 맞는 것을 쓴다
-                link = max((c for c in ("ROWID", "message_id", "global_message_id") if c == "ROWID" or has(c)),
-                           key=lambda c: con.execute(f"SELECT COUNT(*) FROM labels l JOIN messages m ON m.{c} = l.message_id").fetchone()[0])
+                # 보통은 메일 ROWID. 그쪽으로 절반도 안 이어질 때만 다른 칸을 본다 (번호가 우연히 겹칠 수 있어서)
+                cnt = lambda c: con.execute(f"SELECT COUNT(*) FROM labels l JOIN messages m ON m.{c} = l.message_id").fetchone()[0]
+                total = con.execute("SELECT COUNT(*) FROM labels").fetchone()[0]
+                link = "ROWID"
+                if cnt("ROWID") * 2 < total:
+                    link = max((c for c in ("message_id", "global_message_id") if has(c)), key=cnt, default="ROWID")
                 for rid_, url_ in con.execute(
                         f"SELECT m.ROWID, mb.url FROM labels l JOIN messages m ON m.{link} = l.message_id "
                         f"JOIN mailboxes mb ON mb.ROWID = l.mailbox_id WHERE m.{date_col} >= ?", (cut,)):
@@ -203,6 +214,17 @@ def clean_body(s: str) -> str:
 def _key(m: dict) -> str:
     """메일 하나의 열쇠 (보낸 시각·보낸 사람·제목) — 메일 앱이 번호를 다시 매겨도 같은 메일로 알아본다"""
     return hashlib.sha1(f"{m['when']:%Y-%m-%d %H:%M:%S}|{m['from']}|{m['subject']}".encode()).hexdigest()[:12]
+
+
+MAIL_WHAT = ("메일 주고받은 내용이야. 상대가 부탁한 것을 내가 답장으로 이미 보냈거나 처리했으면(예: '요청하신 서류 전달드립니다', "
+             "'첨부드립니다', '보내드렸습니다') 끝난 일이니 넣지 마. 내가 앞으로 하겠다고 한 것만 넣어")
+# 내 답장에서 이미 해 버린 일 (지금 보내며 쓰는 말) — '보내드리겠습니다'처럼 앞으로 할 일은 남긴다
+DONE_RE = re.compile(r"(?:전달|첨부|송부|공유|회신|제출|보내|발송)\s*(?:해\s*)?드립니다|드렸습니다|보냈습니다|했습니다|완료(?:했|되었|됐)")
+LATER_RE = re.compile(r"겠|ㄹ게|할게|드릴게|예정|까지|다음|추후|나중|확인\s*후")
+
+
+def _done_line(line: str) -> bool:
+    return bool(re.match(r"^\s*(?:\d{1,2}:\d{2}\s+)?나\s*:", line) and DONE_RE.search(line) and not LATER_RE.search(line))
 
 
 def _who(m: dict) -> str:
@@ -338,7 +360,13 @@ def inbox(root: Path, db: Path, rows: list[dict], st: dict, limit: int = JUDGE_M
     if not vault:
         return 0
     judged: dict = st.setdefault("mjudge", {})     # {메일 열쇠: {need, why, day}}
-    unread = [m for m in rows if not m["read"] and not m["me"]]
+    # 내가 그 뒤에 같은 대화에 답장했으면 이미 확인·처리한 메일
+    my_last: dict = {}
+    for m in rows:
+        if m["me"]:
+            my_last[m["conv"]] = max(my_last.get(m["conv"], m["when"]), m["when"])
+    replied = lambda m: m["conv"] in my_last and my_last[m["conv"]] > m["when"]
+    unread = [m for m in rows if not m["read"] and not m["me"] and not replied(m)]
     ask = [m for m in unread if m["key"] not in judged]
     ask.sort(key=lambda m: m["when"], reverse=True)
     if ask:
@@ -401,8 +429,8 @@ def from_mail(root: Path, state_path: Path, limit: int = MAX_THREADS) -> int:
     if nosent and os.environ.get("RAPPO_MAIL_DEBUG", "1") != "0":
         debug_boxes(db, nosent)
     st = tasks.load_state(state_path)
-    if st.get("mver") != 2:                        # Gmail 라벨을 보기 전에 '본 것'으로 친 메일은 다시 본다
-        st["mseen"], st["mver"] = {}, 2
+    if st.get("mver") != 3:                        # Gmail 라벨·한글 편지함 이름을 제대로 보기 전에 '본 것'으로 친 메일은 다시 본다
+        st["mseen"], st["mver"] = {}, 3
     seen: dict = st.setdefault("mseen", {})       # {메일 열쇠: 날짜}
     mine = {m["from"] for m in rows if m["sent"] and m["from"]}
     for m in rows:
@@ -466,7 +494,7 @@ def from_mail(root: Path, state_path: Path, limit: int = MAX_THREADS) -> int:
             people = sorted({_who(m) for m in ms if not m["me"]}) \
                 or sorted({n for m in ms if m["me"] for n in m["to"]})[:3]   # 내가 보내기만 했으면 받는 사람
             partner = people[0] if len(people) == 1 else (", ".join(people[:3]) + " 등" if people else "상대")
-            items = tasks.extract(_fmt(new_txt), new_txt[-1]["when"], partner, "메일 주고받은 내용", context=_fmt(old))
+            items = tasks.extract(_fmt(new_txt), new_txt[-1]["when"], partner, MAIL_WHAT, context=_fmt(old), drop=_done_line)
             n = 0
             if items:
                 note, head = _save_note(root, ms, new_txt)

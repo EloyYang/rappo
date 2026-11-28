@@ -207,7 +207,7 @@ def vague_due(s: str, base: datetime) -> str:
     return ""
 
 
-def extract(text: str, base: datetime, partner: str, what: str, context: str = "") -> list[dict]:
+def extract(text: str, base: datetime, partner: str, what: str, context: str = "", drop=None) -> list[dict]:
     """AI 후보 → 내가 할 일·확정된 것·근거가 원문에 있는 것만.
     context: 이미 정리한 앞 대화 (흐름 이해용). 근거 문장은 새 대화(text)에 있어야만 남긴다."""
     body = text[-7000:]
@@ -225,6 +225,8 @@ def extract(text: str, base: datetime, partner: str, what: str, context: str = "
             continue
         quote = str(it.get("quote", ""))
         if PASSIVE.search(task) or not _grounded(quote, text):
+            continue
+        if drop and drop(_quote_line(quote, text)):     # 근거가 이미 끝낸 일(예: 메일로 '전달드립니다')
             continue
         if not _mine(quote, text) and not _confirm(task, quote, full):
             continue
