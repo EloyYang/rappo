@@ -1939,7 +1939,7 @@ class ContactDash {
       for (const p of mon.slice(0, 2)) {
         const xx = rowEl(sbd);
         xx.createSpan({ cls: 'rd-muted rd-when', text: `${p.date.slice(5).replace('-', '/')} ${p.time}` });
-        xx.createSpan({ cls: 'rd-text', text: p.merchant.replace(/^(주식회사|\(주\)|㈜)\s*/, '').replace(/\s*주식회사$/, '') });
+        xx.createSpan({ cls: 'rd-text', text: shopLabel(P, p.merchant) });
         xx.createSpan({ cls: 'sp-amt', text: won(p.amount) });
       }
       const nCheck = mon.filter((p) => p.check).length;
@@ -2370,6 +2370,39 @@ function askText(app, title, placeholder) {
   });
 }
 function catLabel(c) { return CAT_LABEL[c] || `🏷 ${c}`; }
+// 결제처 메모: 이름만 봐선 모르는 곳(예: 'ABC상사' → '동네 빵집')에 붙이는 메모. data.json 의 shopMemo 에 이름 단위로 두고, 결제 기록 파일은 그대로 둔다
+const shopClean = (s) => String(s || '').replace(/^(주식회사|\(주\)|㈜)\s*/, '').replace(/\s*주식회사$/, '');
+const shopMemoOf = (plugin, merchant) => String((plugin.data.shopMemo || {})[merchant] || '').trim();
+function shopLabel(plugin, merchant) { const m = shopMemoOf(plugin, merchant); return m ? `${shopClean(merchant)}(${m})` : shopClean(merchant); }
+// 결제처 이름 칸: 누르면 메모 달기·고치기·지우기
+function shopEl(parent, plugin, merchant, onSaved) {
+  const memo = shopMemoOf(plugin, merchant);
+  const s = parent.createSpan({ cls: 'sp-shop', text: shopClean(merchant), attr: { 'aria-label': memo ? '메모 고치기' : '어디인지 메모 달기' } });
+  s.createSpan({ cls: memo ? 'sp-memo' : 'sp-memo-add', text: memo ? `(${memo})` : '✎' });
+  s.onclick = (e) => { e.stopPropagation(); askShopMemo(plugin, merchant, onSaved); };
+  return s;
+}
+function askShopMemo(plugin, merchant, onSaved) {
+  const old = shopMemoOf(plugin, merchant);
+  const m = new Modal(plugin.app);
+  m.titleEl.setText(`「${shopClean(merchant)}」 메모`);
+  m.contentEl.addClass('ks-task-form');
+  m.contentEl.createDiv({ cls: 'rd-muted', text: '어디인지 적어 두면 이 이름의 결제(지난 것·앞으로 올 것 모두) 옆에 함께 보여요. 결제 기록은 바뀌지 않아요.' });
+  const inp = m.contentEl.createEl('input', { type: 'text', value: old, attr: { placeholder: '예: 동네 빵집' } });
+  const btns = m.contentEl.createDiv({ cls: 'ks-guess-btns' });
+  const save = async (v) => {
+    const D = plugin.data, memo = { ...(D.shopMemo || {}) };
+    if (v) memo[merchant] = v; else delete memo[merchant];
+    D.shopMemo = memo;
+    await plugin.saveData(D);
+    m.close();
+    if (onSaved) onSaved();
+  };
+  if (old) btns.createEl('button', { text: '메모 지우기' }).onclick = () => save('');
+  btns.createEl('button', { text: '저장', cls: 'mod-cta' }).onclick = () => save(inp.value.trim());
+  inp.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) save(inp.value.trim()); };
+  m.open(); setTimeout(() => { inp.focus(); inp.select(); }, 50);
+}
 const won = (n) => `${n < 0 ? '-' : ''}${Math.abs(Math.round(n)).toLocaleString()}원`;
 
 class Spend {
@@ -2566,7 +2599,7 @@ class SpendView {
     if (!tops.length) mb.createDiv({ cls: 'rd-empty', text: '이 달 결제가 없어요' });
     for (const [name, e] of tops) {
       const x = mb.createDiv({ cls: 'rd-list-row' });
-      x.createSpan({ cls: 'rd-text', text: name.replace(/^(주식회사|\(주\)|㈜)\s*/, '') });
+      shopEl(x.createSpan({ cls: 'rd-text' }), P, name, () => this.render());
       x.createSpan({ cls: 'rd-muted', text: `${e.n}번` });
       x.createSpan({ cls: 'sp-amt', text: won(e.v) });
     }
@@ -2581,12 +2614,12 @@ class SpendView {
       const x = lb.createDiv({ cls: 'rd-list-row sp-row' + (p.amount < 0 ? ' is-cancel' : '') + (p.canceledBy ? ' is-canceled' : '') });
       x.createSpan({ cls: 'rd-muted rd-when', text: `${p.date.slice(5).replace('-', '/')} ${p.time}` });
       const t = x.createDiv({ cls: 'rd-text sp-what' });
-      t.createSpan({ text: p.merchant.replace(/^(주식회사|\(주\)|㈜)\s*/, '') });
+      shopEl(t, P, p.merchant, () => this.render());
       if (p.item && p.item !== '-') t.createSpan({ cls: 'rd-muted', text: ` · ${p.item}` });
       // 같은 달 같은 금액 결제와 취소를 짝지어 보여 준다
       const md = (d) => d.slice(5).replace('-', '/');
       if (p.canceledBy) t.createSpan({ cls: 'sp-canceled', text: `취소됨 ${md(p.canceledBy.date)}`, attr: { 'aria-label': `${md(p.canceledBy.date)} ${p.canceledBy.time || ''}에 같은 금액이 취소됐어요` } });
-      if (p.cancels) t.createSpan({ cls: 'sp-canceled', text: `↩ ${md(p.cancels.date)} 결제 취소`, attr: { 'aria-label': `${md(p.cancels.date)} ${p.cancels.time || ''} ${p.cancels.merchant} 결제(${won(p.cancels.amount)})의 취소` } });
+      if (p.cancels) t.createSpan({ cls: 'sp-canceled', text: `↩ ${md(p.cancels.date)} 결제 취소`, attr: { 'aria-label': `${md(p.cancels.date)} ${p.cancels.time || ''} ${shopLabel(P, p.cancels.merchant)} 결제(${won(p.cancels.amount)})의 취소` } });
       else if (p.amount < 0) t.createSpan({ cls: 'sp-canceled is-alone', text: '이 달에 같은 금액 결제 없음' });
       if (p.check) t.createSpan({ cls: 'sp-check', text: '분류 확인', attr: { 'aria-label': '여러 가지를 파는 곳이에요. 무엇을 샀는지 분류를 골라 주세요' } });
       const sel = x.createEl('select', { cls: 'dropdown sp-sel' });
@@ -2604,7 +2637,7 @@ class SpendView {
           await P.saveData(P.data);
         }
         // 이 결제만? 이 가게 전체?
-        const shop = p.merchant.replace(/^(주식회사|\(주\)|㈜)\s*/, '').replace(/\s*주식회사$/, '');
+        const shop = shopLabel(P, p.merchant);
         const n = all.filter((z) => z.merchant === p.merchant).length;
         x.parentElement.querySelectorAll('.sp-scope').forEach((e) => e.remove());
         const bar = createDiv({ cls: 'sp-scope' }); x.after(bar);
@@ -2690,7 +2723,7 @@ class SpendView {
     for (const p of cur) { if (p.canceledBy || p.cancels) continue; const e = bym.get(p.merchant) || { v: 0, n: 0 }; e.v += p.amount; e.n++; bym.set(p.merchant, e); }
     for (const [name, e] of [...bym].filter(([, e]) => e.v > 0).sort((a, b) => b[1].v - a[1].v).slice(0, 10)) {
       const x = tb.createDiv({ cls: 'rd-list-row' });
-      x.createSpan({ cls: 'rd-text', text: name.replace(/^(주식회사|\(주\)|㈜)\s*/, '') });
+      shopEl(x.createSpan({ cls: 'rd-text' }), P, name, () => this.render());
       x.createSpan({ cls: 'rd-muted', text: `${e.n}번` });
       x.createSpan({ cls: 'sp-amt', text: won(e.v) });
     }

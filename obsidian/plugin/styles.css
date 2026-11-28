@@ -422,3 +422,9 @@ div.ks-section-head { cursor: default; }
 .rai-model button { flex: none; font-size: 12px; height: auto; padding: 3px 10px; }
 .rai-title, .rai-hbtn, .rai-state { white-space: nowrap; }
 .rai-head { flex-wrap: wrap; row-gap: 4px; }
+/* 결제처 메모: 이름 옆 (메모), 없으면 마우스를 올릴 때만 ✎ */
+.sp-shop { cursor: pointer; border-radius: 4px; }
+.sp-shop:hover { background: var(--background-modifier-hover); }
+.sp-memo { color: var(--text-accent); }
+.sp-memo-add { margin-left: 3px; font-size: 11px; color: var(--text-faint); opacity: 0; transition: opacity .12s; }
+.sp-shop:hover .sp-memo-add, .rd-list-row:hover .sp-memo-add { opacity: 1; }
