@@ -942,6 +942,8 @@ def main():
     if not VAULT or not VAULT.exists():
         sys.exit("RAPPO_VAULT 가 없어요 — config.sh 를 먼저 설정해 주세요.")
     srv = ThreadingHTTPServer((BIND, PORT), H)
+    import signal
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))   # 꺼질 때 AI 가 띄운 로컬 모델도 함께 내리게 (atexit)
     print("🟢 Rappo 서버가 켜졌어요")
     print(f"   이 맥:      http://127.0.0.1:{PORT}")
     for a in addresses():
