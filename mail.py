@@ -248,6 +248,34 @@ def _save_note(root: Path, thread: list[dict], new: list[dict]) -> tuple[str, st
     return name, head
 
 
+def debug_boxes(db: Path, hosts: set[str]):
+    """보낸 메일을 못 찾은 계정: 편지함 이름과 메일 수를 로그에 (내용·주소는 남기지 않음)"""
+    copy = _copy_db(db)
+    try:
+        con = sqlite3.connect(f"file:{copy}?mode=ro", uri=True)
+        tabs = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        print(f"  메일 점검: labels 표 {'있음 ' + str(sorted(_cols(con, 'labels'))) if 'labels' in tabs else '없음'}", flush=True)
+        mc = _cols(con, "messages")
+        dc = "date_received" if "date_received" in mc else "date_sent"
+        for url, n, top in con.execute(f"SELECT mb.url, COUNT(m.ROWID), MAX(m.{dc}) FROM mailboxes mb "
+                                       "LEFT JOIN messages m ON m.mailbox = mb.ROWID GROUP BY mb.ROWID"):
+            u = unquote(url or "")
+            host = u.split("/")[2] if u.count("/") >= 2 else u
+            if host in hosts:
+                print(f"    편지함 '{u.split('/', 3)[-1] if u.count('/') >= 3 else u}' {n}통, 최근 {_ts(top):%m-%d}" if top else
+                      f"    편지함 '{u.split('/', 3)[-1] if u.count('/') >= 3 else u}' {n}통", flush=True)
+        if "labels" in tabs and {"message_id", "mailbox_id"} <= _cols(con, "labels"):
+            for url, n in con.execute("SELECT mb.url, COUNT(*) FROM labels l JOIN mailboxes mb ON mb.ROWID = l.mailbox_id GROUP BY mb.ROWID"):
+                u = unquote(url or "")
+                if (u.split("/")[2] if u.count("/") >= 2 else u) in hosts:
+                    print(f"    라벨 '{u.split('/', 3)[-1]}' {n}통", flush=True)
+        con.close()
+    except Exception as e:
+        print(f"  메일 점검 실패: {e}", flush=True)
+    finally:
+        shutil.rmtree(copy.parent, ignore_errors=True)
+
+
 def accounts_line(rows: list[dict]) -> str:
     """계정마다 최근 메일 수 (로그용 — 주소는 남기지 않고 메일 서비스 이름만)"""
     acc: dict = {}
@@ -358,6 +386,10 @@ def from_mail(root: Path, state_path: Path, limit: int = MAX_THREADS) -> int:
         print(f"  ! 메일 읽기 실패: {e}", file=sys.stderr)
         return 0
     print("  메일: " + accounts_line(rows), flush=True)
+    nosent = {h for h in {(m["box"].split("/")[2] if m["box"].count("/") >= 2 else m["box"]) for m in rows}
+              if not any(m["sent"] for m in rows if m["box"].startswith(f"imap://{h}/") or m["box"] == h)}
+    if nosent and os.environ.get("RAPPO_MAIL_DEBUG", "1") != "0":
+        debug_boxes(db, nosent)
     st = tasks.load_state(state_path)
     if st.get("mver") != 2:                        # Gmail 라벨을 보기 전에 '본 것'으로 친 메일은 다시 본다
         st["mseen"], st["mver"] = {}, 2
