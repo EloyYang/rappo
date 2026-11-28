@@ -1,16 +1,16 @@
 """Rappo 서버 모드: 메인 맥이 볼트를 들고 있고, 다른 맥·아이패드는 브라우저로 접속해서 쓴다 (노션처럼).
 
-  메인 맥   ./server.sh            → http://<메인 맥 주소>:8790 , 접속 코드가 화면에 나온다
-  다른 기기  브라우저로 그 주소 → 접속 코드 입력 → 라포 홈 · 할 일 · 확인할 메일 · 검색
+  메인 맥   ./server.sh            → http://<메인 맥 주소>:8790 (처음엔 이 맥에서 계정 만들기)
+  다른 기기  브라우저로 그 주소 → 로그인 → 라포 홈 · 할 일 · PARA · 연락 · 메일 · 검색 · AI
 
 볼트 파일은 메인 맥에만 있으면 된다. 다른 기기는 화면만 받아 보고, 할 일을 고치면 메인 맥의 '할 일.md' 가 바뀐다
 (옵시디언 플러그인과 같은 한 줄 형식이라 메인 맥 옵시디언에서도 그대로 보인다).
 
 보안
-- 접속 코드(무작위 토큰)가 있어야 한다. 처음 켤 때 state/server-token 에 만들고 (권한 600), 바꾸려면 그 파일을 지운다.
+- NAS 처럼 아이디 · 비밀번호. 첫 계정은 메인 맥(127.0.0.1)에서만 만들 수 있다. 비밀번호는 PBKDF2 해시로만 저장.
 - 같은 집·사무실 네트워크와 Tailscale(100.64.0.0/10) 주소에서 온 요청만 받는다. 공인 IP 에서 온 요청은 거절.
   (공유기 포트포워딩을 하지 않는 한 밖에서는 닿지도 않는다.)
-- 접속 코드를 여러 번 틀리면 그 주소는 잠시 막는다. 로그인 쿠키는 HttpOnly · SameSite=Strict.
+- 로그인을 여러 번 틀리면 그 주소는 잠시 막는다. 로그인 쿠키는 HttpOnly · SameSite=Strict.
 
 환경 변수 (config.sh 와 같은 이름)
   RAPPO_VAULT, RAPPO_BASE      볼트와 그 안의 저장 폴더
@@ -30,7 +30,8 @@ import socket
 import sys
 import threading
 import time
-from datetime import date, datetime
+import unicodedata
+from datetime import date, datetime, timedelta
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -54,29 +55,95 @@ PRIVATE_NETS = [ipaddress.ip_network(n) for n in (
 FAILS: dict[str, list[float]] = {}
 FAIL_MAX, FAIL_WINDOW = 8, 600              # 10분에 8번 틀리면 그 주소는 10분 쉼
 COOKIE = "rappo_session"
+SESSION_DAYS = 30
+PBKDF2_ITER = 300_000
+ID_RE = re.compile(r"[A-Za-z0-9._-]{2,32}")
+ACC_LOCK = threading.Lock()
 
 
-def token() -> str:
-    p = STATE / "server-token"
-    if p.exists():
-        t = p.read_text().strip()
-        if t:
-            return t
+# ---------- 계정 (NAS 처럼 아이디 · 비밀번호) ----------
+# state/server-users.json    아이디 → 소금·PBKDF2 해시 (비밀번호 자체는 어디에도 남기지 않음), 권한 600
+# state/server-sessions.json 로그인 쿠키의 해시 → 아이디·만료 (서버를 다시 켜도 로그인 유지)
+def _rw(name: str, data=None):
+    p = STATE / name
+    if data is None:
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
     STATE.mkdir(parents=True, exist_ok=True)
-    # 읽기 쉽게: 4자리씩 끊은 12자 (혼동되는 글자 빼고)
-    alpha = "abcdefghjkmnpqrstuvwxyz23456789"
-    t = "-".join("".join(secrets.choice(alpha) for _ in range(4)) for _ in range(3))
-    p.write_text(t + "\n")
-    os.chmod(p, 0o600)
-    return t
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.replace(p)
 
 
-TOKEN = ""
-SESSION_KEY = secrets.token_bytes(32)       # 서버를 다시 켜면 로그인도 다시
+def _hash(pw: str, salt: bytes, it: int = PBKDF2_ITER) -> str:
+    return hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, it).hex()
 
 
-def session_value() -> str:
-    return hmac.new(SESSION_KEY, TOKEN.encode(), hashlib.sha256).hexdigest()
+def users() -> dict:
+    return _rw("server-users.json").get("users", {})
+
+
+def check_new(uid: str, pw: str):
+    if not ID_RE.fullmatch(uid or ""):
+        raise ValueError("아이디는 영문·숫자·._- 로 2~32자예요")
+    if len(pw or "") < 8:
+        raise ValueError("비밀번호는 8자 이상으로 해 주세요")
+
+
+def set_password(uid: str, pw: str, admin: bool | None = None):
+    check_new(uid, pw)
+    with ACC_LOCK:
+        d = _rw("server-users.json") or {}
+        us = d.setdefault("users", {})
+        u = us.get(uid, {"created": datetime.now().isoformat(timespec="seconds"), "admin": False})
+        salt = secrets.token_bytes(16)
+        u.update(salt=salt.hex(), hash=_hash(pw, salt), iter=PBKDF2_ITER)
+        if admin is not None:
+            u["admin"] = admin
+        us[uid] = u
+        _rw("server-users.json", d)
+
+
+def verify(uid: str, pw: str) -> bool:
+    u = users().get(uid)
+    if not u:
+        _hash(pw or "", b"rappo-dummy-salt")          # 없는 아이디도 같은 시간이 걸리게
+        return False
+    return hmac.compare_digest(_hash(pw or "", bytes.fromhex(u["salt"]), u.get("iter", PBKDF2_ITER)), u["hash"])
+
+
+def _sid_key(sid: str) -> str:
+    return hashlib.sha256(sid.encode()).hexdigest()
+
+
+def new_session(uid: str) -> str:
+    sid = secrets.token_urlsafe(32)
+    with ACC_LOCK:
+        ss = _rw("server-sessions.json")
+        now = time.time()
+        ss = {k: v for k, v in ss.items() if v.get("exp", 0) > now}
+        ss[_sid_key(sid)] = {"user": uid, "exp": now + SESSION_DAYS * 86400}
+        _rw("server-sessions.json", ss)
+    return sid
+
+
+def session_user(sid: str) -> str:
+    if not sid:
+        return ""
+    v = _rw("server-sessions.json").get(_sid_key(sid))
+    if not v or v.get("exp", 0) < time.time() or v.get("user") not in users():
+        return ""
+    return v["user"]
+
+
+def end_sessions(sid: str = "", user: str = ""):
+    with ACC_LOCK:
+        ss = _rw("server-sessions.json")
+        ss = {k: v for k, v in ss.items() if k != _sid_key(sid) and (not user or v.get("user") != user)}
+        _rw("server-sessions.json", ss)
 
 
 def allowed_ip(ip: str) -> bool:
@@ -256,10 +323,16 @@ def cal_today(td: str) -> list[dict]:
 SKIP = {"할 일.md", "라포 홈.md"}
 
 
+def rel_of(p: Path) -> str:
+    """볼트 안 경로 — 동기화 폴더는 한글을 풀어 쓴 형태(NFD)로 두기도 해서 NFC 로 맞춘다."""
+    return unicodedata.normalize("NFC", p.relative_to(root()).as_posix())
+
+
 def notes():
     r = root()
     for p in r.rglob("*.md"):
-        if p.name in SKIP or any(part.startswith(".") for part in p.relative_to(r).parts):
+        rel = rel_of(p)
+        if rel.split("/")[-1] in SKIP or any(part.startswith(".") for part in rel.split("/")):
             continue
         yield p
 
@@ -269,14 +342,53 @@ def kind_of(rel: str) -> str:
     return {"통화": "📞", "카톡": "💬", "회의": "🗣", "연락처": "👤", "소비": "💳"}.get(top, "📄")
 
 
+FM_WHEN = re.compile(r"^(?:datetime|last_message|date|created):\s*\"?(\d{4}-\d{2}-\d{2})[T ]?(\d{2}:\d{2})?", re.M)
+FM_NAME = re.compile(r'^name:\s*"?([^"\n]+)"?', re.M)
+NAME_WHEN = re.compile(r"(\d{4}-\d{2}-\d{2})(?: (\d{2})(\d{2}))?")
+
+
+def note_info(p: Path) -> dict:
+    """노트의 날짜(파일 수정 시각은 동기화로 바뀌니 노트에 적힌 날짜 먼저)와 보여 줄 이름."""
+    try:
+        with open(p, encoding="utf-8") as f:
+            head = f.read(1500)
+    except Exception:
+        head = ""
+    m = FM_WHEN.search(head)
+    mo = re.search(r'^month:\s*"?(\d{4}-\d{2})', head, re.M)
+    if not m and mo:
+        # 카톡 월별 노트: 끝쪽의 마지막 '### 날짜' 와 '`시:분`'
+        try:
+            with open(p, "rb") as f:
+                f.seek(max(0, p.stat().st_size - 6000))
+                tail = f.read().decode("utf-8", "ignore")
+        except Exception:
+            tail = ""
+        ds = re.findall(r"^### (\d{4}-\d{2}-\d{2})", tail, re.M)
+        ts = re.findall(r"`(\d{2}:\d{2})`", tail)
+        when = (ds[-1] if ds else mo.group(1) + "-01") + " " + (ts[-1] if ts else "00:00")
+    elif m:
+        when = m.group(1) + " " + (m.group(2) or "00:00")
+    else:
+        n = NAME_WHEN.search(p.stem)
+        when = (n.group(1) + " " + (f"{n.group(2)}:{n.group(3)}" if n.group(2) else "00:00")) if n \
+            else datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+    rel = rel_of(p)
+    title = unicodedata.normalize("NFC", p.stem)
+    nm = FM_NAME.search(head)
+    if rel.startswith("통화/"):
+        who = nm.group(1).strip() if nm else ""
+        if who in ("정보 없음", ""):
+            ph = re.search(r'^phone:\s*"?([^"\n]+)', head, re.M)
+            who = "모르는 번호 " + (ph.group(1).strip() if ph else re.sub(r"^\d{4}-\d{2}-\d{2} \d{4} ", "", title))
+        title = f"{who} · {when[5:10].replace('-', '/')}"
+    return {"path": rel, "title": title, "kind": kind_of(rel), "when": when}
+
+
 def recent(n: int = 8) -> list[dict]:
-    items = sorted(((p.stat().st_mtime, p) for p in notes() if not p.relative_to(root()).parts[0] in ("연락처", "소비")),
-                   reverse=True)[:n]
-    out = []
-    for mt, p in items:
-        rel = p.relative_to(root()).as_posix()
-        out.append({"path": rel, "title": p.stem, "kind": kind_of(rel), "when": datetime.fromtimestamp(mt).strftime("%Y-%m-%d %H:%M")})
-    return out
+    items = [note_info(p) for p in notes() if rel_of(p).split("/")[0] in ("통화", "카톡", "회의")]
+    items.sort(key=lambda x: x["when"], reverse=True)
+    return items[:n]
 
 
 def search(q: str, n: int = 30) -> list[dict]:
@@ -291,21 +403,224 @@ def search(q: str, n: int = 30) -> list[dict]:
         except Exception:
             continue
         i = text.lower().find(ql)
-        if i < 0 and ql not in p.stem.lower():
+        if i < 0 and ql not in unicodedata.normalize("NFC", p.stem).lower():
             continue
         s = max(0, i - 40)
         snip = re.sub(r"\s+", " ", text[s:i + len(q) + 60]) if i >= 0 else ""
-        rel = p.relative_to(root()).as_posix()
-        hits.append((p.stat().st_mtime, {"path": rel, "title": p.stem, "kind": kind_of(rel), "snippet": snip}))
-    hits.sort(key=lambda x: -x[0])
+        rel = rel_of(p)
+        hits.append((note_info(p)["when"], {"path": rel, "title": note_info(p)["title"], "kind": kind_of(rel), "snippet": snip}))
+    hits.sort(key=lambda x: x[0], reverse=True)
     return [h for _, h in hits[:n]]
 
 
 def read_note(rel: str) -> dict:
-    p = (root() / rel).resolve()
-    if root().resolve() not in p.parents or p.suffix != ".md" or not p.exists():
+    """노트 읽기: 보통은 저장 폴더 기준, 'vault:' 로 시작하면 볼트 전체 기준 (PARA 노트). 숨김·밑줄 폴더는 안 됨."""
+    base = VAULT if rel.startswith("vault:") else root()
+    rel = rel[6:] if rel.startswith("vault:") else rel
+    p = (base / rel).resolve()
+    if base.resolve() not in p.parents or p.suffix != ".md" or not p.exists():
         raise KeyError(rel)
-    return {"path": rel, "title": p.stem, "text": p.read_text(encoding="utf-8")[:60000]}
+    if any(part.startswith(IGNORE_TOP) for part in p.relative_to(VAULT.resolve()).parts[:-1]):
+        raise KeyError(rel)
+    fm, _ = frontmatter(p)
+    keep = {k: (", ".join(link_names(v)) if isinstance(v, list) else str(v)) for k, v in fm.items()
+            if k in ("type", "status", "area", "project", "end", "name", "datetime", "duration", "phone", "with", "memo")}
+    return {"path": rel, "title": unicodedata.normalize("NFC", p.stem), "props": keep,
+            "text": re.sub(r"^---\n[\s\S]*?\n---\n?", "", p.read_text(encoding="utf-8"))[:60000]}
+
+
+# ---------- 볼트 전체 읽기 (속성 · PARA · 연락 · 소비 · 챙길 날) ----------
+FM_CACHE: dict[str, tuple[float, dict, list]] = {}
+IGNORE_TOP = (".", "_", "attachments")
+
+
+def _val(v: str):
+    v = v.strip()
+    if v.startswith("[") and v.endswith("]"):
+        return [x.strip().strip('"\'') for x in v[1:-1].split(",") if x.strip()]
+    return v.strip('"\'')
+
+
+def frontmatter(p: Path) -> tuple[dict, list]:
+    """노트 앞 속성(간단한 YAML)과 체크박스 [(상태, 글)] — 파일이 바뀌었을 때만 다시 읽는다."""
+    try:
+        mt = p.stat().st_mtime
+    except OSError:
+        return {}, []
+    k = str(p)
+    c = FM_CACHE.get(k)
+    if c and c[0] == mt:
+        return c[1], c[2]
+    try:
+        text = p.read_text(encoding="utf-8")
+    except Exception:
+        return {}, []
+    fm, body = {}, text
+    if text.startswith("---\n"):
+        end = text.find("\n---", 4)
+        if end > 0:
+            body = text[end + 4:]
+            last = None
+            for line in text[4:end].split("\n"):
+                m = re.match(r"^([A-Za-z_][\w-]*):\s*(.*)$", line)
+                if m:
+                    last = m.group(1)
+                    fm[last] = _val(m.group(2)) if m.group(2).strip() else []
+                elif last and re.match(r"^\s+-\s+", line):
+                    if not isinstance(fm[last], list):
+                        fm[last] = [fm[last]] if fm[last] else []
+                    fm[last].append(_val(re.sub(r"^\s+-\s+", "", line)))
+    todos = [(m.group(1), re.sub(r"\[\[(?:[^\]|]+\|)?([^\]]+)\]\]", r"\1", m.group(2)).strip())
+             for m in re.finditer(r"^\s*[-*+]\s+\[(.)\]\s+(.+)$", body, re.M)]
+    FM_CACHE[k] = (mt, fm, todos)
+    return fm, todos
+
+
+def link_names(v) -> list[str]:
+    out = []
+    for x in (v if isinstance(v, list) else [v] if v else []):
+        x = str(x).strip()
+        m = re.match(r"^\[\[([^\]|#]+)", x)
+        x = (m.group(1) if m else x).split("/")[-1].strip()
+        if x:
+            out.append(unicodedata.normalize("NFC", x))
+    return out
+
+
+def vault_notes():
+    for p in VAULT.rglob("*.md"):
+        rel = unicodedata.normalize("NFC", p.relative_to(VAULT).as_posix())
+        if rel.split("/")[0].startswith(IGNORE_TOP):
+            continue
+        yield p, rel
+
+
+def _cts(fm: dict, p: Path) -> str:
+    c = str(fm.get("created") or "")[:10]
+    return c if re.fullmatch(r"\d{4}-\d{2}-\d{2}", c) else datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d")
+
+
+TODO_ST, CLOSED_ST = ("시작 전", "진행 중"), ("완료", "중단", "아카이브")
+
+
+def para() -> dict:
+    """PARA 대시보드: 진행 중 프로젝트(진척·다음 할 일) · 할 일 보드 · 마감 · 영역 · 최근 추가 · 인박스."""
+    items = []
+    for p, rel in vault_notes():
+        if rel.startswith(BASE + "/"):
+            continue
+        fm, todos = frontmatter(p)
+        items.append({"path": rel, "name": unicodedata.normalize("NFC", p.stem), "type": str(fm.get("type") or ""),
+                      "status": str(fm.get("status") or ""), "end": str(fm.get("end") or "")[:10],
+                      "created": _cts(fm, p), "areas": link_names(fm.get("area")), "projects": link_names(fm.get("project")),
+                      "open": sum(1 for st, _ in todos if st == " "), "done": sum(1 for st, _ in todos if st != " "),
+                      "next": next((t for st, t in todos if st == " "), "")})
+    td = date.today().isoformat()
+    notes = [i for i in items if i["type"] == "note"]
+    projects = [i for i in items if i["type"] == "project" and not i["path"].startswith("4. Archive/")]
+    for pr in projects:
+        mine = [n for n in notes if pr["name"] in n["projects"]]
+        tracked = [n for n in mine if n["status"] and n["status"] != "메모용"]
+        total = len(tracked) + pr["open"] + pr["done"] + sum(n["open"] + n["done"] for n in mine)
+        done = sum(1 for n in tracked if n["status"] == "완료") + pr["done"] + sum(n["done"] for n in mine)
+        pr["progress"] = round(done / total * 100) if total else None
+        pr["noteCount"] = len(mine)
+        nx = sorted((n for n in mine if n["status"] in TODO_ST), key=lambda n: n["end"] or "9999")
+        pr["nextTodo"] = nx[0]["name"] if nx else pr["next"]
+        pr["last"] = max([pr["created"]] + [n["created"] for n in mine])
+    doing = sorted((x for x in projects if x["status"] == "진행 중"), key=lambda x: x["last"], reverse=True)
+    waiting = sorted((x for x in projects if x["status"] in ("시작 안 함", "")), key=lambda x: x["last"], reverse=True)
+    board = {st: sorted((n for n in notes if n["status"] == st), key=lambda n: n["end"] or "9999") for st in TODO_ST}
+    dated = sorted((i for i in items if i["type"] in ("note", "project") and i["end"] and i["status"] not in CLOSED_ST
+                    and i["status"] != "메모용"), key=lambda i: i["end"])
+    areas = [i for i in items if i["type"] == "area" and not i["path"].startswith("4. Archive/")]
+    for a in areas:
+        a["active"] = sum(1 for x in projects if a["name"] in x["areas"] and x["status"] not in CLOSED_ST)
+        a["noteCount"] = sum(1 for n in items if a["name"] in n["areas"])
+    areas.sort(key=lambda a: (-a["active"], -a["noteCount"]))
+    recent = sorted((i for i in items if i["type"] in ("note", "project")), key=lambda i: i["created"], reverse=True)[:10]
+    inbox = [i for i in items if i["path"].startswith("0. Inbox/")]
+    slim = lambda xs, n=50: [{k: x.get(k) for k in ("path", "name", "type", "status", "end", "created", "areas", "projects",
+                                                    "progress", "noteCount", "nextTodo", "active", "open")} for x in xs[:n]]
+    return {"today": td, "doing": slim(doing), "waiting": slim(waiting, 12), "board": {k: slim(v) for k, v in board.items()},
+            "late": slim([d for d in dated if d["end"] < td]), "upcoming": slim([d for d in dated if d["end"] >= td], 15),
+            "areas": slim(areas, 30), "recent": slim(recent), "inbox": slim(inbox, 20),
+            "counts": {"doing": len(doing), "waiting": len(waiting), "todo": len(board["시작 전"]), "inprog": len(board["진행 중"]),
+                       "late": sum(1 for d in dated if d["end"] < td), "inbox": len(inbox), "areas": len(areas)}}
+
+
+def contacts() -> dict:
+    """연락 대시보드: 연락처 노트(통화 수·마지막 통화·카톡) + 최근 연락 순."""
+    out = []
+    cdir = root() / "연락처"
+    for p in (cdir.glob("*.md") if cdir.exists() else []):
+        fm, _ = frontmatter(p)
+        name = str(fm.get("name") or "").strip()
+        if name in ("", "정보 없음"):
+            name = str(fm.get("phone") or "").strip() or unicodedata.normalize("NFC", p.stem)
+        lc, lk = str(fm.get("last_call") or "")[:16], str(fm.get("last_kakao") or "")[:16]
+        out.append({"name": name, "file": unicodedata.normalize("NFC", p.stem), "path": rel_of(p),
+                    "calls": int(str(fm.get("call_count") or 0) or 0) if str(fm.get("call_count") or "0").isdigit() else 0,
+                    "lastCall": lc, "lastKakao": lk, "last": max(lc, lk), "memo": str(fm.get("memo") or "")[:80]})
+    out.sort(key=lambda c: c["last"], reverse=True)
+    # 연락처 노트가 없는 카톡방도 (최근 대화 순)
+    kdir = root() / "카톡"
+    rooms = []
+    for d in (kdir.iterdir() if kdir.exists() else []):
+        if d.is_dir():
+            ms = sorted(d.glob("*.md"))
+            if ms:
+                rooms.append({"room": unicodedata.normalize("NFC", d.name), "months": len(ms), "last": note_info(ms[-1])["when"]})
+    rooms.sort(key=lambda r: r["last"], reverse=True)
+    td = date.today()
+    wk = (td - timedelta(days=7)).isoformat()
+    return {"contacts": out, "rooms": rooms[:40],
+            "counts": {"contacts": len(out), "rooms": len(rooms), "week": sum(1 for c in out if c["last"] >= wk),
+                       "calls": sum(c["calls"] for c in out)}}
+
+
+def person(name: str) -> dict:
+    name = unicodedata.normalize("NFC", name.strip())
+    if not name:
+        raise KeyError(name)
+    info = next((c for c in contacts()["contacts"] if c["name"] == name or c["file"] == name), None)
+    calls, talks = [], []
+    for p in notes():
+        rel = rel_of(p)
+        if rel.startswith("통화/"):
+            fm, _ = frontmatter(p)
+            keys = {name} | ({info["file"]} if info else set())
+            if any(k and (k in str(fm.get("name", "")) or k in str(fm.get("contact", "")) or k == str(fm.get("phone", ""))) for k in keys):
+                ni = note_info(p)
+                calls.append({**ni, "summary": str(fm.get("summary") or "")[:160], "duration": str(fm.get("duration") or "")})
+        elif rel.startswith("카톡/") and name in rel.split("/")[1]:
+            talks.append(note_info(p))
+    calls.sort(key=lambda x: x["when"], reverse=True)
+    talks.sort(key=lambda x: x["when"], reverse=True)
+    tasks_ = [t for t in load_tasks() if name in t["who"]]
+    return {"name": name, "info": info, "calls": calls[:40], "talks": talks[:24], "tasks": tasks_}
+
+
+def spend() -> dict:
+    """이번 달 소비 (<base>/소비/YYYY-MM.md 의 한 줄씩)."""
+    td = date.today()
+    ym = td.strftime("%Y-%m")
+    p = root() / "소비" / f"{ym}.md"
+    rows = []
+    if p.exists():
+        for m in re.finditer(r"^- (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) .*?(-?[\d,]+)원\s*(?:·\s*)?([^#\^\n]*)", p.read_text(encoding="utf-8"), re.M):
+            amt = int(m.group(3).replace(",", "") or 0)
+            shop = re.split(r"\s+-\s+", m.group(4).strip())[0].strip(" ·")[:30]
+            rows.append({"date": m.group(1), "time": m.group(2), "amount": amt, "shop": shop})
+    total = sum(r["amount"] for r in rows)
+    return {"month": ym, "total": total, "count": sum(1 for r in rows if r["amount"] > 0),
+            "recent": sorted(rows, key=lambda r: r["date"] + r["time"], reverse=True)[:8]}
+
+
+def upcoming_days() -> list[dict]:
+    d = read_json(plugin_dir() / "upcoming.json", {})
+    td = date.today().isoformat()
+    return [e for e in d.get("events", []) if str(e.get("date", "")) >= td][:10]
 
 
 def home() -> dict:
@@ -320,7 +635,83 @@ def home() -> dict:
     now = datetime.now()
     return {"today": td, "label": f"{now.month}월 {now.day}일 {WEEK[now.weekday()]}요일", "host": socket.gethostname().split(".")[0],
             "tasks": {"open": len(open_), "late": len(late), "soon": len(soon)},
-            "todayItems": today_items, "mails": m["items"][:5], "mailCount": len(m["items"]), "recent": recent()}
+            "todayItems": today_items, "mails": m["items"][:5], "mailCount": len(m["items"]), "recent": recent(),
+            "spend": spend(), "days": upcoming_days()}
+
+
+# ---------- ✨ AI: 메인 맥의 로컬 모델에게 묻기 (노트·할 일을 찾아 붙여서) ----------
+# 개인 데이터라 로컬 모델만 쓴다 (claude 등 바깥으로 보내지 않음). 로컬 모델이 없으면 안내만.
+AI_LOCK = threading.Lock()
+JOSA = re.compile(r"(은|는|이|가|을|를|에|에서|에게|한테|랑|하고|와|과|의|도|만|로|으로|까지|부터|이랑|께|요|야|지|니|나|냐)$")
+STOP = {"챙겨", "일과", "주에", "이번", "이번주", "다음", "다음주", "오늘", "내일", "어제", "챙겨야", "챙길", "일정", "할일", "정리", "정리해", "요약", "요약해",
+        "알려", "그리고", "있는", "없는", "해야", "하는", "뭐", "뭐야", "언제", "어디", "누구", "무엇", "어떻게", "알려줘", "알려", "줘", "있어", "했어", "했지", "그거", "관련", "내용", "정리", "해줘"}
+
+
+def _words(q: str) -> list[str]:
+    out = []
+    for w in re.findall(r"[0-9A-Za-z가-힣]+", q):
+        w = JOSA.sub("", w) if len(w) >= 2 else w
+        if len(w) >= 2 and w not in STOP and w not in out:
+            out.append(w)
+    return out[:8]
+
+
+def ai_context(q: str, n: int = 4, size: int = 700) -> tuple[str, list[dict]]:
+    ws = [w.lower() for w in _words(q)]
+    scored = []
+    if ws:
+        for p in notes():
+            try:
+                text = p.read_text(encoding="utf-8")
+            except Exception:
+                continue
+            low, name = text.lower(), unicodedata.normalize("NFC", p.stem).lower()
+            score = sum(low.count(w) for w in ws) + sum(5 for w in ws if w in name)
+            if score:
+                scored.append((score, p.stat().st_mtime, p, text, low))
+    scored.sort(key=lambda x: (-x[0], -x[1]))
+    if scored:                                  # 약하게 걸린 노트는 빼기 (가장 잘 맞는 것의 1/4 미만)
+        top = scored[0][0]
+        scored = [x for x in scored if x[0] * 4 >= top]
+    parts, src = [], []
+    for _, mt, p, text, low in scored[:n]:
+        i = min([low.find(w) for w in ws if low.find(w) >= 0] or [0])
+        body = re.sub(r"^---[\s\S]*?\n---\n", "", text)
+        s = max(0, i - size // 3)
+        rel, info = rel_of(p), note_info(p)
+        parts.append(f"[{rel}] ({info['when'][:10]})\n{re.sub(r'[ \t]+', ' ', text[s:s + size]).strip()}")
+        src.append({"path": rel, "title": info["title"], "kind": kind_of(rel)})
+    open_ = [t for t in load_tasks() if t["status"] == " "][:30]
+    tl = "\n".join(f"- {t['text']}" + (f" (마감 {t['due']})" if t["due"] else "") + (f" · {t['who']}" if t["who"] else "") for t in open_)
+    td = date.today().isoformat()
+    lim = (date.today() + timedelta(days=14)).isoformat()
+    evs = sorted((e for e in read_json(plugin_dir() / "calendar-events.json", {}).get("events", [])
+                  if td <= str(e.get("start", ""))[:10] <= lim), key=lambda e: str(e.get("start", "")))[:30]
+    cl = "\n".join(f"- {str(e['start'])[:10]}{'' if e.get('allDay') else ' ' + str(e['start'])[11:16]} {e.get('title', '')}" for e in evs)
+    return ("## 남은 할 일\n" + (tl or "(없음)") + "\n\n## 앞으로 2주 캘린더\n" + (cl or "(없음)") + "\n\n## 관련 노트\n" + ("\n\n".join(parts) or "(찾은 노트 없음)")), src
+
+
+def ai_ask(q: str, history: list) -> dict:
+    sys.path.insert(0, str(HERE))
+    import llm
+    if not llm.local_up():
+        raise RuntimeError("메인 맥의 로컬 AI 가 준비되지 않았어요 (Rappo 설치에서 로컬 모델을 켜 주세요).")
+    q = re.sub(r"\s+", " ", str(q or "")).strip()[:500]
+    if not q:
+        raise ValueError("물어볼 내용을 적어 주세요")
+    ctx, src = ai_context(q)
+    hist = "".join(f"{'나' if h.get('role') == 'user' else 'AI'}: {str(h.get('text', ''))[:400]}\n"
+                   for h in (history or [])[-6:] if isinstance(h, dict))
+    td = date.today()
+    prompt = (f"너는 '나'의 연락·할 일 비서야. 오늘은 {td:%Y-%m-%d} ({WEEK[td.weekday()]}요일).\n"
+              "아래 자료(나의 통화·카톡·회의 노트 일부와 할 일 목록)만 근거로 한국어로 짧고 정확하게 답해. "
+              "자료에 없으면 모른다고 말하고 지어내지 마. 근거가 된 노트 이름을 끝에 '출처:' 로 적어.\n\n"
+              f"{ctx}\n\n" + (f"## 앞선 대화\n{hist}\n" if hist else "") + f"## 질문\n{q}")
+    with AI_LOCK:
+        t0 = time.time()
+        out = llm.local(prompt, max_tokens=700, temperature=0.2, timeout=300)
+    out = re.sub(r"\*\*(.+?)\*\*", r"\1", out)          # 화면은 글자 그대로라 굵게 표시는 빼기
+    return {"answer": out, "sources": src, "model": llm.MODEL.split("/")[-1], "secs": round(time.time() - t0, 1)}
 
 
 # ---------- HTTP ----------
@@ -356,12 +747,22 @@ class H(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(n) or b"{}") if n else {}
 
     # --- 인증 ---
-    def authed(self) -> bool:
+    def sid(self) -> str:
         a = self.headers.get("Authorization", "")
-        if a.startswith("Bearer ") and hmac.compare_digest(a[7:].strip(), TOKEN):
-            return True
+        if a.startswith("Bearer "):
+            return a[7:].strip()
         c = SimpleCookie(self.headers.get("Cookie", ""))
-        return COOKIE in c and hmac.compare_digest(c[COOKIE].value, session_value())
+        return c[COOKIE].value if COOKIE in c else ""
+
+    def user(self) -> str:
+        return session_user(self.sid())
+
+    def authed(self) -> bool:
+        return bool(self.user())
+
+    def local(self) -> bool:
+        ip = self.client_address[0].split("%")[0]
+        return ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
     def same_origin(self) -> bool:
         """쿠키로 들어온 쓰기 요청은 같은 화면에서 온 것만 (다른 사이트가 몰래 보내는 요청 막기)."""
@@ -388,7 +789,8 @@ class H(BaseHTTPRequestHandler):
         if not u.path.startswith("/api/"):
             return self.send(404, b"not found", "text/plain")
         if u.path == "/api/me":
-            return self.json({"ok": self.authed()})
+            uid = self.user()
+            return self.json({"ok": bool(uid), "user": uid, "setup": not users(), "local": self.local()})
         if not self.authed():
             return self.json({"error": "login"}, 401)
         q = parse_qs(u.query)
@@ -401,6 +803,12 @@ class H(BaseHTTPRequestHandler):
                 return self.json(mails())
             if u.path == "/api/search":
                 return self.json({"items": search(q.get("q", [""])[0])})
+            if u.path == "/api/para":
+                return self.json(para())
+            if u.path == "/api/contacts":
+                return self.json(contacts())
+            if u.path == "/api/person":
+                return self.json(person(q.get("name", [""])[0]))
             if u.path == "/api/note":
                 return self.json(read_note(q.get("path", [""])[0]))
         except KeyError:
@@ -413,25 +821,55 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         ip = self.client_address[0]
         try:
+            if u.path == "/api/setup":
+                # 첫 계정은 메인 맥 앞에서만 (다른 기기가 먼저 계정을 만들어 가로채지 못하게)
+                if users():
+                    return self.json({"error": "이미 계정이 있어요"}, 409)
+                if not self.local():
+                    return self.json({"error": "첫 계정은 메인 맥에서 http://127.0.0.1:%d 로 만들어 주세요" % PORT}, 403)
+                d = self.body()
+                set_password(str(d.get("id", "")).strip(), str(d.get("pw", "")), admin=True)
+                return self.login_ok(str(d["id"]).strip())
             if u.path == "/api/login":
                 if locked(ip):
                     return self.json({"error": "여러 번 틀려서 잠시 막았어요. 10분 뒤에 다시 해 주세요."}, 429)
-                code = str(self.body().get("code", "")).strip().lower()
-                if not hmac.compare_digest(code, TOKEN):
+                d = self.body()
+                uid, pw = str(d.get("id", "")).strip(), str(d.get("pw", ""))
+                if not verify(uid, pw):
                     FAILS.setdefault(ip, []).append(time.time())
                     time.sleep(0.6)
-                    return self.json({"error": "접속 코드가 맞지 않아요"}, 401)
+                    return self.json({"error": "아이디 또는 비밀번호가 맞지 않아요"}, 401)
                 FAILS.pop(ip, None)
-                ck = f"{COOKIE}={session_value()}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000"
-                return self.json({"ok": True}, extra={"Set-Cookie": ck})
+                return self.login_ok(uid)
             if u.path == "/api/logout":
-                return self.json({"ok": True}, extra={"Set-Cookie": f"{COOKIE}=; Path=/; Max-Age=0"})
+                end_sessions(self.sid())
+                return self.json({"ok": True}, extra={"Set-Cookie": f"{COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"})
+            if u.path == "/api/password":
+                uid = self.user()
+                if not uid:
+                    return self.json({"error": "login"}, 401)
+                if not self.same_origin():
+                    return self.json({"error": "forbidden"}, 403)
+                d = self.body()
+                if not verify(uid, str(d.get("old", ""))):
+                    return self.json({"error": "지금 비밀번호가 맞지 않아요"}, 400)
+                set_password(uid, str(d.get("new", "")))
+                end_sessions(user=uid)                    # 다른 기기의 로그인도 모두 끊기
+                return self.login_ok(uid)
             if not self.authed():
                 return self.json({"error": "login"}, 401)
             if not self.same_origin():
                 return self.json({"error": "forbidden"}, 403)
             if u.path == "/api/tasks":
                 return self.json(add_task(self.body()), 201)
+            if u.path == "/api/ai":
+                d = self.body()
+                try:
+                    return self.json(ai_ask(d.get("q", ""), d.get("history") or []))
+                except ValueError as e:
+                    return self.json({"error": str(e)}, 400)
+                except Exception as e:      # 모델 서버 응답 없음 등
+                    return self.json({"error": f"AI 가 답하지 못했어요: {str(e)[:160]}"}, 503)
             m = re.fullmatch(r"/api/tasks/([\w-]+)", u.path)
             if m:
                 return self.json(update_task(m.group(1), self.body()))
@@ -440,6 +878,11 @@ class H(BaseHTTPRequestHandler):
         except (ValueError, json.JSONDecodeError) as e:
             return self.json({"error": str(e)}, 400)
         self.json({"error": "not found"}, 404)
+
+    def login_ok(self, uid: str):
+        sid = new_session(uid)
+        ck = f"{COOKIE}={sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_DAYS * 86400}"
+        return self.json({"ok": True, "user": uid}, extra={"Set-Cookie": ck})
 
     def static(self, name: str):
         p = (WEB / name).resolve()
@@ -466,17 +909,47 @@ def addresses() -> list[str]:
     return sorted(a for a in out if not a.startswith("127."))
 
 
+def cli(args: list[str]):
+    """계정 관리:  python3 server.py adduser 아이디 | passwd 아이디 | deluser 아이디 | users"""
+    import getpass
+    cmd, uid = args[0], (args[1] if len(args) > 1 else "")
+    if cmd == "users":
+        for k, v in users().items():
+            print(f"{k}{'  (관리자)' if v.get('admin') else ''}  만든 날 {v.get('created', '')[:10]}")
+        return
+    if not uid:
+        sys.exit("아이디를 적어 주세요")
+    if cmd == "deluser":
+        with ACC_LOCK:
+            d = _rw("server-users.json")
+            d.get("users", {}).pop(uid, None)
+            _rw("server-users.json", d)
+        end_sessions(user=uid)
+        print(f"지웠어요: {uid}")
+        return
+    pw = getpass.getpass("비밀번호: ")
+    if pw != getpass.getpass("한 번 더: "):
+        sys.exit("두 비밀번호가 달라요")
+    set_password(uid, pw, admin=(not users()) if cmd == "adduser" else None)
+    if cmd == "passwd":
+        end_sessions(user=uid)
+    print(f"저장했어요: {uid}")
+
+
 def main():
-    global TOKEN
+    if len(sys.argv) > 1:
+        return cli(sys.argv[1:])
     if not VAULT or not VAULT.exists():
         sys.exit("RAPPO_VAULT 가 없어요 — config.sh 를 먼저 설정해 주세요.")
-    TOKEN = token()
     srv = ThreadingHTTPServer((BIND, PORT), H)
     print("🟢 Rappo 서버가 켜졌어요")
     print(f"   이 맥:      http://127.0.0.1:{PORT}")
     for a in addresses():
         print(f"   다른 기기:  http://{a}:{PORT}")
-    print(f"   접속 코드:  {TOKEN}   (바꾸려면 state/server-token 을 지우고 다시 켜기)")
+    if not users():
+        print(f"   처음이면 이 맥에서 http://127.0.0.1:{PORT} 를 열어 아이디·비밀번호를 만드세요.")
+    else:
+        print(f"   계정 {len(users())}개 · 추가는  python3 server.py adduser 아이디")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
