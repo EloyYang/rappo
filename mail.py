@@ -1,0 +1,325 @@
+"""Rappo 메일 할 일: 맥 '메일(Apple Mail)' 앱에 받아진 최근 메일에서 내가 하기로 한 일을 찾는다.
+
+- 메일 앱 데이터베이스(~/Library/Mail/V*/MailData/Envelope Index)를 복사해서 읽기만 한다 (메일 앱은 건드리지 않음).
+  전체 디스크 접근 권한이 필요하다 (카톡을 읽을 때와 같은 권한).
+- 카톡과 같은 기준: 이미 본 메일은 다시 뽑지 않고, 새로 온 메일 중 '내가 쓴 메일'이 있는 대화만 AI 에 물어본다.
+  (내가 답장해서 수락·약속한 것만 할 일이 된다 — 받기만 한 요청·광고·뉴스레터는 건너뜀)
+- 할 일이 나온 대화만 <저장 폴더>/메일/메일 YYYY-MM.md 에 짧게 남기고, 할 일의 🔗 가 그 노트를 가리킨다.
+  노트에는 메일 앱에서 바로 여는 링크(message://)가 함께 있다.
+"""
+from __future__ import annotations
+
+import email
+import email.policy
+import hashlib
+import html
+import os
+import re
+import shutil
+import sqlite3
+import sys
+import tempfile
+from datetime import datetime, timedelta
+from email.utils import getaddresses, parseaddr
+from pathlib import Path
+from urllib.parse import quote, unquote
+
+import tasks
+
+MAIL_ROOT = Path(os.environ.get("RAPPO_MAIL_DIR") or Path.home() / "Library/Mail")
+MAIL_DAYS = 7          # 최근 며칠 메일까지 볼지 (카톡과 같게)
+MAX_THREADS = 8        # 한 번 실행할 때 AI 에 물어볼 대화 수 (나머지는 다음 실행에)
+CTX_MAILS = 3          # 새 메일 앞에 흐름 이해용으로 붙이는 이미 본 메일 수
+BODY_MAX = 1500        # 메일 하나에서 볼 본문 길이
+SENT_RE = re.compile(r"sent|보낸", re.I)
+SKIP_BOX_RE = re.compile(r"junk|spam|trash|deleted|스팸|휴지통|정크|draft|임시", re.I)
+# 메일은 말투가 딱딱해서 카톡 키워드에 몇 개를 더한다
+MAIL_KW = re.compile(tasks.TASK_KW.pattern + r"|회신|검토|전달|공유|송부|첨부|보내\s*드리|발송|일정|미팅|회의")
+QUOTE_START = re.compile(
+    r"^\s*(?:>|-{2,}\s*(?:Original Message|원본 메시지|Forwarded message|전달된 메시지)|"
+    r"On .{4,120} wrote:|.{0,80}(?:님이 작성|작성했습니다|wrote):?\s*$|"
+    r"(?:From|보낸\s*사람|보낸사람)\s*:|Sent from my|iPhone에서 보냄)", re.I)
+
+
+def envelope_index() -> Path | None:
+    """가장 새 버전 메일 데이터베이스 (V10, V11 …)"""
+    try:
+        vs = sorted((p for p in MAIL_ROOT.glob("V*") if p.is_dir() and p.name[1:].isdigit()),
+                    key=lambda p: int(p.name[1:]), reverse=True)
+    except PermissionError:
+        return None
+    for v in vs:
+        db = v / "MailData" / "Envelope Index"
+        if db.exists():
+            return db
+    return None
+
+
+def _copy_db(db: Path) -> Path:
+    tmp = Path(tempfile.mkdtemp(prefix="rappo_mail_"))
+    for suf in ("", "-wal", "-shm"):
+        s = db.with_name(db.name + suf)
+        if s.exists():
+            shutil.copy2(s, tmp / (db.name + suf))
+    return tmp / db.name
+
+
+def _cols(con, table: str) -> set[str]:
+    return {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+
+
+def _ts(v) -> datetime | None:
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    if v > 10_000_000_000:          # 혹시 밀리초면
+        v /= 1000
+    if v < 978307200:               # Apple 기준 시각(2001-01-01)이면
+        v += 978307200
+    return datetime.fromtimestamp(v)
+
+
+def list_recent(db: Path, since: datetime) -> list[dict]:
+    """최근 메일 목록 (메일 앱 버전에 따라 열 이름이 조금씩 달라서 있는 것만 쓴다)"""
+    copy = _copy_db(db)
+    try:
+        con = sqlite3.connect(f"file:{copy}?mode=ro", uri=True)
+        mc = _cols(con, "messages")
+        has = lambda c: c in mc
+        date_col = "date_received" if has("date_received") else "date_sent"
+        sel = ["m.ROWID", f"m.{date_col}", "a.address", "a.comment", "s.subject", "mb.url",
+               "m.conversation_id" if has("conversation_id") else "NULL",
+               "m.deleted" if has("deleted") else "0",
+               "m.date_sent" if has("date_sent") else f"m.{date_col}"]
+        summ = "summaries" in {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")} and has("summary")
+        sel.append("su.summary" if summ else "NULL")
+        q = (f"SELECT {', '.join(sel)} FROM messages m "
+             "LEFT JOIN addresses a ON a.ROWID = m.sender "
+             "LEFT JOIN subjects s ON s.ROWID = m.subject "
+             "LEFT JOIN mailboxes mb ON mb.ROWID = m.mailbox "
+             + ("LEFT JOIN summaries su ON su.ROWID = m.summary " if summ else "")
+             + f"WHERE m.{date_col} >= ?")
+        # 날짜는 1970 기준 초 (예전 버전은 2001 기준) — 가장 최근 값으로 어느 쪽인지 본다
+        top = con.execute(f"SELECT MAX({date_col}) FROM messages").fetchone()[0] or 0
+        cut = since.timestamp() - (978307200 if float(top) < 1_300_000_000 else 0)
+        rows = con.execute(q, (cut,)).fetchall()
+        out = []
+        for rid, dr, addr, name, subj, url, conv, deleted, ds, summary in rows:
+            when = _ts(ds) or _ts(dr)
+            box = unquote(url or "")
+            if deleted or not when or when < since or SKIP_BOX_RE.search(box):
+                continue
+            out.append({"id": rid, "when": when, "from": (addr or "").lower(), "name": name or "",
+                        "subject": subj or "", "box": box, "conv": conv or f"r{rid}", "summary": summary or "",
+                        "sent": bool(SENT_RE.search(box.rsplit("/", 1)[-1] if "/" in box else box))})
+        con.close()
+        return out
+    finally:
+        shutil.rmtree(copy.parent, ignore_errors=True)
+
+
+def _emlx_index(db: Path, ids: set[int]) -> dict[int, Path]:
+    """메일 본문 파일(ROWID.emlx) 위치 찾기 — 파일 이름만 훑는다"""
+    found: dict[int, Path] = {}
+    want = set(ids)
+    for dirpath, dirnames, files in os.walk(db.parent.parent):
+        dirnames[:] = [d for d in dirnames if d != "MailData" and not d.startswith(".")]
+        if not dirpath.endswith("Messages"):
+            continue
+        for f in files:
+            if not f.endswith(".emlx"):
+                continue
+            head = f.split(".", 1)[0]
+            if head.isdigit() and int(head) in want:
+                n = int(head)
+                if n not in found or not f.endswith(".partial.emlx"):
+                    found[n] = Path(dirpath) / f
+        if len(found) >= len(want) and all(not p.name.endswith(".partial.emlx") for p in found.values()):
+            break
+    return found
+
+
+def _strip_html(s: str) -> str:
+    s = re.sub(r"(?is)<(script|style|head)\b.*?</\1>", " ", s)
+    s = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</tr>|</li>", "\n", s)
+    s = re.sub(r"<[^>]+>", " ", s)
+    return html.unescape(s)
+
+
+def read_emlx(p: Path) -> dict:
+    """emlx = 첫 줄(바이트 수) + 메일 원문 + 끝의 plist"""
+    raw = p.read_bytes()
+    nl = raw.find(b"\n")
+    try:
+        n = int(raw[:nl].strip())
+        raw = raw[nl + 1: nl + 1 + n]
+    except ValueError:
+        pass
+    msg = email.message_from_bytes(raw, policy=email.policy.default)
+    body = ""
+    try:
+        part = msg.get_body(preferencelist=("plain", "html"))
+        if part is not None:
+            body = part.get_content()
+            if part.get_content_type() == "text/html":
+                body = _strip_html(body)
+    except Exception:
+        pass
+    to = [(n.strip().strip('"') or a.split("@")[0]) for n, a in getaddresses(msg.get_all("to", [])) if a]
+    return {"body": body, "mid": (msg.get("message-id") or "").strip(), "to": to,
+            "bulk": bool(msg.get("list-unsubscribe") or msg.get("list-id")
+                         or re.search(r"bulk|list", msg.get("precedence", ""), re.I))}
+
+
+def clean_body(s: str) -> str:
+    """인용된 앞 메일·서명 아래는 자른다"""
+    out = []
+    for line in (s or "").replace("\r", "").split("\n"):
+        if QUOTE_START.match(line):
+            break
+        if line.strip() in ("--", "-- "):
+            break
+        out.append(line.rstrip())
+    t = re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+    return t[:BODY_MAX]
+
+
+def _key(m: dict) -> str:
+    """메일 하나의 열쇠 (보낸 시각·보낸 사람·제목) — 메일 앱이 번호를 다시 매겨도 같은 메일로 알아본다"""
+    return hashlib.sha1(f"{m['when']:%Y-%m-%d %H:%M:%S}|{m['from']}|{m['subject']}".encode()).hexdigest()[:12]
+
+
+def _who(m: dict) -> str:
+    n = (m.get("name") or "").strip().strip('"')
+    return n or (m["from"].split("@")[0] if m["from"] else "상대")
+
+
+def _fmt(ms: list[dict]) -> str:
+    """'HH:MM 나: 한 줄' 형식 (카톡과 같게 — 근거 문장이 내 줄인지 알아볼 수 있게)"""
+    lines = []
+    for m in ms:
+        who = "나" if m["me"] else _who(m)
+        lines.append(f"[{m['when']:%m-%d} 메일 · 제목: {m['subject']}]")
+        for l in (m["text"] or "(본문 없음)").split("\n"):
+            if l.strip():
+                lines.append(f"{m['when']:%H:%M} {who}: {l.strip()}")
+    return "\n".join(lines)
+
+
+def _safe(s: str) -> str:
+    return re.sub(r'[\\/:*?"<>|#\[\]^]', " ", s).strip()[:60] or "메일"
+
+
+def _save_note(root: Path, thread: list[dict], new: list[dict]) -> tuple[str, str]:
+    """할 일이 나온 대화를 메일 노트에 남긴다 → (노트 이름, 제목 칸)"""
+    first = new[-1]
+    d = first["when"]
+    folder = root / "메일"
+    folder.mkdir(parents=True, exist_ok=True)
+    name = f"메일 {d:%Y-%m}"
+    p = folder / f"{name}.md"
+    head = f"{d:%m-%d} {_safe(re.sub(r'^(?:(?:re|fw|fwd|회신|전달)\s*:\s*)+', '', first['subject'], flags=re.I))}"
+    text = p.read_text(encoding="utf-8") if p.exists() else (
+        f"---\ntags: [메일]\n---\n# 📧 {name}\n\nRappo 가 할 일을 찾은 메일 대화예요. 제목 옆 링크를 누르면 메일 앱에서 열려요.\n")
+    base, n = head, 2
+    while f"\n## {head}\n" in text:
+        head, n = f"{base} ({n})", n + 1
+    mid = next((m["mid"] for m in reversed(new) if m.get("mid")), "")
+    link = f" · [메일 앱에서 열기](message://{quote(mid, safe='')})" if mid else ""
+    people = sorted({_who(m) for m in thread if not m["me"]}) or sorted({n for m in thread if m["me"] for n in m.get("to", [])})
+    sec = [f"\n## {head}\n", f"👤 {', '.join(people) or '나'}{link}\n"]
+    for m in new:
+        body = (m["text"] or "").replace("\n", "\n> ")
+        sec.append(f"\n**{m['when']:%m-%d %H:%M} {'나' if m['me'] else _who(m)}**\n> {body}\n")
+    p.write_text(text.rstrip("\n") + "\n" + "".join(sec), encoding="utf-8")
+    return name, head
+
+
+def from_mail(root: Path, state_path: Path, limit: int = MAX_THREADS) -> int:
+    """새로 온 메일에서만 할 일 찾기. 메일 앱이 없거나 권한이 없으면 조용히 0."""
+    if os.environ.get("RAPPO_MAIL", "1").strip() in ("0", "n", "no", "off"):
+        return 0
+    db = envelope_index()
+    if not db:
+        return 0
+    now = datetime.now()
+    since = now - timedelta(days=MAIL_DAYS)
+    try:
+        rows = list_recent(db, since)
+    except Exception as e:
+        print(f"  ! 메일 읽기 실패: {e}", file=sys.stderr)
+        return 0
+    st = tasks.load_state(state_path)
+    seen: dict = st.setdefault("mseen", {})       # {메일 열쇠: 날짜}
+    mine = {m["from"] for m in rows if m["sent"] and m["from"]}
+    for m in rows:
+        m["me"] = m["sent"] or m["from"] in mine
+        m["key"] = _key(m)
+    # 같은 메일이 받은편지함·보관함 등에 겹쳐 있을 수 있어 열쇠로 하나만
+    uniq = {}
+    for m in sorted(rows, key=lambda m: (m["when"], not m["me"])):
+        uniq.setdefault(m["key"], m)
+    threads: dict = {}
+    for m in uniq.values():
+        threads.setdefault(m["conv"], []).append(m)
+
+    todo = []
+    for conv, ms in threads.items():
+        ms.sort(key=lambda m: m["when"])
+        new = [m for m in ms if m["key"] not in seen]
+        if not new:
+            continue
+        # 마지막 메일이 1시간도 안 됐으면 답장이 더 올 수 있어 다음에
+        if (now - ms[-1]["when"]).total_seconds() < 3600:
+            continue
+        if not any(m["me"] for m in new):          # 내가 쓴 메일이 없으면 (받기만 한 요청·광고) 건너뜀
+            for m in new:
+                seen[m["key"]] = f"{m['when']:%Y-%m-%d}"
+            continue
+        todo.append((ms[-1]["when"], ms, new))
+    todo.sort(key=lambda x: x[0], reverse=True)
+
+    total = 0
+    if todo:
+        ids = {m["id"] for _, ms, new in todo[:limit] for m in ms}
+        files = _emlx_index(db, ids)
+        for when, ms, new in todo[:limit]:
+            for m in ms:
+                info = {}
+                if m["id"] in files:
+                    try:
+                        info = read_emlx(files[m["id"]])
+                    except Exception:
+                        info = {}
+                m["mid"], m["bulk"], m["to"] = info.get("mid", ""), info.get("bulk", False), info.get("to", [])
+                m["text"] = clean_body(info.get("body") or m["summary"])
+            new_txt = [m for m in new if m["text"]]
+            if not any(m["me"] for m in new_txt) or all(m["bulk"] for m in ms if not m["me"]) and any(not m["me"] for m in ms) \
+                    or not any(MAIL_KW.search(m["text"] + " " + m["subject"]) for m in new_txt):
+                for m in new:
+                    seen[m["key"]] = f"{m['when']:%Y-%m-%d}"
+                tasks.save_state(state_path, st)
+                continue
+            old = [m for m in ms if m not in new and m["text"]][-CTX_MAILS:]
+            people = sorted({_who(m) for m in ms if not m["me"]}) \
+                or sorted({n for m in ms if m["me"] for n in m["to"]})[:3]   # 내가 보내기만 했으면 받는 사람
+            partner = people[0] if len(people) == 1 else (", ".join(people[:3]) + " 등" if people else "상대")
+            items = tasks.extract(_fmt(new_txt), new_txt[-1]["when"], partner, "메일 주고받은 내용", context=_fmt(old))
+            n = 0
+            if items:
+                note, head = _save_note(root, ms, new_txt)
+                n = tasks.add(root, items, people[0] if len(people) == 1 else partner, f"{note}#{head}",
+                              f"메일 {new_txt[-1]['when'].month}/{new_txt[-1]['when'].day}")
+            total += n
+            for m in new:
+                seen[m["key"]] = f"{m['when']:%Y-%m-%d}"
+            tasks.save_state(state_path, st)
+            print(f"  할 일 · 메일 '{ms[-1]['subject'][:30]}' 새 메일 {len(new)}개: {'+' + str(n) if n else '없음'}", flush=True)
+    cut = f"{since:%Y-%m-%d}"
+    for k in [k for k, d in seen.items() if d < cut]:   # 볼 기간이 지난 메일은 정리
+        del seen[k]
+    tasks.save_state(state_path, st)
+    if len(todo) > limit:
+        print(f"  할 일 · 메일 {len(todo) - limit}대화는 다음 실행에")
+    return total

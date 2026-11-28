@@ -591,6 +591,8 @@ def catch_up(a, root: Path, call_dir: Path, cdir: Path):
     tasks.save_state(TASK_STATE, st)
     meetings.run(a.vault, root, TASK_STATE)
     print(f"카톡 할 일 {tasks.from_kakao(root, TASK_STATE, limit=10_000)}개")
+    import mail
+    print(f"메일 할 일 {mail.from_mail(root, TASK_STATE, limit=10_000)}개")
 
 
 def main():
@@ -603,6 +605,7 @@ def main():
     ap.add_argument("--catch-up", action="store_true", help="미뤄 둔 AI 정리(빈 요약·통화/카톡 할 일·회의록)를 한꺼번에")
     ap.add_argument("--meetings", action="store_true", help="옵시디언에서 녹음한 회의만 정리")
     ap.add_argument("--kakao-tasks", action="store_true", help="최근 카톡 대화에서 할 일 찾기만")
+    ap.add_argument("--mail-tasks", action="store_true", help="최근 메일(맥 메일 앱)에서 할 일 찾기만")
     ap.add_argument("--resummarize", action="store_true", help="요약이 비어 있는 통화 노트만 요약 채우기")
     ap.add_argument("--kakao-src", type=Path, default=KAKAO_DIR)
     ap.add_argument("--kakao-me", action="append", default=list(KAKAO_ME), metavar="이름", help="내 카톡 이름 (여러 번 지정 가능)")
@@ -647,6 +650,9 @@ def main():
         return meetings.run(a.vault, root, TASK_STATE, no_ai=a.no_summary)
     if a.kakao_tasks:
         return print(f"카톡 할 일 {tasks.from_kakao(root, TASK_STATE, limit=10_000)}개")
+    if a.mail_tasks:
+        import mail
+        return print(f"메일 할 일 {mail.from_mail(root, TASK_STATE, limit=10_000)}개")
 
     done = set() if a.rebuild else {read_fm(p).get("source") for p in call_dir.glob("*.md")}
     # 네트워크 드라이브(SMB)는 큰 폴더에서 같은 파일을 여러 번 돌려줄 때가 있어 set 으로 중복 제거
@@ -717,6 +723,11 @@ def main():
         print(f"  ! 소비 정리 실패: {e}", file=sys.stderr)
     if not a.no_summary:
         tasks.from_kakao(root, TASK_STATE)
+        try:
+            import mail
+            mail.from_mail(root, TASK_STATE)
+        except Exception as e:
+            print(f"  ! 메일 할 일 실패: {e}", file=sys.stderr)
 
 
 if __name__ == "__main__":
