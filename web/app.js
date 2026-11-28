@@ -62,6 +62,10 @@ const ICON = {
   box: 'M3.5 7.5 12 3l8.5 4.5v9L12 21l-8.5-4.5zM3.5 7.5 12 12l8.5-4.5M12 12v9',
   external: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
   x: 'M6 6l12 12M18 6 6 18',
+  h1: 'M4 6v12M12 6v12M4 12h8M17 10l2-1.5V18', h2: 'M4 6v12M11 6v12M4 12h7M15.5 10.5a2.2 2.2 0 1 1 4 1.3L15.5 18h4.5', h3: 'M4 6v12M11 6v12M4 12h7M15.5 9h4l-2.5 3a2.5 2.5 0 1 1-1.6 4.4',
+  list: 'M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01', listnum: 'M10 6h10M10 12h10M10 18h10M4 5l1.5-1v5M3.5 14.5a1.4 1.4 0 1 1 2.4 1L3.5 19H6',
+  quote: 'M5 6v12M10 8h9M10 12h9M10 16h6', minus: 'M4 12h16', code: 'M9 8l-5 4 5 4M15 8l5 4-5 4',
+  table: 'M4 5h16v14H4zM4 10h16M4 15h16M10 5v14', database: 'M12 4c4.4 0 8 1.3 8 3s-3.6 3-8 3-8-1.3-8-3 3.6-3 8-3zM4 7v10c0 1.7 3.6 3 8 3s8-1.3 8-3V7M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3',
   back: 'M19 12H5M11 6l-6 6 6 6',
   logout: 'M15 4h3a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-3M10 16l4-4-4-4M14 12H4',
   gear: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 13.5l1.6 1.2-2 3.4-1.9-.7a7 7 0 0 1-2.3 1.3L14.5 21h-4l-.3-2.3a7 7 0 0 1-2.3-1.3l-1.9.7-2-3.4 1.6-1.2a7 7 0 0 1 0-3L4 9.3l2-3.4 1.9.7a7 7 0 0 1 2.3-1.3L10.5 3h4l.3 2.3a7 7 0 0 1 2.3 1.3l1.9-.7 2 3.4-1.6 1.2a7 7 0 0 1 0 3z',
@@ -178,30 +182,50 @@ async function homePage() {
     kpi('mail', '확인할 메일', d.mailCount, d.mails[0] ? `${d.mails[0].name || d.mails[0].from} · ${d.mails[0].why || d.mails[0].subject}` : '챙길 메일이 없어요', 'violet', go('people')),
     kpi('card', '이번 달 지출', won(sp.total), `${sp.count}건 · ${sp.month || ''}`, 'green', go('spend')));
 
-  const sorted = [...open].sort((a, b) => (PRIO_RANK[a.prio] - PRIO_RANK[b.prio]) || (a.due || '9999').localeCompare(b.due || '9999'));
-  const tasksCard = card('할 일', open.length, go('tasks'), h('div', { cls: 'list' }, sorted.length ? sorted.slice(0, 7).map((t) => taskRow(t, true)) : empty('남은 할 일이 없어요')));
-  // 진행 중 노트 · 프로젝트 (PARA) — ▶ 시작 / ✓ 끝냄 으로 바로 다음 단계
-  const step = (it, next) => h('button', { cls: 'icon-btn step', title: `${next}(으)로`, 'aria-label': `${next}(으)로`, onclick: async (e) => {
-    e.stopPropagation();
-    try { await api('/api/note/props', { method: 'POST', body: { path: 'vault:' + it.path, status: next } }); toast(`${it.name} → ${next}`); render(); } catch (x) { toast(x.message); }
-  } }, icon(next === '진행 중' ? 'arrow' : 'check', 13));
-  const paraRow = (it, kind) => {
-    const doing = it.status === '진행 중';
-    return h('div', { cls: 'row click', onclick: () => openNote('vault:' + it.path) },
-      h('span', { cls: 'pill ' + (doing ? 'blue' : 'amber') }, doing ? '진행 중' : '시작 전'),
-      h('div', { cls: 't2 stacked' }, h('div', { cls: 'a' }, it.name,
-          kind === 'project' && it.progress !== null && it.progress !== undefined ? h('span', { cls: 'm', style: 'margin-left:6px' }, `${it.progress}%`) : null),
-        propChips(it, kind, saveNote(it))),
-      step(it, doing ? '완료' : '진행 중'));
+  // ---- 지금 할 것: 할 일 + 진행 중·시작 전 노트를 한 목록으로 (할 일에 이어진 노트는 한 번만)
+  const statusDot = (it) => {
+    const doing = it.status === '진행 중', next = doing ? '완료' : '진행 중';
+    return h('button', { cls: 'sdot ' + (doing ? 'doing' : 'todo'), title: `${it.status || '시작 전'} — 누르면 ${next}(으)로`, 'aria-label': `${next}(으)로`, onclick: async (e) => {
+      e.stopPropagation();
+      try { await api('/api/note/props', { method: 'POST', body: { path: 'vault:' + it.path, status: next } }); toast(`${it.name} → ${next}`); render(); } catch (x) { toast(x.message); }
+    } });
   };
-  const pnotes = PA ? [...PA.board['진행 중'], ...PA.board['시작 전']] : [];
+  const taskNoteNames = new Set(open.map((t) => (/\[\[([^\]|]+)/.exec(t.note || '') || [])[1]).filter(Boolean));
+  const pnotes = PA ? [...PA.board['진행 중'], ...PA.board['시작 전']].filter((n) => !taskNoteNames.has(n.name)) : [];
+  const due = (x) => x || '9999';
+  const items = [
+    ...open.map((t) => ({ kind: 'task', t, end: t.due, rank: PRIO_RANK[t.prio] })),
+    ...pnotes.map((n) => ({ kind: 'note', n, end: n.end, rank: n.status === '진행 중' ? 0.5 : 1.5 })),
+  ].sort((a, b) => due(a.end).localeCompare(due(b.end)) || a.rank - b.rank);
+  const nowRow = (x) => {
+    if (x.kind === 'task') {
+      const t = x.t;
+      const cb = h('input', { type: 'checkbox', 'aria-label': '끝냄', onclick: (e) => e.stopPropagation(),
+        onchange: async () => { await api(`/api/tasks/${t.key}`, { method: 'POST', body: { status: 'x' } }); toast('끝냈어요'); render(); } });
+      const whos = (t.who ? t.who.split(/\s*,\s*/) : t.noteWith || []).filter(Boolean);
+      return h('div', { cls: 'hrow click', onclick: () => openTaskNote(t) }, cb,
+        h('div', { cls: 'hmain' }, h('div', { cls: 'htitle' }, h('span', { cls: 'prio ' + PRIO_CLS[t.prio] }), t.text),
+          propChips({ end: t.due, projects: t.projects, areas: t.areas, with: whos, status: t.status }, 'task', saveTask(t))),
+        h('span', { cls: 'hkind' }, '할 일'));
+    }
+    const n = x.n;
+    return h('div', { cls: 'hrow click', onclick: () => openNote('vault:' + n.path) }, statusDot(n),
+      h('div', { cls: 'hmain' }, h('div', { cls: 'htitle' }, n.name), propChips(n, 'note', saveNote(n))),
+      h('span', { cls: 'hkind' }, '노트'));
+  };
+  const LIMIT = 10;
+  const nowCard = card('지금 할 것', items.length, go('tasks'), h('div', { cls: 'hlist' },
+    items.length ? items.slice(0, LIMIT).map(nowRow) : [empty('남은 할 일과 진행 중 노트가 없어요')],
+    items.length > LIMIT ? h('a', { cls: 'more-line', onclick: go('para') }, `+ ${items.length - LIMIT}개 더 보기`) : null));
+  // ---- 진행 중 프로젝트: 진척 막대 + 속성
   const pprojs = PA ? [...PA.doing, ...PA.backlog] : [];
-  const notesCard = card('진행 중 노트', PA ? PA.board['진행 중'].length : 0, go('para'), h('div', { cls: 'list' },
-    pnotes.length ? pnotes.slice(0, 8).map((x) => paraRow(x, 'note')) : [empty('시작 전·진행 중인 노트가 없어요')],
-    pnotes.length > 8 ? h('div', { cls: 'm', style: 'padding:4px 8px' }, `+ ${pnotes.length - 8}개 더 (PARA 에서)`) : null));
-  const projCard = card('진행 중 프로젝트', PA ? PA.doing.length : 0, go('para'), h('div', { cls: 'list' },
-    pprojs.length ? pprojs.slice(0, 6).map((x) => paraRow(x, 'project')) : [empty('진행 중·시작 전 프로젝트가 없어요')],
-    pprojs.length > 6 ? h('div', { cls: 'm', style: 'padding:4px 8px' }, `+ ${pprojs.length - 6}개 더 (PARA 에서)`) : null));
+  const projRow = (p) => h('div', { cls: 'hrow click', onclick: () => openNote('vault:' + p.path) }, statusDot(p),
+    h('div', { cls: 'hmain' }, h('div', { cls: 'htitle' }, p.name),
+      p.progress !== null && p.progress !== undefined && p.status === '진행 중' ? h('div', { cls: 'hbar' }, h('div', { cls: 'bar' }, h('i', { style: `width:${p.progress}%` })), h('span', { cls: 'm' }, `${p.progress}%`)) : null,
+      propChips(p, 'project', saveNote(p))));
+  const projCard = card('진행 중 프로젝트', PA ? PA.doing.length : 0, go('para'), h('div', { cls: 'hlist' },
+    pprojs.length ? pprojs.slice(0, 7).map(projRow) : [empty('진행 중·시작 전 프로젝트가 없어요')],
+    pprojs.length > 7 ? h('a', { cls: 'more-line', onclick: go('para') }, `+ ${pprojs.length - 7}개 더 (대기 중 포함)`) : null));
   const recentCard = card('최근 연락', null, go('people'), h('div', { cls: 'list' }, d.recent.map((n) =>
     h('div', { cls: 'row click', onclick: () => openNote(n.path) }, lic(KIND_ICON[n.kind]),
       h('div', { cls: 't2' }, h('div', { cls: 'a' }, n.title), h('div', { cls: 'b' }, n.path.split('/')[0])), h('span', { cls: 'm' }, ago(n.when))))));
@@ -214,8 +238,8 @@ async function homePage() {
       h('button', { cls: 'btn', onclick: () => toggleAI(true) }, icon('spark', 14), 'AI 에게 묻기', h('kbd', {}, '⌘J')), h('button', { cls: 'btn pri', onclick: newTask }, icon('plus', 14), '할 일', h('kbd', {}, 'N'))),
     kpis,
     h('div', { cls: 'mt' }), await calendarCard(false),
-    h('div', { cls: 'grid g3 mt home3' }, tasksCard, notesCard, projCard),
-    h('div', { cls: 'grid g3 mt' }, recentCard, mailCard, spendCard)];
+    h('div', { cls: 'grid g21 mt home-top' }, nowCard, projCard),
+    d.mailCount ? h('div', { cls: 'grid g3 mt home-top' }, recentCard, mailCard, spendCard) : h('div', { cls: 'grid g2 mt home-top' }, recentCard, spendCard)];
 }
 
 // ---------- 사람 고르기: 한 글자만 쳐도 맞는 사람 목록 (초성도), 없으면 새 사람 추가 ----------
@@ -276,14 +300,14 @@ const PROP = {
   with: { label: '누구와', icon: 'user', cls: 'blue' },
 };
 // it: { end, projects, areas, with } · kind: 'task' | 'note' | 'project' · save(setObj) → Promise
-function propChips(it, kind, save) {
+function propChips(it, kind, save, after) {
   const box = h('div', { cls: 'chipline', onclick: (e) => e.stopPropagation() });
   const keys = kind === 'project' ? ['end', 'area', 'with'] : ['end', 'project', 'area', 'with'];
   const vals = { end: it.end ? [it.end] : [], project: it.projects || [], area: it.areas || [], with: it.with || [] };
   const missing = keys.filter((k) => !vals[k].length);
   for (const k of keys) {
     const P = PROP[k], v = vals[k];
-    const open = (e) => { e.stopPropagation(); propPop(e.currentTarget, k, v, kind, save); };
+    const open = (e) => { e.stopPropagation(); propPop(e.currentTarget, k, v, kind, save, after); };
     if (!v.length) continue;
     if (k === 'end') {
       const n = daysTo(it.end), done = it.status === 'x' || it.status === '완료';
@@ -296,7 +320,7 @@ function propChips(it, kind, save) {
     e.stopPropagation();
     const anchor = e.currentTarget;
     document.querySelector('.pop')?.remove();
-    const menu = h('div', { cls: 'pop menu' }, h('div', { cls: 'pop-t' }, '속성 넣기'), ...missing.map((k) => h('div', { cls: 'sg-it', onmousedown: (ev) => { ev.preventDefault(); menu.remove(); propPop(anchor, k, [], kind, save); } },
+    const menu = h('div', { cls: 'pop menu' }, h('div', { cls: 'pop-t' }, '속성 넣기'), ...missing.map((k) => h('div', { cls: 'sg-it', onmousedown: (ev) => { ev.preventDefault(); menu.remove(); propPop(anchor, k, [], kind, save, after); } },
       h('span', { cls: 'li-ic', style: 'width:20px;height:20px' }, icon(PROP[k].icon, 11)), h('span', { cls: 't' }, PROP[k].label))));
     document.body.append(menu);
     const r = anchor.getBoundingClientRect();
@@ -308,14 +332,14 @@ function propChips(it, kind, save) {
   return box;
 }
 // 작은 창: 마감은 날짜, 나머지는 여러 개 고르기(지우기 ×, 찾아서 넣기, 없는 이름은 새로)
-async function propPop(anchor, k, current, kind, save) {
+async function propPop(anchor, k, current, kind, save, after) {
   document.querySelector('.pop')?.remove();
   const P = PROP[k];
   const pop = h('div', { cls: 'pop', onclick: (e) => e.stopPropagation() });
   const close = () => { pop.remove(); document.removeEventListener('mousedown', outside, true); document.removeEventListener('keydown', esc); };
   const outside = (e) => { if (!pop.contains(e.target)) close(); };
   const esc = (e) => { if (e.key === 'Escape') close(); };
-  const commit = async (set) => { try { await save(set); toast(`${P.label} 바꿨어요 — 메인 맥에 저장`); close(); render(); } catch (x) { toast(x.message); } };
+  const commit = async (set) => { try { await save(set); toast(`${P.label} 바꿨어요 — 메인 맥에 저장`); close(); after ? after() : render(); } catch (x) { toast(x.message); } };
   if (k === 'end') {
     const d = h('input', { type: 'date', value: current[0] || '' });
     pop.append(h('div', { cls: 'pop-t' }, icon('calendar', 12), P.label), d,
@@ -440,17 +464,19 @@ function dropZone(el, accept, onDrop) {
 const setProps = (it, body, msg) => api('/api/note/props', { method: 'POST', body: { path: 'vault:' + it.path, ...body } }).then(() => toast(msg));
 
 // 새 노트 · 프로젝트 · 영역 (메인 맥 볼트에 바로 — _Templates 서식 그대로)
-async function newItemModal(kind, status) {
+async function newItemModal(kind, status, pre) {
+  pre = pre || {};
   const names = await api('/api/paranames').catch(() => ({ areas: [], projects: [] }));
   const LABEL = { note: '새 노트', project: '새 프로젝트', area: '새 영역' };
   const opts = kind === 'note' ? ['시작 전', '진행 중', '메모용', '완료'] : kind === 'project' ? ['시작 안 함', '진행 중'] : [];
   const name = h('input', { placeholder: '이름' });
   const st = opts.length ? h('select', {}, opts.map((o) => h('option', { value: o, selected: o === (status || opts[0]) }, o))) : null;
   const dl = (id, xs) => h('datalist', { id }, xs.map((x) => h('option', { value: x })));
-  const area = kind !== 'area' ? h('input', { placeholder: '영역 (쉼표로 여러 개)', list: 'dl-areas' }) : null;
-  const proj = kind === 'note' ? h('input', { placeholder: '프로젝트', list: 'dl-projects' }) : null;
+  const area = kind !== 'area' ? h('input', { placeholder: '영역 (쉼표로 여러 개)', list: 'dl-areas', value: (pre.area || []).join(', ') }) : null;
+  const proj = kind === 'note' ? h('input', { placeholder: '프로젝트', list: 'dl-projects', value: (pre.project || []).join(', ') }) : null;
   const end = kind !== 'area' ? h('input', { type: 'date' }) : null;
   const body = h('textarea', { rows: 6, placeholder: '내용 (마크다운, 비워 둬도 돼요)' });
+  body.value = pre.body || '';
   const err = h('div', { cls: 'err' });
   formModal(LABEL[kind], [name, h('div', { cls: 'fld-row' }, st ? field('상태', st) : null, end ? field('마감', end) : null),
     area ? field('영역', area) : null, proj ? field('프로젝트', proj) : null, kind === 'note' ? field('내용', body) : null, err,
@@ -680,14 +706,8 @@ function md(text) {
 async function openNote(path) {
   if (String(path).startsWith('mail:')) return openMail(path.slice(5));
   const n = await api('/api/note?path=' + encodeURIComponent(path));
-  const back = page;
-  const props = Object.entries(n.props || {}).filter(([, v]) => v);
-  $root.replaceChildren(shell([
-    head(n.title, n.vpath, h('button', { cls: 'btn', onclick: () => { page = back; render(); } }, icon('back', 14), '돌아가기'),
-      h('button', { cls: 'btn pri', onclick: () => editNote(n, back) }, icon('pen', 14), '고치기', h('kbd', {}, 'E'))),
-    card(null, null, null, props.length ? h('div', { cls: 'props' }, props.map(([k, v]) => h('span', { cls: 'pill ' + (k === 'status' ? ST_PILL[v] || '' : '') }, `${k} · ${v}`))) : null, md(n.text))]));
-  window.scrollTo(0, 0);
-  noteKey = (e) => { if (e.key === 'e' && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) { e.preventDefault(); editNote(n, back); } };
+  noteKey = null;
+  openEditor(n, page === 'note' ? 'home' : page);
 }
 let noteKey = null;
 document.addEventListener('keydown', (e) => { if (noteKey && !e.metaKey && !e.ctrlKey && document.querySelector('.note')) noteKey(e); });
@@ -874,7 +894,7 @@ document.addEventListener('keydown', (e) => {
   if (!me.ok) return;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); palette(); return; }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') { e.preventDefault(); toggleAI(); return; }
-  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') || !!document.activeElement?.isContentEditable;
   if (typing || palOpen || e.metaKey || e.ctrlKey || e.altKey) return;
   if (/^[1-7]$/.test(e.key)) { page = NAV[Number(e.key) - 1][0]; render(); }
   else if (e.key === 'n') { e.preventDefault(); newTask(); }

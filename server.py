@@ -1275,6 +1275,208 @@ def spend_month(ym: str) -> dict:
             "hasAny": bool(allp)}
 
 
+# ---------- 📊 데이터베이스 (옵시디언 Bases ```base 블록) — 자주 쓰는 문법만 안전하게 ----------
+# filters: and / or / not 목록, 식: file.hasLink(this.file) · file.inFolder("x") · file.hasTag("x") · 속성 == != > < · || && !
+# views: type: table, name, order(열), sort(property, direction), limit
+import ast as _ast
+
+LINK_CACHE: dict[str, tuple[float, set]] = {}
+
+
+def _links_of(p: Path, text: str | None = None) -> set:
+    k, mt = str(p), p.stat().st_mtime
+    c = LINK_CACHE.get(k)
+    if c and c[0] == mt:
+        return c[1]
+    t = text if text is not None else p.read_text(encoding="utf-8")
+    out = {unicodedata.normalize("NFC", m.split("|")[0].split("#")[0].split("/")[-1].strip()) for m in re.findall(r"\[\[([^\]]+)\]\]", t)}
+    LINK_CACHE[k] = (mt, out)
+    return out
+
+
+def mini_yaml(src: str):
+    """base 블록에 쓰이는 만큼의 YAML (들여쓰기 사전 · 목록 · 따옴표 문자열 · 숫자)."""
+    lines = [l.rstrip() for l in src.replace("\t", "  ").split("\n") if l.strip() and not l.strip().startswith("#")]
+    def scalar(v):
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+            return v[1:-1]
+        if re.fullmatch(r"-?\d+", v):
+            return int(v)
+        return {"true": True, "false": False, "null": None, "": None}.get(v, v)
+    def block(i, ind):
+        if i >= len(lines):
+            return None, i
+        if lines[i].lstrip().startswith("- "):
+            out = []
+            while i < len(lines) and (len(lines[i]) - len(lines[i].lstrip())) == ind and lines[i].lstrip().startswith("- "):
+                body = lines[i].lstrip()[2:]
+                m = re.match(r"^([A-Za-z_][\w.\-]*):\s*(.*)$", body)
+                if m and not body.startswith(("'", '"')):
+                    # 목록 안 사전: 첫 키를 이 줄에서, 나머지는 더 깊은 들여쓰기
+                    sub_ind = ind + 2
+                    lines[i] = " " * sub_ind + body
+                    d, i = mapping(i, sub_ind)
+                    out.append(d)
+                else:
+                    out.append(scalar(body))
+                    i += 1
+            return out, i
+        return mapping(i, ind)
+    def mapping(i, ind):
+        d = {}
+        while i < len(lines) and (len(lines[i]) - len(lines[i].lstrip())) == ind and not lines[i].lstrip().startswith("- "):
+            m = re.match(r"^\s*([^:]+?):\s*(.*)$", lines[i])
+            if not m:
+                i += 1
+                continue
+            k, v = m.group(1).strip().strip("'\""), m.group(2)
+            i += 1
+            if v.strip():
+                d[k] = scalar(v)
+            elif i < len(lines):
+                nxt = len(lines[i]) - len(lines[i].lstrip())
+                if nxt > ind or (nxt == ind and lines[i].lstrip().startswith("- ")):
+                    d[k], i = block(i, nxt)
+                else:
+                    d[k] = None
+        return d, i
+    return block(0, 0)[0] if lines else {}
+
+
+class _Ctx:
+    def __init__(self, it, this):
+        self.it, self.this = it, this
+
+
+def _eval(node, c: _Ctx):
+    E = lambda n: _eval(n, c)
+    if isinstance(node, _ast.Expression):
+        return E(node.body)
+    if isinstance(node, _ast.BoolOp):
+        vals = [E(v) for v in node.values]
+        return all(vals) if isinstance(node.op, _ast.And) else any(vals)
+    if isinstance(node, _ast.UnaryOp) and isinstance(node.op, _ast.Not):
+        return not E(node.operand)
+    if isinstance(node, _ast.Compare):
+        left = E(node.left)
+        for op, rn in zip(node.ops, node.comparators):
+            right = E(rn)
+            l2, r2 = (str(left) if left is not None else ""), (str(right) if right is not None else "")
+            ok = {_ast.Eq: lambda: l2 == r2, _ast.NotEq: lambda: l2 != r2, _ast.Gt: lambda: l2 > r2, _ast.Lt: lambda: l2 < r2,
+                  _ast.GtE: lambda: l2 >= r2, _ast.LtE: lambda: l2 <= r2}.get(type(op), lambda: False)()
+            if not ok:
+                return False
+            left = right
+        return True
+    if isinstance(node, _ast.Constant):
+        return node.value
+    if isinstance(node, _ast.Name):
+        v = c.it["fm"].get(node.id)
+        return ", ".join(link_names(v, alias=True)) if isinstance(v, list) else v
+    if isinstance(node, _ast.Attribute):
+        base = node.value.id if isinstance(node.value, _ast.Name) else (node.value.value.id + "." + node.value.attr if isinstance(node.value, _ast.Attribute) and isinstance(node.value.value, _ast.Name) else "")
+        if base == "file":
+            return {"name": c.it["name"], "folder": c.it["folder"], "path": c.it["rel"], "ctime": c.it["created"], "mtime": c.it["mtime"],
+                    "ext": "md", "basename": c.it["name"]}.get(node.attr)
+        if base == "note":
+            return c.it["fm"].get(node.attr)
+        if base in ("this", "this.file"):
+            return c.this.get(node.attr) if base == "this" else c.this.get("name")
+        return None
+    if isinstance(node, _ast.Call) and isinstance(node.func, _ast.Attribute):
+        obj = node.func.value
+        objn = obj.id if isinstance(obj, _ast.Name) else ""
+        args = node.args
+        if objn == "file" and node.func.attr == "hasLink":
+            target = c.this.get("name") if args and isinstance(args[0], _ast.Attribute) else str(E(args[0])) if args else ""
+            return target in c.it["links"]
+        if objn == "file" and node.func.attr == "inFolder":
+            f = str(E(args[0])).strip("/") if args else ""
+            return c.it["folder"] == f or c.it["folder"].startswith(f + "/")
+        if objn == "file" and node.func.attr == "hasTag":
+            tags = c.it["fm"].get("tags") or []
+            tags = tags if isinstance(tags, list) else [tags]
+            want = [str(E(a)).lstrip("#") for a in args]
+            return any(str(t).lstrip("#") == w or str(t).lstrip("#").startswith(w + "/") for t in tags for w in want)
+        if node.func.attr == "contains":
+            v = E(obj)
+            v = " ".join(map(str, v)) if isinstance(v, list) else str(v or "")
+            return str(E(args[0])) in v if args else False
+        return False
+    raise ValueError("지원하지 않는 식")
+
+
+def _expr(src: str):
+    py = str(src).replace("||", " or ").replace("&&", " and ")
+    py = re.sub(r"!(?!=)", " not ", py)
+    py = re.sub(r"\btrue\b", "True", re.sub(r"\bfalse\b", "False", py))
+    return _ast.parse(py.strip(), mode="eval")
+
+
+def _filt(f, c: _Ctx) -> bool:
+    if f is None:
+        return True
+    if isinstance(f, str):
+        try:
+            return bool(_eval(_expr(f), c))
+        except Exception:
+            return True                     # 모르는 식은 거르지 않는다 (빠뜨리는 것보다 보여 주는 쪽)
+    if isinstance(f, dict):
+        ok = True
+        if "and" in f:
+            ok = ok and all(_filt(x, c) for x in (f["and"] or []))
+        if "or" in f:
+            ok = ok and any(_filt(x, c) for x in (f["or"] or []))
+        if "not" in f:
+            ok = ok and not any(_filt(x, c) for x in (f["not"] or []))
+        return ok
+    if isinstance(f, list):
+        return all(_filt(x, c) for x in f)
+    return True
+
+
+def base_view(path: str, src: str) -> dict:
+    """노트 안 ```base 블록을 표로: {views: [{name, columns, rows: [{path, cells}]}]}"""
+    me = vault_file(path)
+    this = {"name": unicodedata.normalize("NFC", me.stem)}
+    this.update({k: v for k, v in frontmatter(me)[0].items()})
+    spec = mini_yaml(src) or {}
+    if not isinstance(spec, dict):
+        raise ValueError("데이터베이스 설정을 읽지 못했어요")
+    items = []
+    for p, rel in vault_notes():
+        try:
+            fm, _ = frontmatter(p)
+            links = _links_of(p)
+        except Exception:
+            continue
+        items.append({"p": p, "rel": rel, "name": unicodedata.normalize("NFC", p.stem), "folder": rel.rsplit("/", 1)[0] if "/" in rel else "",
+                      "fm": fm, "links": links, "created": _cts(fm, p), "mtime": datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M")})
+    base_items = [it for it in items if _filt(spec.get("filters"), _Ctx(it, this))]
+    out = []
+    for v in (spec.get("views") or [{"type": "table", "name": "표"}]):
+        if not isinstance(v, dict):
+            continue
+        rows = [it for it in base_items if _filt(v.get("filters"), _Ctx(it, this))]
+        cols = [str(c) for c in (v.get("order") or ["file.name"])]
+        def val(it, col):
+            if col.startswith("file."):
+                return {"file.name": it["name"], "file.folder": it["folder"], "file.path": it["rel"], "file.ctime": it["created"],
+                        "file.mtime": it["mtime"]}.get(col, "")
+            x = it["fm"].get(col.replace("note.", "", 1))
+            if isinstance(x, list):
+                return ", ".join(link_names(x, alias=True)) or ", ".join(map(str, x))
+            return "" if x is None else unicodedata.normalize("NFC", str(x))
+        for srt in reversed(v.get("sort") or []):
+            if isinstance(srt, dict) and srt.get("property"):
+                rows.sort(key=lambda it: val(it, str(srt["property"])), reverse=str(srt.get("direction", "ASC")).upper() == "DESC")
+        lim = v.get("limit") if isinstance(v.get("limit"), int) else 200
+        out.append({"name": str(v.get("name") or "표"), "type": str(v.get("type") or "table"), "columns": cols,
+                    "rows": [{"path": "vault:" + it["rel"], "cells": {c: val(it, c) for c in cols}} for it in rows[:lim]], "total": len(rows)})
+    return {"views": out}
+
+
 def home() -> dict:
     td = date.today().isoformat()
     ts = load_tasks()
@@ -1547,6 +1749,12 @@ class H(BaseHTTPRequestHandler):
                 return self.json({"error": "forbidden"}, 403)
             if u.path == "/api/tasks":
                 return self.json(add_task(self.body()), 201)
+            if u.path == "/api/base":
+                d = self.body()
+                try:
+                    return self.json(base_view(str(d.get("path", "")), str(d.get("src", ""))[:20000]))
+                except PermissionError:
+                    return self.json({"error": "이 위치는 읽을 수 없어요"}, 403)
             if u.path == "/api/person/new":
                 return self.json(new_person(self.body()), 201)
             m = re.fullmatch(r"/api/tasks/([\w-]+)/props", u.path)
