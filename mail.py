@@ -243,11 +243,13 @@ def accounts_line(rows: list[dict]) -> str:
         host = m["box"].split("/")[2] if m["box"].count("/") >= 2 else m["box"]
         a = acc.setdefault(host, {"n": 0, "sent": 0, "dom": set()})
         a["n"] += 1
+        if "[Gmail]" in m["box"] or "%5BGmail%5D" in m["box"]:
+            a["dom"].add("Gmail")
         if m["sent"]:
             a["sent"] += 1
             if "@" in m["from"]:
                 a["dom"].add(m["from"].split("@")[1])
-    parts = [f"{'·'.join(sorted(a['dom'])) or '보낸 메일 없음'} {a['n']}통(보낸 {a['sent']})" for a in acc.values()]
+    parts = [f"{'·'.join(sorted(a['dom'])) or '이름 모를 계정'} {a['n']}통(보낸 {a['sent']})" for a in acc.values()]
     return f"최근 {MAIL_DAYS}일 계정 {len(acc)}개 — " + (" / ".join(parts) or "메일 없음")
 
 
