@@ -276,14 +276,18 @@ def _judge(m: dict) -> dict | None:
          "true: 사람이 나에게 직접 보낸 요청·질문·확인 부탁, 회신이 필요한 것, 일정·마감·서류 제출·결제 기한처럼 내가 챙겨야 하는 것.\n"
          "false: 광고·뉴스레터·홍보, 자동 알림(로그인·배송·결제 완료·영수증), 단순 참고·공지, 이미 끝난 일. 애매하면 false.\n"
          'why: 무엇을 해야 하는지 한 줄 (25자 안, 예: "견적서 회신 요청", "12/3까지 서류 제출").\n'
-         '설명 없이 JSON 하나만: {"need": true 또는 false, "why": ""}\n\n---\n'
+         'task: 내가 할 일을 동사로 끝나게 (예: "계약서 검토 의견 회신하기"), due: 마감·약속 날짜 YYYY-MM-DD '
+         f"(받은 날 {m['when']:%Y-%m-%d} {tasks.WEEK[m['when'].weekday()]}요일 기준으로 계산, 없으면 빈 문자열).\n"
+         '설명 없이 JSON 하나만: {"need": true 또는 false, "why": "", "task": "", "due": ""}\n\n---\n'
          f"보낸 사람: {_who(m)} <{m['from']}>\n제목: {m['subject']}\n받은 때: {m['when']:%Y-%m-%d %H:%M}\n\n{(m['text'] or '')[:1200]}")
     try:
         out = tasks.llm.generate(p, ctx=4096, temperature=0, timeout=300)
         mm = re.search(r"\{.*\}", out, re.S)
         d = __import__("json").loads(mm.group(0)) if mm else None
         if isinstance(d, dict):
-            return {"need": d.get("need") is True, "why": re.sub(r"\s+", " ", str(d.get("why", ""))).strip()[:40]}
+            due = tasks._clean_due(str(d.get("due", "")), m["when"])
+            return {"need": d.get("need") is True, "why": re.sub(r"\s+", " ", str(d.get("why", ""))).strip()[:40],
+                    "task": re.sub(r"\s+", " ", str(d.get("task", ""))).strip(" .")[:60], "due": due}
     except Exception as e:
         print(f"     ! 메일 판단 실패: {e}", file=sys.stderr)
     return None
@@ -323,7 +327,7 @@ def inbox(root: Path, db: Path, rows: list[dict], st: dict, limit: int = JUDGE_M
         if j and j["need"]:
             mid = j.get("mid") or ""
             items.append({"id": m["key"], "when": f"{m['when']:%Y-%m-%d %H:%M}", "from": _who(m), "subject": m["subject"],
-                          "why": j["why"], "link": f"message://{quote(mid, safe='')}" if mid else ""})
+                          "why": j["why"], "task": j.get("task", ""), "due": j.get("due", ""), "link": f"message://{quote(mid, safe='')}" if mid else ""})
     out = vault / ".obsidian" / "plugins" / "rappo" / INBOX_FILE
     if out.parent.is_dir():
         out.write_text(__import__("json").dumps({"updated": f"{datetime.now():%Y-%m-%d %H:%M}", "items": items},
