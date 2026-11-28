@@ -1120,6 +1120,27 @@ def make_task_note(t: dict) -> str:
     return name
 
 
+def tasks_with_notes() -> list[dict]:
+    """할 일 + 이어진 노트(📝)의 프로젝트 · 영역 · 상태 (화면에 함께 보여 주려고)."""
+    ts = load_tasks()
+    want = {}
+    for t in ts:
+        m = re.search(r"\[\[([^\]|#]+)", t["note"] or "")
+        if m:
+            want.setdefault(unicodedata.normalize("NFC", m.group(1).strip()), []).append(t)
+    if want:
+        for p, rel in vault_notes():
+            nm = unicodedata.normalize("NFC", p.stem)
+            if nm in want:
+                fm, _ = frontmatter(p)
+                for t in want.pop(nm):
+                    t["projects"], t["areas"] = link_names(fm.get("project")), link_names(fm.get("area"))
+                    t["noteStatus"] = str(fm.get("status") or "")
+                if not want:
+                    break
+    return ts
+
+
 def task_note(key: str) -> dict:
     """할 일을 누르면: 이어진 노트(📝)가 있으면 그 노트, 없으면 만들어 잇고 그 노트."""
     with LOCK:
@@ -1413,7 +1434,7 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/api/home":
                 return self.json(home())
             if u.path == "/api/tasks":
-                return self.json({"items": load_tasks()})
+                return self.json({"items": tasks_with_notes()})
             if u.path == "/api/mail":
                 return self.json(mails())
             if u.path == "/api/search":

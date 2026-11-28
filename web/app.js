@@ -167,7 +167,7 @@ function login() {
 
 // ---------- 🏠 라포 홈 ----------
 async function homePage() {
-  const [d, ts] = await Promise.all([api('/api/home'), api('/api/tasks')]);
+  const [d, ts, PA] = await Promise.all([api('/api/home'), api('/api/tasks'), api('/api/para').catch(() => null)]);
   const open = ts.items.filter((t) => t.status === ' ');
   const hr = new Date().getHours();
   const hello = hr < 6 ? '늦은 밤이에요' : hr < 12 ? '좋은 아침이에요' : hr < 18 ? '좋은 오후예요' : '좋은 저녁이에요';
@@ -180,12 +180,28 @@ async function homePage() {
 
   const sorted = [...open].sort((a, b) => (PRIO_RANK[a.prio] - PRIO_RANK[b.prio]) || (a.due || '9999').localeCompare(b.due || '9999'));
   const tasksCard = card('할 일', open.length, go('tasks'), h('div', { cls: 'list' }, sorted.length ? sorted.slice(0, 7).map((t) => taskRow(t, true)) : empty('남은 할 일이 없어요')));
-  const todayCard = card('오늘', ti.length, null, ti.length
-    ? h('div', { cls: 'timeline' }, ti.map((x) => h('div', { cls: 'tl' }, h('span', { cls: 'tm' }, x.time || '종일'), h('span', { cls: 'dot' }), h('span', { cls: 'tl-t' }, lic(x.type === 'task' ? 'check' : 'calendar'), x.text))))
-    : empty('오늘은 정해진 일정이 없어요'));
-  const daysCard = card('챙길 날', (d.days || []).length, null, h('div', { cls: 'list' }, (d.days || []).length
-    ? d.days.slice(0, 5).map((e) => h('div', { cls: 'row' }, h('span', { cls: 't' }, e.title), dday(e.date)))
-    : [empty('다가오는 챙길 날이 없어요')]));
+  // 진행 중 노트 · 프로젝트 (PARA) — ▶ 시작 / ✓ 끝냄 으로 바로 다음 단계
+  const step = (it, next) => h('button', { cls: 'icon-btn step', title: `${next}(으)로`, 'aria-label': `${next}(으)로`, onclick: async (e) => {
+    e.stopPropagation();
+    try { await api('/api/note/props', { method: 'POST', body: { path: 'vault:' + it.path, status: next } }); toast(`${it.name} → ${next}`); render(); } catch (x) { toast(x.message); }
+  } }, icon(next === '진행 중' ? 'arrow' : 'check', 13));
+  const paraRow = (it, kind) => {
+    const doing = it.status === '진행 중';
+    const ctx = [...(it.projects || []), ...(it.areas || [])][0] || '';
+    return h('div', { cls: 'row click', onclick: () => openNote('vault:' + it.path) },
+      h('span', { cls: 'pill ' + (doing ? 'blue' : 'amber') }, doing ? '진행 중' : '시작 전'),
+      h('div', { cls: 't2' }, h('div', { cls: 'a' }, it.name), ctx ? h('div', { cls: 'b' }, ctx) : null),
+      it.end && kind === 'note' ? dday(it.end) : kind === 'project' && it.progress !== null && it.progress !== undefined ? h('span', { cls: 'm' }, `${it.progress}%`) : null,
+      step(it, doing ? (kind === 'project' ? '완료' : '완료') : '진행 중'));
+  };
+  const pnotes = PA ? [...PA.board['진행 중'], ...PA.board['시작 전']] : [];
+  const pprojs = PA ? [...PA.doing, ...PA.backlog] : [];
+  const notesCard = card('진행 중 노트', PA ? PA.board['진행 중'].length : 0, go('para'), h('div', { cls: 'list' },
+    pnotes.length ? pnotes.slice(0, 8).map((x) => paraRow(x, 'note')) : [empty('시작 전·진행 중인 노트가 없어요')],
+    pnotes.length > 8 ? h('div', { cls: 'm', style: 'padding:4px 8px' }, `+ ${pnotes.length - 8}개 더 (PARA 에서)`) : null));
+  const projCard = card('진행 중 프로젝트', PA ? PA.doing.length : 0, go('para'), h('div', { cls: 'list' },
+    pprojs.length ? pprojs.slice(0, 6).map((x) => paraRow(x, 'project')) : [empty('진행 중·시작 전 프로젝트가 없어요')],
+    pprojs.length > 6 ? h('div', { cls: 'm', style: 'padding:4px 8px' }, `+ ${pprojs.length - 6}개 더 (PARA 에서)`) : null));
   const recentCard = card('최근 연락', null, go('people'), h('div', { cls: 'list' }, d.recent.map((n) =>
     h('div', { cls: 'row click', onclick: () => openNote(n.path) }, lic(KIND_ICON[n.kind]),
       h('div', { cls: 't2' }, h('div', { cls: 'a' }, n.title), h('div', { cls: 'b' }, n.path.split('/')[0])), h('span', { cls: 'm' }, ago(n.when))))));
@@ -198,7 +214,7 @@ async function homePage() {
       h('button', { cls: 'btn', onclick: () => toggleAI(true) }, icon('spark', 14), 'AI 에게 묻기', h('kbd', {}, '⌘J')), h('button', { cls: 'btn pri', onclick: newTask }, icon('plus', 14), '할 일', h('kbd', {}, 'N'))),
     kpis,
     h('div', { cls: 'mt' }), await calendarCard(false),
-    h('div', { cls: 'grid g21 mt' }, tasksCard, h('div', { cls: 'stack' }, todayCard, daysCard)),
+    h('div', { cls: 'grid g21 mt' }, tasksCard, h('div', { cls: 'stack' }, notesCard, projCard)),
     h('div', { cls: 'grid g3 mt' }, recentCard, mailCard, spendCard)];
 }
 
@@ -257,6 +273,7 @@ function taskRow(t, compact) {
   const meta = [t.who, SRC[t.src] || '', t.ctx || ''].filter(Boolean).join(' · ');
   const row = h('div', { cls: 'row' + (t.status !== ' ' ? ' done' : '') }, cb, h('span', { cls: 'prio ' + PRIO_CLS[t.prio], title: `우선순위 ${t.prio || '보통'}` }),
     h('div', { cls: 't2 click', title: '눌러서 노트 열기 · 고치기', onclick: () => openTaskNote(t) }, h('div', { cls: 'a' }, t.text), meta ? h('div', { cls: 'b' }, meta) : null),
+    h('span', { cls: 'tchips' }, ...(t.projects || []).map((x) => h('span', { cls: 'pill violet ip' }, icon('flag', 10), x)), ...(t.areas || []).map((x) => h('span', { cls: 'pill ip' }, icon('layers', 10), x))),
     t.time && t.due ? h('span', { cls: 'm' }, t.time) : null, t.due ? (t.status === ' ' ? dday(t.due) : h('span', { cls: 'm' }, t.due.slice(5))) : null);
   if (!compact && t.status === ' ') {
     const sel = h('select', { 'aria-label': '우선순위', onchange: async () => { await api(`/api/tasks/${t.key}`, { method: 'POST', body: { prio: sel.value } }); render(); } },

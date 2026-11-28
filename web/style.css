@@ -407,3 +407,8 @@ b.neg { color: var(--green); }
 .sp-ycol:hover { background: var(--hover); }
 .sp-ycol.on .sp-bar > i { background: linear-gradient(#4cd387, #1fa35c); }
 .sp-yv { font-size: 9px; color: var(--mu); height: 14px; white-space: nowrap; }
+.tchips { display: inline-flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; max-width: 45%; }
+.tchips .pill { font-size: 10.5px; }
+.icon-btn.step { width: 24px; height: 24px; border: 1px solid var(--line); border-radius: 7px; opacity: .7; }
+.row:hover .icon-btn.step { opacity: 1; border-color: var(--line2); }
+.icon-btn.step:hover { color: var(--ac-tx); border-color: var(--ac); }
