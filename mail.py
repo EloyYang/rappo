@@ -110,10 +110,13 @@ def list_recent(db: Path, since: datetime) -> list[dict]:
         if "labels" in {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}:
             lc = _cols(con, "labels")
             if {"message_id", "mailbox_id"} <= lc:
-                for mid_, url_ in con.execute(
-                        "SELECT l.message_id, mb.url FROM labels l JOIN mailboxes mb ON mb.ROWID = l.mailbox_id "
-                        f"WHERE l.message_id IN (SELECT ROWID FROM messages WHERE {date_col} >= ?)", (cut,)):
-                    lab.setdefault(mid_, []).append(unquote(url_ or ""))
+                # labels.message_id 가 메일의 어느 번호를 가리키는지 메일 앱 버전마다 달라서, 가장 많이 맞는 것을 쓴다
+                link = max((c for c in ("ROWID", "message_id", "global_message_id") if c == "ROWID" or has(c)),
+                           key=lambda c: con.execute(f"SELECT COUNT(*) FROM labels l JOIN messages m ON m.{c} = l.message_id").fetchone()[0])
+                for rid_, url_ in con.execute(
+                        f"SELECT m.ROWID, mb.url FROM labels l JOIN messages m ON m.{link} = l.message_id "
+                        f"JOIN mailboxes mb ON mb.ROWID = l.mailbox_id WHERE m.{date_col} >= ?", (cut,)):
+                    lab.setdefault(rid_, []).append(unquote(url_ or ""))
         last = lambda b: b.rsplit("/", 1)[-1] if "/" in b else b
         out = []
         for rid, dr, addr, name, subj, url, conv, deleted, ds, summary, read in rows:
@@ -272,9 +275,10 @@ def debug_boxes(db: Path, hosts: set[str]):
                 if (u.split("/")[2] if u.count("/") >= 2 else u) in hosts:
                     print(f"    라벨 '{u.split('/', 3)[-1]}' {n}통 (메일과 이어짐 {hit}, 최근 {_ts(top):%m-%d})" if top else
                           f"    라벨 '{u.split('/', 3)[-1]}' {n}통 (메일과 이어짐 {hit})", flush=True)
-            mid_hit = con.execute("SELECT COUNT(*) FROM labels l JOIN messages m ON m.message_id = l.message_id").fetchone()[0] \
-                if "message_id" in mc else 0
-            print(f"    (참고: messages.message_id 로 이으면 {mid_hit})", flush=True)
+            for c in ("message_id", "global_message_id"):
+                if c in mc:
+                    hit = con.execute(f"SELECT COUNT(*) FROM labels l JOIN messages m ON m.{c} = l.message_id").fetchone()[0]
+                    print(f"    (참고: messages.{c} 로 이으면 {hit})", flush=True)
         con.close()
     except Exception as e:
         print(f"  메일 점검 실패: {e}", flush=True)
