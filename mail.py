@@ -326,6 +326,8 @@ def accounts_line(rows: list[dict]) -> str:
 
 
 INBOX_FILE = "mail-inbox.json"   # 옵시디언 플러그인 폴더 — 라포 홈 '확인할 메일' 칸이 읽는다
+RECENT_MAX = 60                  # 카드에서 보여 줄 최근 받은 메일 수
+SNIPPET = 300                    # 메일 앞부분 글자 수
 JUDGE_MAX = 15                   # 한 번 실행할 때 AI 에 물어볼 안 읽은 메일 수 (나머지는 다음 실행에)
 AUTO_RE = re.compile(r"no-?reply|do-?not-?reply|noti|alert|mailer|newsletter|news@|info@|marketing|promo|account|support@|help@", re.I)
 
@@ -394,9 +396,31 @@ def inbox(root: Path, db: Path, rows: list[dict], st: dict, limit: int = JUDGE_M
             mid = j.get("mid") or ""
             items.append({"id": m["key"], "when": f"{m['when']:%Y-%m-%d %H:%M}", "from": _who(m), "subject": m["subject"],
                           "why": j["why"], "task": j.get("task", ""), "due": j.get("due", ""), "link": f"message://{quote(mid, safe='')}" if mid else ""})
+    # 최근 받은 메일 (확인할 메일이 없어도 카드에서 보고 골라 할 일로 만들 수 있게) — 제목·보낸 사람·앞부분만
+    recent = []
+    got = sorted([m for m in rows if not m["me"]], key=lambda m: m["when"], reverse=True)[:RECENT_MAX]
+    if got:
+        files = _emlx_index(db, {m["id"] for m in got if "text" not in m})
+        for m in got:
+            if "text" not in m or "bulk" not in m:
+                info = {}
+                if m["id"] in files:
+                    try:
+                        info = read_emlx(files[m["id"]])
+                    except Exception:
+                        info = {}
+                m.setdefault("mid", info.get("mid", ""))
+                m["bulk"] = bool(info.get("bulk")) or bool(AUTO_RE.search(m["from"]))
+                m["text"] = clean_body(info.get("body") or m["summary"])
+            j = judged.get(m["key"]) or {}
+            mid = m.get("mid") or j.get("mid") or ""
+            recent.append({"id": m["key"], "when": f"{m['when']:%Y-%m-%d %H:%M}", "from": _who(m), "subject": m["subject"],
+                           "snippet": re.sub(r"\s+", " ", m["text"] or "").strip()[:SNIPPET], "bulk": m["bulk"],
+                           "replied": replied(m), "read": m["read"], "task": j.get("task", ""), "due": j.get("due", ""),
+                           "link": f"message://{quote(mid, safe='')}" if mid else ""})
     out = vault / ".obsidian" / "plugins" / "rappo" / INBOX_FILE
     if out.parent.is_dir():
-        out.write_text(__import__("json").dumps({"updated": f"{datetime.now():%Y-%m-%d %H:%M}", "items": items},
+        out.write_text(__import__("json").dumps({"updated": f"{datetime.now():%Y-%m-%d %H:%M}", "items": items, "recent": recent},
                                                 ensure_ascii=False, indent=1), encoding="utf-8")
     cut = f"{datetime.now() - timedelta(days=MAIL_DAYS):%Y-%m-%d}"
     for k in [k for k, v in judged.items() if v.get("day", "") < cut]:
