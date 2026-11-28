@@ -119,7 +119,7 @@ function head(title, sub, ...acts) {
 
 // ---------- 틀: 사이드바 + 본문 ----------
 const NAV = [
-  ['home', 'home', '라포 홈', 'c-accent'], ['tasks', 'check', '할 일', 'c-orange'], ['calendar', 'calendar', '캘린더', 'c-red'], ['para', 'layers', 'PARA', 'c-blue'], ['people', 'users', '연락', 'c-violet'],
+  ['home', 'home', '라포 홈', 'c-accent'], ['tasks', 'check', '할 일', 'c-orange'], ['calendar', 'calendar', '캘린더', 'c-red'], ['para', 'layers', 'PARA', 'c-blue'], ['people', 'users', '연락', 'c-violet'], ['spend', 'card', '소비', 'c-green'],
   ['search', 'search', '검색', 'c-gray'],
 ];
 function shell(content) {
@@ -127,7 +127,7 @@ function shell(content) {
   const side = h('nav', { cls: 'side' },
     h('div', { cls: 'brand' }, h('div', { cls: 'logo' }, 'R'), 'Rappo'),
     NAV.map(([k, ic, t, col], i) => [
-      i === 3 ? h('div', { cls: 'side-group' }, '노트') : i === 5 ? h('div', { cls: 'side-group' }, '도구') : null,
+      i === 3 ? h('div', { cls: 'side-group' }, '노트') : i === 6 ? h('div', { cls: 'side-group' }, '도구') : null,
       h('button', { cls: 'nav' + (page === k || (k === 'people' && page === 'person') ? ' on' : ''), onclick: go(k), title: `${t} (${i + 1})` },
         tile(ic, col), h('span', {}, t), b[k] ? h('span', { cls: 'badge' }, b[k]) : null, h('kbd', { cls: 'key' }, String(i + 1)))]),
     h('div', { cls: 'side-foot' },
@@ -176,7 +176,7 @@ async function homePage() {
     kpi('check', '남은 할 일', d.tasks.open, `마감 지남 ${d.tasks.late} · 3일 안 ${d.tasks.soon}`, d.tasks.late ? 'red' : 'amber', go('tasks')),
     kpi('calendar', '오늘 일정', ti.length, ti[0] ? `${ti[0].time || '종일'} ${ti[0].text}` : '정해진 일정이 없어요', 'blue', null),
     kpi('mail', '확인할 메일', d.mailCount, d.mails[0] ? `${d.mails[0].name || d.mails[0].from} · ${d.mails[0].why || d.mails[0].subject}` : '챙길 메일이 없어요', 'violet', go('people')),
-    kpi('card', '이번 달 지출', won(sp.total), `${sp.count}건 · ${sp.month || ''}`, 'green', null));
+    kpi('card', '이번 달 지출', won(sp.total), `${sp.count}건 · ${sp.month || ''}`, 'green', go('spend')));
 
   const sorted = [...open].sort((a, b) => (PRIO_RANK[a.prio] - PRIO_RANK[b.prio]) || (a.due || '9999').localeCompare(b.due || '9999'));
   const tasksCard = card('할 일', open.length, go('tasks'), h('div', { cls: 'list' }, sorted.length ? sorted.slice(0, 7).map((t) => taskRow(t, true)) : empty('남은 할 일이 없어요')));
@@ -190,7 +190,7 @@ async function homePage() {
     h('div', { cls: 'row click', onclick: () => openNote(n.path) }, lic(KIND_ICON[n.kind]),
       h('div', { cls: 't2' }, h('div', { cls: 'a' }, n.title), h('div', { cls: 'b' }, n.path.split('/')[0])), h('span', { cls: 'm' }, ago(n.when))))));
   const mailCard = card('확인할 메일', d.mailCount, go('people'), h('div', { cls: 'list' }, d.mails.length ? d.mails.map(mailRow) : [empty('안 읽은 메일 중 챙길 게 없어요')]));
-  const spendCard = card('최근 지출', sp.count, null, h('div', { cls: 'list' }, sp.recent.length
+  const spendCard = card('최근 지출', sp.count, go('spend'), h('div', { cls: 'list' }, sp.recent.length
     ? sp.recent.slice(0, 5).map((r) => h('div', { cls: 'row' }, h('span', { cls: 't' }, r.shop || '결제'), r.amount < 0 ? h('span', { cls: 'pill green' }, '취소') : null, h('span', { cls: 'm' }, r.date.slice(5)), h('b', {}, won(r.amount))))
     : [empty('이번 달 결제가 없어요')]));
   const now = new Date();
@@ -202,13 +202,61 @@ async function homePage() {
     h('div', { cls: 'grid g3 mt' }, recentCard, mailCard, spendCard)];
 }
 
+// ---------- 사람 고르기: 한 글자만 쳐도 맞는 사람 목록 (초성도), 없으면 새 사람 추가 ----------
+const CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+const chosung = (s) => [...s].map((ch) => { const c = ch.charCodeAt(0) - 0xac00; return c >= 0 && c < 11172 ? CHO[Math.floor(c / 588)] : ch; }).join('');
+const matchName = (name, q) => { const n = name.toLowerCase().replace(/\s+/g, ''), k = q.toLowerCase().replace(/\s+/g, ''); return !k || n.includes(k) || (/^[ㄱ-ㅎ]+$/.test(k) && chosung(n).includes(k)); };
+let peopleCache = null;
+async function peopleList(force) { if (!peopleCache || force) peopleCache = (await api('/api/people/names').catch(() => ({ items: [] }))).items; return peopleCache; }
+function whoInput(value) {
+  const inp = h('input', { placeholder: '누구와', value: value || '', autocomplete: 'off' });
+  const box = h('div', { cls: 'suggest' });
+  const wrap = h('div', { cls: 'who-wrap' }, inp, box);
+  let sel = 0, items = [];
+  const close = () => { box.classList.remove('open'); };
+  const pickIt = (it) => { if (it.add) return addPerson(it.name); inp.value = it.name; close(); };
+  const addPerson = (name) => {
+    close();
+    const nm = h('input', { value: name, placeholder: '이름' }), ph = h('input', { placeholder: '전화번호 (없어도 돼요)' }), memo = h('input', { placeholder: '메모 (예: 거래처 대표)' });
+    const err = h('div', { cls: 'err' });
+    formModal('새 사람 추가', [field('이름', nm), field('전화번호', ph), field('메모', memo), err, h('div', { cls: 'm' }, '메인 맥 볼트의 연락처 폴더에 연락처 노트를 만들어요.')],
+      (c) => [h('button', { cls: 'btn', onclick: c }, '취소'), h('button', { cls: 'btn pri', onclick: async () => {
+        try { const r = await api('/api/person/new', { method: 'POST', body: { name: nm.value, phone: ph.value, memo: memo.value } }); inp.value = r.name; peopleCache = null; c(); toast(`${r.name} 님을 연락처에 넣었어요`); inp.focus(); }
+        catch (x) { err.textContent = x.message; }
+      } }, '추가')]);
+  };
+  const draw = async () => {
+    const q = inp.value.trim();
+    if (!q) { close(); return; }
+    const all = await peopleList();
+    items = all.filter((p) => matchName(p.name, q)).sort((a, b) => (b.name.startsWith(q) ? 1 : 0) - (a.name.startsWith(q) ? 1 : 0) || String(b.last || '').localeCompare(String(a.last || ''))).slice(0, 8);
+    if (!all.some((p) => p.name === q)) items.push({ name: q, add: true });
+    sel = Math.min(sel, items.length - 1);
+    box.replaceChildren(...items.map((it, i) => h('div', { cls: 'sg-it' + (i === sel ? ' on' : ''), onmousedown: (e) => { e.preventDefault(); pickIt(it); } },
+      it.add ? h('span', { cls: 'ic c-accent', style: 'width:20px;height:20px' }, icon('plus', 11)) : avatar(it.name, 'sm'),
+      h('span', { cls: 't' }, it.add ? `새 사람 추가: ${it.name}` : it.name), it.add ? null : h('span', { cls: 'm' }, it.sub || ''))));
+    box.classList.toggle('open', items.length > 0);
+  };
+  inp.addEventListener('input', () => { sel = 0; draw(); });
+  inp.addEventListener('focus', () => { peopleList(); if (inp.value) draw(); });
+  inp.addEventListener('blur', () => setTimeout(close, 120));
+  inp.addEventListener('keydown', (e) => {
+    if (!box.classList.contains('open')) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); sel = (sel + 1) % items.length; draw(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); sel = (sel - 1 + items.length) % items.length; draw(); }
+    else if (e.key === 'Enter' && !e.isComposing && items[sel]) { e.preventDefault(); pickIt(items[sel]); }
+    else if (e.key === 'Escape') close();
+  });
+  return { el: wrap, input: inp };
+}
+
 // ---------- ✅ 할 일 ----------
 function taskRow(t, compact) {
   const cb = h('input', { type: 'checkbox', checked: t.status === 'x', 'aria-label': '끝냄',
     onchange: async () => { await api(`/api/tasks/${t.key}`, { method: 'POST', body: { status: cb.checked ? 'x' : ' ' } }); toast(cb.checked ? '끝냈어요' : '되돌렸어요'); render(); } });
   const meta = [t.who, SRC[t.src] || '', t.ctx || ''].filter(Boolean).join(' · ');
   const row = h('div', { cls: 'row' + (t.status !== ' ' ? ' done' : '') }, cb, h('span', { cls: 'prio ' + PRIO_CLS[t.prio], title: `우선순위 ${t.prio || '보통'}` }),
-    h('div', { cls: 't2' }, h('div', { cls: 'a', title: t.text }, t.text), meta ? h('div', { cls: 'b' }, meta) : null),
+    h('div', { cls: 't2 click', title: '눌러서 노트 열기 · 고치기', onclick: () => openTaskNote(t) }, h('div', { cls: 'a' }, t.text), meta ? h('div', { cls: 'b' }, meta) : null),
     t.time && t.due ? h('span', { cls: 'm' }, t.time) : null, t.due ? (t.status === ' ' ? dday(t.due) : h('span', { cls: 'm' }, t.due.slice(5))) : null);
   if (!compact && t.status === ' ') {
     const sel = h('select', { 'aria-label': '우선순위', onchange: async () => { await api(`/api/tasks/${t.key}`, { method: 'POST', body: { prio: sel.value } }); render(); } },
@@ -222,12 +270,12 @@ async function tasksPage() {
   const text = h('input', { placeholder: '할 일 (예: 견적서 수정본 메일로 보내기)', required: true });
   const prio = h('select', {}, ['높음', '보통', '낮음'].map((p) => h('option', { value: p, selected: p === '보통' }, `우선순위 ${p}`)));
   const due = h('input', { type: 'date' });
-  const who = h('input', { placeholder: '누구와' });
+  const whoBox = whoInput(''), who = whoBox.input;
   const form = h('form', { cls: 'addbar', onsubmit: async (e) => {
     e.preventDefault();
     try { await api('/api/tasks', { method: 'POST', body: { text: text.value, prio: prio.value, due: due.value, who: who.value } }); toast('할 일을 더했어요'); render(); }
     catch (x) { toast(x.message); }
-  } }, text, prio, due, who, h('button', { cls: 'btn pri', type: 'submit' }, '더하기'));
+  } }, text, prio, due, whoBox.el, h('button', { cls: 'btn pri', type: 'submit' }, '더하기'));
   const n = (f) => ts.items.filter(f).length;
   const views = [['open', `남은 것 ${n((t) => t.status === ' ')}`], ['x', `끝낸 것 ${n((t) => /[xX]/.test(t.status))}`], ['-', `지운 것 ${n((t) => t.status === '-')}`]];
   const list = ts.items.filter((t) => (taskView === 'open' ? t.status === ' ' : taskView === 'x' ? /[xX]/.test(t.status) : t.status === '-'))
@@ -530,6 +578,13 @@ let noteKey = null;
 document.addEventListener('keydown', (e) => { if (noteKey && !e.metaKey && !e.ctrlKey && document.querySelector('.note')) noteKey(e); });
 
 // 노트 고치기: 본문 + 속성 → 메인 맥 파일에 저장 (그사이 옵시디언에서 바뀌었으면 덮어쓰지 않음)
+async function openTaskNote(t) {
+  try {
+    const r = await api(`/api/tasks/${t.key}/note`, { method: 'POST', body: {} });
+    const n = await api('/api/note?path=' + encodeURIComponent(r.path));
+    editNote(n, page);
+  } catch (x) { toast(x.message); }
+}
 async function editNote(n, back) {
   noteKey = null;
   const names = await api('/api/paranames').catch(() => ({ areas: [], projects: [] }));
@@ -706,7 +761,7 @@ document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') { e.preventDefault(); toggleAI(); return; }
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
   if (typing || palOpen || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (/^[1-6]$/.test(e.key)) { page = NAV[Number(e.key) - 1][0]; render(); }
+  if (/^[1-7]$/.test(e.key)) { page = NAV[Number(e.key) - 1][0]; render(); }
   else if (e.key === 'n') { e.preventDefault(); newTask(); }
   else if (e.key === '/') { e.preventDefault(); palette(); }
 });
@@ -807,7 +862,59 @@ async function calendarPage() {
   return [head('캘린더', '맥 캘린더 · 구글 캘린더 — 메인 맥의 Rappo 가 가져오고, 여기서 고치면 다시 넣어요'), await calendarCard(true)];
 }
 
-const PAGES = { home: homePage, tasks: tasksPage, calendar: calendarPage, para: paraPage, people: peoplePage, person: personPage, search: searchPage, account: accountPage };
+// ---------- 💳 소비 대시보드 (현대카드 승인 문자·이용내역 — Rappo 가 소비/YYYY-MM.md 로) ----------
+let spendMonth = '', spendCat = '';
+const CAT_NAME = { 생활: '생활', 의료: '의료', 사치: '사치', 여가: '여가', 사교: '사교', 기타: '기타' };
+const CAT_COL = { 생활: '#5ea2ff', 의료: '#4cd387', 사치: '#b78cff', 여가: '#ffb340', 사교: '#ff7eb6', 기타: '#8a8a93' };
+async function spendPage() {
+  const d = await api('/api/spend?month=' + encodeURIComponent(spendMonth));
+  spendMonth = d.month;
+  const [y, m] = d.month.split('-').map(Number);
+  const nav = (k) => () => { spendMonth = k; spendCat = ''; render(); };
+  const diff = d.lastSame ? Math.round((d.total - d.lastSame) / Math.abs(d.lastSame) * 100) : null;
+  const left = d.budget ? d.budget - d.total : 0;
+  const kpis = h('div', { cls: 'grid g4' },
+    kpi('card', `${m}월 지출`, won(d.total), `${d.count}건`, d.budget && d.total > d.budget ? 'red' : 'violet', null),
+    kpi('wallet', d.budget ? '예산 남음' : '예산', d.budget ? won(left) : '—', d.budget ? `예산 ${won(d.budget)} · ${Math.round(d.total / d.budget * 100)}% 씀` : '옵시디언 소비 대시보드에서 정해요', d.budget && left < 0 ? 'red' : 'green', null),
+    kpi('clock', '지난달 같은 날까지', won(d.lastSame), diff === null ? '지난달 기록 없음' : `${diff >= 0 ? diff + '% 더' : -diff + '% 덜'} 썼어요`, diff > 0 ? 'amber' : 'blue', null),
+    kpi('calendar', '하루 평균', won(d.count ? d.total / Math.max(1, d.isNow ? d.dayN : d.days) : 0), d.isNow ? `${d.dayN}일 기준` : `${d.days}일 기준`, 'blue', null));
+  // 날짜별 막대
+  const vals = Object.values(d.perDay), max = Math.max(1, ...vals);
+  const chart = h('div', { cls: 'sp-chart' }, ...Array.from({ length: d.days }, (_, i) => {
+    const day = i + 1, v = d.perDay[day] || 0;
+    return h('div', { cls: 'sp-col' + (d.isNow && day === d.dayN ? ' today' : '') + (d.isNow && day > d.dayN ? ' future' : ''), title: `${m}/${day} ${won(v)}` },
+      h('div', { cls: 'sp-bar' }, h('i', { style: `height:${v > 0 ? Math.max(3, v / max * 100) : 0}%` })), h('div', { cls: 'sp-lab' }, day === 1 || day % 5 === 0 ? String(day) : ''));
+  }));
+  const byDay = card('날짜별', null, null, chart);
+  const cmax = Math.max(1, ...d.cats.map((c) => c[1]));
+  const byCat = card('분류별', d.cats.length, null, d.cats.length ? h('div', { cls: 'list' }, d.cats.map(([c, v]) => h('div', { cls: 'sp-cat' + (spendCat === c ? ' on' : ''), onclick: () => { spendCat = spendCat === c ? '' : c; render(); } },
+    h('div', { cls: 'sp-cat-top' }, h('span', { cls: 'dot', style: `background:${CAT_COL[c] || '#8a8a93'}` }), h('span', { cls: 't' }, CAT_NAME[c] || c), h('b', {}, won(v)), h('span', { cls: 'm' }, `${Math.round(v / Math.max(1, d.total) * 100)}%`)),
+    h('div', { cls: 'bar' }, h('i', { style: `width:${v / cmax * 100}%;background:${CAT_COL[c] || 'var(--ac)'}` }))))) : empty('이 달 결제가 없어요'));
+  const shops = card('많이 쓴 곳', d.shops.length, null, d.shops.length ? h('div', { cls: 'list' }, d.shops.map(([nm, v, n], i) => h('div', { cls: 'row' },
+    h('span', { cls: 'rank' }, String(i + 1)), h('span', { cls: 't' }, nm), h('span', { cls: 'm' }, `${n}건`), h('b', {}, won(v))))) : empty('이 달 결제가 없어요'));
+  const lst = d.list.filter((p) => !spendCat || p.cat === spendCat);
+  const list = h('div', { cls: 'card' }, h('div', { cls: 'card-h' }, h('span', { cls: 'card-t' }, `결제 내역 ${lst.length}건`),
+      spendCat ? h('a', { cls: 'more', onclick: () => { spendCat = ''; render(); } }, `${CAT_NAME[spendCat] || spendCat} 만 보는 중 · 모두 보기`) : null),
+    h('div', { cls: 'list' }, lst.length ? lst.map((p) => h('div', { cls: 'row' + (p.canceledBy || p.cancels ? ' canceled' : '') },
+      h('span', { cls: 'm', style: 'min-width:74px' }, `${p.date.slice(5).replace('-', '/')} ${p.time}`),
+      h('span', { cls: 'dot', style: `background:${CAT_COL[p.cat] || '#8a8a93'}` }),
+      h('div', { cls: 't2' }, h('div', { cls: 'a' }, p.merchant), h('div', { cls: 'b' }, [CAT_NAME[p.cat] || p.cat, p.memo, p.card].filter(Boolean).join(' · '))),
+      p.canceledBy ? h('span', { cls: 'pill' }, '취소됨') : p.cancels ? h('span', { cls: 'pill green' }, '결제 취소') : null,
+      h('b', { cls: p.amount < 0 ? 'neg' : '' }, won(p.amount)))) : [empty('결제가 없어요')]));
+  const ymax = Math.max(1, ...d.year.map((x) => x[1]));
+  const year = card(`${y}년 달마다`, null, null, h('div', { cls: 'sp-year' }, d.year.map(([k, v]) => h('div', { cls: 'sp-ycol' + (k === d.month ? ' on' : ''), title: `${k} ${won(v)}`, onclick: nav(k) },
+    h('div', { cls: 'sp-yv' }, v ? `${Math.round(v / 10000)}만` : ''), h('div', { cls: 'sp-bar' }, h('i', { style: `height:${v > 0 ? Math.max(3, v / ymax * 100) : 0}%` })), h('div', { cls: 'sp-lab' }, `${Number(k.slice(5))}월`)))));
+  return [head('소비 대시보드', '현대카드 승인 문자·이용내역에서 모았어요',
+      h('button', { cls: 'btn', onclick: nav(d.prev), 'aria-label': '이전 달' }, icon('back', 14)),
+      h('span', { cls: 'sp-month' }, `${y}년 ${m}월`),
+      h('button', { cls: 'btn', onclick: nav(d.next), 'aria-label': '다음 달' }, icon('arrow', 14)),
+      d.isNow ? null : h('button', { cls: 'btn', onclick: nav('') }, '이번 달')),
+    d.hasAny ? kpis : card(null, null, null, empty('아직 결제 내역이 없어요. 현대카드 이용내역(엑셀)을 메인 맥의 「소비/가져오기」 폴더에 넣으면 다음 정리 때 들어가요.')),
+    h('div', { cls: 'grid g21 mt' }, byDay, byCat),
+    h('div', { cls: 'grid g12 mt' }, h('div', { cls: 'stack' }, shops, year), list)];
+}
+
+const PAGES = { spend: spendPage, home: homePage, tasks: tasksPage, calendar: calendarPage, para: paraPage, people: peoplePage, person: personPage, search: searchPage, account: accountPage };
 async function render() {
   if (!$root.querySelector('.shell')) $root.replaceChildren(shell([h('div', { cls: 'skel' }, '불러오는 중…')]));
   try {

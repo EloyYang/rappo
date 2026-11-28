@@ -255,7 +255,13 @@ def add_task(d: dict) -> dict:
     t = clean_task(d)
     if not t["text"]:
         raise ValueError("할 일을 적어 주세요")
-    t.update(status=" ", prio=t.get("prio") or "보통", id=secrets.token_hex(3))
+    t.update(status=" ", prio=t.get("prio") or "보통", id=secrets.token_hex(3), link="", note="")
+    try:
+        nm = make_task_note(t)
+        if nm:
+            t["note"] = f"[[{nm}]]"
+    except Exception:
+        pass
     line = task_line(t)
     with LOCK:
         p = tasks_path()
@@ -1039,6 +1045,185 @@ def cal_edit(d: dict) -> dict:
     return {"ok": True}
 
 
+# ---------- 사람 고르기 · 새 사람 ----------
+def people_names() -> list[dict]:
+    out, seen = [], set()
+    c = contacts()
+    for x in c["contacts"]:
+        if x["name"] not in seen:
+            seen.add(x["name"])
+            out.append({"name": x["name"], "sub": x["memo"] or (f"통화 {x['calls']}" if x["calls"] else ""), "kind": "contact", "last": x["last"]})
+    for r in c["rooms"]:
+        if r["room"] not in seen and "," not in r["room"]:
+            seen.add(r["room"])
+            out.append({"name": r["room"], "sub": "카톡", "kind": "room", "last": r["last"]})
+    for t in load_tasks():
+        for w in re.split(r"\s*,\s*", t["who"] or ""):
+            w = re.sub(r"^\[\[(?:[^\]|]*\|)?([^\]]+)\]\]$", r"\1", w).strip()
+            if w and w not in seen:
+                seen.add(w)
+                out.append({"name": w, "sub": "할 일", "kind": "task", "last": ""})
+    return out
+
+
+def new_person(d: dict) -> dict:
+    name = safe_name(d.get("name"))
+    if not name:
+        raise ValueError("이름을 적어 주세요")
+    phone = re.sub(r"[^\d+\-() ]", "", str(d.get("phone") or ""))[:20].strip()
+    memo = re.sub(r"[\r\n\"]+", " ", str(d.get("memo") or ""))[:80].strip()
+    cdir = root() / "연락처"
+    p = cdir / f"{name}.md"
+    if any(unicodedata.normalize("NFC", x.stem) == name for x in cdir.glob("*.md")) if cdir.exists() else False:
+        raise ValueError(f"'{name}' 연락처가 이미 있어요")
+    with WRITE_LOCK:
+        cdir.mkdir(parents=True, exist_ok=True)
+        p.write_text("---\n" f'name: "{name}"\n' f'phone: "{phone}"\n' "tags: [연락처]\n" f'memo: "{memo}"\n' "---\n"
+                     f"# {name}\n\n## 라포\n```사람\n```\n\n## 메모\n\n\n## 통화 기록\n\n<!-- calls:start -->\n\n<!-- calls:end -->\n", encoding="utf-8")
+    return {"name": name}
+
+
+# ---------- 할 일 ↔ 노트 (옵시디언 플러그인과 같은 방식: 0. Inbox 노트 + 할 일 줄 끝 📝 [[노트]]) ----------
+def find_note(name: str) -> Path | None:
+    name = unicodedata.normalize("NFC", name.split("|")[0].split("#")[0].strip())
+    for p, rel in vault_notes():
+        if unicodedata.normalize("NFC", p.stem) == name:
+            return p
+    return None
+
+
+def contact_link(who: str) -> str:
+    cdir = root() / "연락처"
+    for p in (cdir.glob("*.md") if cdir.exists() else []):
+        fm, _ = frontmatter(p)
+        stem = unicodedata.normalize("NFC", p.stem)
+        if stem == who or str(fm.get("name") or "") == who:
+            return f"[[{who}]]" if stem == who else f"[[{stem}|{who}]]"
+    return ""
+
+
+def make_task_note(t: dict) -> str:
+    """할 일마다 '시작 전' 노트 (PARA 볼트일 때만). 노트 이름을 돌려준다."""
+    if not (VAULT / "0. Inbox").exists():
+        return ""
+    base = safe_name(t["text"]) or "할 일"
+    name, n = base, 2
+    while find_note(name):
+        name, n = f"{base} ({n})", n + 1
+    who = t.get("who") or ""
+    wl = contact_link(who) if who else ""
+    with_ = f'with:\n  - "{wl}"\n' if wl else ""
+    body = (f"---\ntype: note\nstatus: 시작 전\narea: []\nproject: []\n{with_}end: {t.get('due') or ''}\ncreated: {date.today()}\ntags: [할일]\n---\n"
+            f"## 할 일\n- [ ] {t['text']}\n\n" + (f"- 누구와: {wl or who}\n" if who else "") + (f"- 무슨 일: {t['ctx']}\n" if t.get("ctx") else "")
+            + (f"- 출처: {t['link']}\n" if t.get("link") else "") + "- 할 일 목록: [[할 일]]\n\n## 메모\n\n")
+    (VAULT / "0. Inbox" / f"{name}.md").write_text(body, encoding="utf-8")
+    return name
+
+
+def task_note(key: str) -> dict:
+    """할 일을 누르면: 이어진 노트(📝)가 있으면 그 노트, 없으면 만들어 잇고 그 노트."""
+    with LOCK:
+        ls = tasks_path().read_text(encoding="utf-8").split("\n")
+        for i, l in enumerate(ls):
+            t = parse_task(l, i)
+            if t and t["key"] == key:
+                break
+        else:
+            raise KeyError(key)
+        m = re.search(r"\[\[([^\]|]+)", t["note"] or "")
+        p = find_note(m.group(1)) if m else None
+        if not p:
+            name = make_task_note(t)
+            if not name:
+                raise ValueError("이 볼트에는 0. Inbox 폴더가 없어서 노트를 만들 수 없어요")
+            t["note"] = f"[[{name}]]"
+            ls[i] = task_line(t)
+            tasks_path().write_text("\n".join(ls), encoding="utf-8")
+            p = VAULT / "0. Inbox" / f"{name}.md"
+    return {"path": "vault:" + unicodedata.normalize("NFC", p.resolve().relative_to(VAULT.resolve()).as_posix())}
+
+
+# ---------- 💳 소비 대시보드 (<base>/소비/YYYY-MM.md, 플러그인과 같은 줄 형식 · 분류 · 취소 짝) ----------
+PAY_RE = re.compile(r"^\s*-\s+(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) · (-?[\d,]+)원 · (.*?) · (.*?) · (.*?)(?:\s+#(\S+))?(?:\s+\^([pc])([0-9a-fk]+))?\s*$")
+OLD_CAT = {"배달외식": "생활", "식료품": "생활", "생활용품": "생활", "장보기생활": "생활", "쇼핑": "생활", "교통": "생활", "구독디지털": "생활",
+           "공과금통신": "생활", "패션뷰티": "사치", "사치기호": "사치", "여가문화": "여가", "의료건강": "의료"}   # 플러그인과 같은 예전 분류 → 새 분류
+
+
+def _nm(x: str) -> str:
+    return re.sub(r"\s+", "", re.sub(r"\s*주식회사$", "", re.sub(r"^(주식회사|\(주\)|㈜)\s*", "", x or "")))
+
+
+def pays() -> list[dict]:
+    data = read_json(plugin_dir() / "data.json", {})
+    by_id, by_m = data.get("catById") or {}, data.get("catMap") or {}
+    out = []
+    sdir = root() / "소비"
+    for f in sorted(sdir.glob("*.md")) if sdir.exists() else []:
+        for l in f.read_text(encoding="utf-8").split("\n"):
+            m = PAY_RE.match(l)
+            if not m:
+                continue
+            key = (m.group(8) or "") + (m.group(9) or "")
+            merchant = m.group(4).strip()
+            cat = by_id.get(key) or by_m.get(merchant) or m.group(7) or "기타"
+            out.append({"date": m.group(1), "time": m.group(2), "amount": int(m.group(3).replace(",", "")), "merchant": merchant,
+                        "memo": m.group(5).strip() if m.group(5).strip() != "-" else "", "card": m.group(6).strip(), "cat": OLD_CAT.get(cat, cat), "key": key})
+    return out
+
+
+def pair_cancels(lst: list[dict]) -> list[dict]:
+    at = lambda p: f"{p['date']} {p['time']}"
+    for c in sorted((p for p in lst if p["amount"] < 0), key=at):
+        cands = [p for p in lst if p["amount"] == -c["amount"] and not p.get("canceledBy") and p["date"][:7] == c["date"][:7]]
+        if not cands:
+            continue
+        cands.sort(key=lambda p: (0 if _nm(p["merchant"]) == _nm(c["merchant"]) else 1, 0 if at(p) <= at(c) else 1,
+                                  abs((date.fromisoformat(p["date"]) - date.fromisoformat(c["date"])).days)))
+        cands[0]["canceledBy"] = at(c)
+        c["cancels"] = at(cands[0])
+    return lst
+
+
+def spend_month(ym: str) -> dict:
+    if not re.fullmatch(r"\d{4}-\d{2}", ym or ""):
+        ym = date.today().strftime("%Y-%m")
+    allp = pays()
+    y, mo = map(int, ym.split("-"))
+    pm = f"{y - 1}-12" if mo == 1 else f"{y}-{mo - 1:02d}"
+    cur = pair_cancels([dict(p) for p in allp if p["date"].startswith(ym)])
+    prev = [p for p in allp if p["date"].startswith(pm)]
+    today_ = date.today()
+    is_now = ym == today_.strftime("%Y-%m")
+    day_n = today_.day if is_now else 31
+    total = sum(p["amount"] for p in cur)
+    last_same = sum(p["amount"] for p in prev if int(p["date"][8:]) <= day_n)
+    per = {}
+    for p in cur:
+        per[int(p["date"][8:])] = per.get(int(p["date"][8:]), 0) + p["amount"]
+    cats, shops = {}, {}
+    for p in cur:
+        if p.get("canceledBy") or p.get("cancels"):
+            continue
+        cats[p["cat"]] = cats.get(p["cat"], 0) + p["amount"]
+        e = shops.setdefault(p["merchant"], {"v": 0, "n": 0})
+        e["v"] += p["amount"]
+        e["n"] += 1
+    import calendar as _cal
+    months = {}
+    for p in allp:
+        if p["date"][:4] == str(y):
+            months[p["date"][:7]] = months.get(p["date"][:7], 0) + p["amount"]
+    budget = float(read_json(plugin_dir() / "data.json", {}).get("budget") or 0)
+    return {"month": ym, "prev": pm, "next": f"{y + 1}-01" if mo == 12 else f"{y}-{mo + 1:02d}", "isNow": is_now, "dayN": day_n,
+            "days": _cal.monthrange(y, mo)[1], "total": total, "count": sum(1 for p in cur if p["amount"] > 0 and not p.get("canceledBy")),
+            "lastSame": last_same, "budget": budget, "perDay": per,
+            "cats": sorted(([k, v] for k, v in cats.items() if v > 0), key=lambda x: -x[1]),
+            "shops": sorted(([k, e["v"], e["n"]] for k, e in shops.items() if e["v"] > 0), key=lambda x: -x[1])[:8],
+            "list": sorted(cur, key=lambda p: p["date"] + p["time"], reverse=True),
+            "year": [[f"{y}-{m:02d}", months.get(f"{y}-{m:02d}", 0)] for m in range(1, 13)],
+            "hasAny": bool(allp)}
+
+
 def home() -> dict:
     td = date.today().isoformat()
     ts = load_tasks()
@@ -1242,6 +1427,10 @@ class H(BaseHTTPRequestHandler):
                 if not x:
                     raise KeyError(mid)
                 return self.json(x)
+            if u.path == "/api/people/names":
+                return self.json({"items": people_names()})
+            if u.path == "/api/spend":
+                return self.json(spend_month(q.get("month", [""])[0]))
             if u.path == "/api/calendar":
                 return self.json(calendar())
             if u.path == "/api/paranames":
@@ -1307,6 +1496,11 @@ class H(BaseHTTPRequestHandler):
                 return self.json({"error": "forbidden"}, 403)
             if u.path == "/api/tasks":
                 return self.json(add_task(self.body()), 201)
+            if u.path == "/api/person/new":
+                return self.json(new_person(self.body()), 201)
+            m = re.fullmatch(r"/api/tasks/([\w-]+)/note", u.path)
+            if m:
+                return self.json(task_note(m.group(1)))
             if u.path in ("/api/note/new", "/api/note/save", "/api/note/props", "/api/calendar/edit"):
                 d = self.body()
                 try:
