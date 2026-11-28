@@ -6,6 +6,9 @@ const PRIO_RANK = { 높음: 0, 보통: 1, '': 1, 낮음: 2 };
 const PRIO_CLS = { 높음: 'p0', 보통: 'p1', '': 'p1', 낮음: 'p2' };
 const SRC = { call: '📞 통화', kakao: '💬 카톡', mail: '📧 메일', me: '✍️ 직접' };
 const WEEK = '일월화수목금토';
+// 강조색: 보라(기본) · 빨강 — 이 브라우저에만 기억
+const setAccent = (a) => { if (a === 'red') document.documentElement.dataset.accent = 'red'; else delete document.documentElement.dataset.accent; try { localStorage.setItem('rappo-accent', a); } catch (e) { /* 사생활 모드 */ } };
+try { setAccent(localStorage.getItem('rappo-accent') || 'purple'); } catch (e) { /* */ }
 let page = 'home', taskView = 'open', me = {}, cache = {};
 
 // ---------- 작은 도구 ----------
@@ -67,7 +70,7 @@ function head(title, sub, ...acts) {
 
 // ---------- 틀: 사이드바 + 본문 ----------
 const NAV = [
-  ['home', '🏠', '라포 홈', 'c-red'], ['tasks', '✅', '할 일', 'c-orange'], ['para', '🗂', 'PARA', 'c-blue'], ['people', '👥', '연락', 'c-violet'],
+  ['home', '🏠', '라포 홈', 'c-accent'], ['tasks', '✅', '할 일', 'c-orange'], ['para', '🗂', 'PARA', 'c-blue'], ['people', '👥', '연락', 'c-violet'],
   ['mail', '📧', '메일', 'c-teal'], ['search', '🔍', '검색', 'c-gray'], ['ai', '✨', 'AI', 'c-pink'],
 ];
 function shell(content) {
@@ -359,13 +362,17 @@ async function accountPage() {
   const old = h('input', { type: 'password', placeholder: '지금 비밀번호', autocomplete: 'current-password' });
   const nw = h('input', { type: 'password', placeholder: '새 비밀번호 (8자 이상)', autocomplete: 'new-password' });
   const nw2 = h('input', { type: 'password', placeholder: '새 비밀번호 한 번 더', autocomplete: 'new-password' });
+  const accent = document.documentElement.dataset.accent === 'red' ? 'red' : 'purple';
+  const theme = card('강조색', null, null, h('div', { style: 'padding:0 6px' }, h('div', { cls: 'seg' },
+    [['purple', '🟣 블랙 퍼플'], ['red', '🔴 블랙 레드']].map(([k, t]) => h('button', { cls: accent === k ? 'on' : '', onclick: () => { setAccent(k); render(); } }, t))),
+    h('div', { cls: 'm', style: 'margin-top:6px' }, '이 브라우저에만 저장돼요')));
   return [head('내 계정', `${me.user} · 비밀번호를 바꾸면 다른 기기의 로그인은 모두 끊겨요`),
     card('비밀번호 바꾸기', null, null, h('form', { cls: 'pwform', onsubmit: async (e) => {
       e.preventDefault(); err.textContent = '';
       if (nw.value !== nw2.value) { err.textContent = '새 비밀번호 두 개가 달라요'; return; }
       try { await api('/api/password', { method: 'POST', body: { old: old.value, new: nw.value } }); toast('비밀번호를 바꿨어요'); page = 'home'; render(); }
       catch (x) { err.textContent = x.message; }
-    } }, old, nw, nw2, h('button', { cls: 'btn pri', type: 'submit' }, '비밀번호 바꾸기'), err))];
+    } }, old, nw, nw2, h('button', { cls: 'btn pri', type: 'submit' }, '비밀번호 바꾸기'), err)), h('div', { cls: 'mt' }), theme];
 }
 
 // ---------- 그리기 ----------
