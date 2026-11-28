@@ -265,10 +265,16 @@ def debug_boxes(db: Path, hosts: set[str]):
                 print(f"    편지함 '{u.split('/', 3)[-1] if u.count('/') >= 3 else u}' {n}통, 최근 {_ts(top):%m-%d}" if top else
                       f"    편지함 '{u.split('/', 3)[-1] if u.count('/') >= 3 else u}' {n}통", flush=True)
         if "labels" in tabs and {"message_id", "mailbox_id"} <= _cols(con, "labels"):
-            for url, n in con.execute("SELECT mb.url, COUNT(*) FROM labels l JOIN mailboxes mb ON mb.ROWID = l.mailbox_id GROUP BY mb.ROWID"):
+            for url, n, hit, top in con.execute(
+                    f"SELECT mb.url, COUNT(*), COUNT(m.ROWID), MAX(m.{dc}) FROM labels l JOIN mailboxes mb ON mb.ROWID = l.mailbox_id "
+                    "LEFT JOIN messages m ON m.ROWID = l.message_id GROUP BY mb.ROWID"):
                 u = unquote(url or "")
                 if (u.split("/")[2] if u.count("/") >= 2 else u) in hosts:
-                    print(f"    라벨 '{u.split('/', 3)[-1]}' {n}통", flush=True)
+                    print(f"    라벨 '{u.split('/', 3)[-1]}' {n}통 (메일과 이어짐 {hit}, 최근 {_ts(top):%m-%d})" if top else
+                          f"    라벨 '{u.split('/', 3)[-1]}' {n}통 (메일과 이어짐 {hit})", flush=True)
+            mid_hit = con.execute("SELECT COUNT(*) FROM labels l JOIN messages m ON m.message_id = l.message_id").fetchone()[0] \
+                if "message_id" in mc else 0
+            print(f"    (참고: messages.message_id 로 이으면 {mid_hit})", flush=True)
         con.close()
     except Exception as e:
         print(f"  메일 점검 실패: {e}", flush=True)
