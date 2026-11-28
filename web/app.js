@@ -123,7 +123,7 @@ function head(title, sub, ...acts) {
 
 // ---------- 틀: 사이드바 + 본문 ----------
 const NAV = [
-  ['home', 'home', '라포 홈', 'c-accent'], ['tasks', 'check', '할 일', 'c-orange'], ['calendar', 'calendar', '캘린더', 'c-red'], ['para', 'layers', 'PARA', 'c-blue'], ['people', 'users', '연락', 'c-violet'], ['spend', 'card', '소비', 'c-green'],
+  ['home', 'home', '라포 홈', 'c-accent'], ['para', 'layers', 'PARA', 'c-blue'], ['people', 'users', '연락', 'c-violet'], ['spend', 'card', '소비', 'c-green'],
   ['search', 'search', '검색', 'c-gray'],
 ];
 function shell(content) {
@@ -131,8 +131,8 @@ function shell(content) {
   const side = h('nav', { cls: 'side' },
     h('div', { cls: 'brand' }, h('div', { cls: 'logo' }, 'R'), 'Rappo'),
     NAV.map(([k, ic, t, col], i) => [
-      i === 3 ? h('div', { cls: 'side-group' }, '노트') : i === 6 ? h('div', { cls: 'side-group' }, '도구') : null,
-      h('button', { cls: 'nav' + (page === k || (k === 'people' && page === 'person') ? ' on' : ''), onclick: go(k), title: `${t} (${i + 1})` },
+      i === 1 ? h('div', { cls: 'side-group' }, '노트') : i === 4 ? h('div', { cls: 'side-group' }, '도구') : null,
+      h('button', { cls: 'nav' + (page === k || (k === 'people' && page === 'person') || (k === 'home' && page === 'tasks') ? ' on' : ''), onclick: go(k), title: `${t} (${i + 1})` },
         tile(ic, col), h('span', {}, t), b[k] ? h('span', { cls: 'badge' }, b[k]) : null, h('kbd', { cls: 'key' }, String(i + 1)))]),
     h('div', { cls: 'side-foot' },
       h('div', { cls: 'host' }, `${cache.host || '메인 맥'} 에 연결됨`),
@@ -213,8 +213,8 @@ async function homePage() {
       h('div', { cls: 'hmain' }, h('div', { cls: 'htitle' }, n.name), propChips(n, 'note', saveNote(n))),
       h('span', { cls: 'hkind' }, '노트'));
   };
-  const LIMIT = 10;
-  const nowCard = card('지금 할 것', items.length, go('tasks'), h('div', { cls: 'hlist' },
+  const LIMIT = 14;
+  const nowCard = card('지금 할 것', items.length, go('tasks'), h('div', { cls: 'hlist fill' },
     items.length ? items.slice(0, LIMIT).map(nowRow) : [empty('남은 할 일과 진행 중 노트가 없어요')],
     items.length > LIMIT ? h('a', { cls: 'more-line', onclick: go('para') }, `+ ${items.length - LIMIT}개 더 보기`) : null));
   // ---- 진행 중 프로젝트: 진척 막대 + 속성
@@ -223,23 +223,28 @@ async function homePage() {
     h('div', { cls: 'hmain' }, h('div', { cls: 'htitle' }, p.name),
       p.progress !== null && p.progress !== undefined && p.status === '진행 중' ? h('div', { cls: 'hbar' }, h('div', { cls: 'bar' }, h('i', { style: `width:${p.progress}%` })), h('span', { cls: 'm' }, `${p.progress}%`)) : null,
       propChips(p, 'project', saveNote(p))));
-  const projCard = card('진행 중 프로젝트', PA ? PA.doing.length : 0, go('para'), h('div', { cls: 'hlist' },
+  const projCard = card('진행 중 프로젝트', PA ? PA.doing.length : 0, go('para'), h('div', { cls: 'hlist fill' },
     pprojs.length ? pprojs.slice(0, 7).map(projRow) : [empty('진행 중·시작 전 프로젝트가 없어요')],
     pprojs.length > 7 ? h('a', { cls: 'more-line', onclick: go('para') }, `+ ${pprojs.length - 7}개 더 (대기 중 포함)`) : null));
-  const recentCard = card('최근 연락', null, go('people'), h('div', { cls: 'list' }, d.recent.map((n) =>
-    h('div', { cls: 'row click', onclick: () => openNote(n.path) }, lic(KIND_ICON[n.kind]),
-      h('div', { cls: 't2' }, h('div', { cls: 'a' }, n.title), h('div', { cls: 'b' }, n.path.split('/')[0])), h('span', { cls: 'm' }, ago(n.when))))));
+  // 최근 연락: 통화 · 카톡 · 메일을 시간 순으로 한 목록
+  const contactsAll = [
+    ...d.recent.map((n) => ({ when: n.when, el: h('div', { cls: 'row click', onclick: () => openNote(n.path) }, lic(KIND_ICON[n.kind]),
+      h('div', { cls: 't2' }, h('div', { cls: 'a' }, n.title), h('div', { cls: 'b' }, KIND_NAME[n.kind] || n.path.split('/')[0])), h('span', { cls: 'm' }, ago(n.when))) })),
+    ...(d.recentMail || []).map((m) => ({ when: m.when, el: h('div', { cls: 'row click', onclick: () => openMail(m.id) }, lic('mail'),
+      h('div', { cls: 't2' }, h('div', { cls: 'a' }, `${m.name} · ${m.subject}`), h('div', { cls: 'b' }, m.why || '메일')), h('span', { cls: 'm' }, ago(m.when))) })),
+  ].sort((a, b) => String(b.when).localeCompare(String(a.when)));
+  const recentCard = card('최근 연락', null, go('people'), h('div', { cls: 'list fill' }, contactsAll.slice(0, 12).map((x) => x.el)));
   const mailCard = card('확인할 메일', d.mailCount, go('people'), h('div', { cls: 'list' }, d.mails.length ? d.mails.map(mailRow) : [empty('안 읽은 메일 중 챙길 게 없어요')]));
-  const spendCard = card('최근 지출', sp.count, go('spend'), h('div', { cls: 'list' }, sp.recent.length
-    ? sp.recent.slice(0, 5).map((r) => h('div', { cls: 'row' }, h('span', { cls: 't' }, r.shop || '결제'), r.amount < 0 ? h('span', { cls: 'pill green' }, '취소') : null, h('span', { cls: 'm' }, r.date.slice(5)), h('b', {}, won(r.amount))))
+  const spendCard = card('최근 지출', sp.count, go('spend'), h('div', { cls: 'list fill' }, sp.recent.length
+    ? sp.recent.slice(0, 12).map((r) => h('div', { cls: 'row' }, h('span', { cls: 't' }, r.shop || '결제'), r.amount < 0 ? h('span', { cls: 'pill green' }, '취소') : null, h('span', { cls: 'm' }, r.date.slice(5)), h('b', {}, won(r.amount))))
     : [empty('이번 달 결제가 없어요')]));
   const now = new Date();
   return [head(hello, `${now.getMonth() + 1}월 ${now.getDate()}일 ${WEEK[now.getDay()]}요일 · 연락 · 할 일 · 메일 · 소비`,
       h('button', { cls: 'btn', onclick: () => toggleAI(true) }, icon('spark', 14), 'AI 에게 묻기', h('kbd', {}, '⌘J')), h('button', { cls: 'btn pri', onclick: newTask }, icon('plus', 14), '할 일', h('kbd', {}, 'N'))),
     kpis,
     h('div', { cls: 'mt' }), await calendarCard(false),
-    h('div', { cls: 'grid g21 mt home-top' }, nowCard, projCard),
-    d.mailCount ? h('div', { cls: 'grid g3 mt home-top' }, recentCard, mailCard, spendCard) : h('div', { cls: 'grid g2 mt home-top' }, recentCard, spendCard)];
+    h('div', { cls: 'grid g2 mt home-eq' }, nowCard, projCard),
+    d.mailCount ? h('div', { cls: 'grid g3 mt home-eq' }, recentCard, mailCard, spendCard) : h('div', { cls: 'grid g2 mt home-eq' }, recentCard, spendCard)];
 }
 
 // ---------- 사람 고르기: 한 글자만 쳐도 맞는 사람 목록 (초성도), 없으면 새 사람 추가 ----------
@@ -717,7 +722,7 @@ async function openTaskNote(t) {
   try {
     const r = await api(`/api/tasks/${t.key}/note`, { method: 'POST', body: {} });
     const n = await api('/api/note?path=' + encodeURIComponent(r.path));
-    editNote(n, page);
+    openEditor(n, page);
   } catch (x) { toast(x.message); }
 }
 async function editNote(n, back) {
@@ -896,7 +901,7 @@ document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') { e.preventDefault(); toggleAI(); return; }
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') || !!document.activeElement?.isContentEditable;
   if (typing || palOpen || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (/^[1-7]$/.test(e.key)) { page = NAV[Number(e.key) - 1][0]; render(); }
+  if (/^[1-5]$/.test(e.key)) { page = NAV[Number(e.key) - 1][0]; render(); }
   else if (e.key === 'n') { e.preventDefault(); newTask(); }
   else if (e.key === '/') { e.preventDefault(); palette(); }
 });
@@ -1056,7 +1061,7 @@ async function render() {
     if (!cache.host) {
       const d = await api('/api/home');
       cache.host = d.host;
-      cache.badges = { tasks: d.tasks.open || '', people: d.mailCount || '' };
+      cache.badges = { home: d.tasks.open || '', people: d.mailCount || '' };
     }
     const content = await PAGES[page]();
     $root.replaceChildren(shell(content));

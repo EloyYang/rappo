@@ -826,7 +826,7 @@ def spend() -> dict:
             rows.append({"date": m.group(1), "time": m.group(2), "amount": amt, "shop": shop})
     total = sum(r["amount"] for r in rows)
     return {"month": ym, "total": total, "count": sum(1 for r in rows if r["amount"] > 0),
-            "recent": sorted(rows, key=lambda r: r["date"] + r["time"], reverse=True)[:8]}
+            "recent": sorted(rows, key=lambda r: r["date"] + r["time"], reverse=True)[:12]}
 
 
 def upcoming_days() -> list[dict]:
@@ -1490,7 +1490,8 @@ def home() -> dict:
     return {"today": td, "label": f"{now.month}월 {now.day}일 {WEEK[now.weekday()]}요일", "host": socket.gethostname().split(".")[0],
             "tasks": {"open": len(open_), "late": len(late), "soon": len(soon)},
             "todayItems": today_items, "mails": m["items"][:5], "mailCount": len(m["items"]), "recent": recent(),
-            "spend": spend(), "days": upcoming_days()}
+            "spend": spend(), "days": upcoming_days(),
+            "recentMail": sorted((x for x in m["recent"] + m["items"] if not x["bulk"]), key=lambda x: x["when"], reverse=True)[:10]}
 
 
 # ---------- ✨ AI: 메인 맥의 로컬 모델에게 묻기 (노트·할 일을 찾아 붙여서) ----------

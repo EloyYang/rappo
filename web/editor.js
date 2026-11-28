@@ -158,7 +158,7 @@ views:
         direction: DESC`;
 
 function openEditor(n, back) {
-  const big = n.body.split('\n').length > 2500;
+  const big = n.body.split('\n').length > 8000;
   const blocks = parseBlocks(n.body);
   let base = n.hash, saving = false, pending = false, timer = null, closed = false;
   const status = h('span', { cls: 'ed-status' }, '저장됨');
@@ -452,12 +452,11 @@ function openEditor(n, back) {
   $root.replaceChildren(shell([
     h('div', { cls: 'head ed-head' }, h('div', {}, h('h1', {}, n.title), h('div', { cls: 'sub' }, n.vpath)),
       h('div', { cls: 'acts' }, status,
-        h('button', { cls: 'btn', onclick: () => leave(() => { page = back; render(); }) }, icon('back', 14), '돌아가기'),
-        h('button', { cls: 'btn ghost', title: '마크다운 그대로 고치기', onclick: () => leave(() => api('/api/note?path=' + encodeURIComponent('vault:' + n.vpath)).then((m) => editNote(m, back))) }, 'Md'))),
+        h('button', { cls: 'btn', onclick: () => leave(() => { page = back; render(); }) }, icon('back', 14), '돌아가기'))),
     isPara ? h('div', { cls: 'ed-props' }, stSel, propChips(it, n.fm.type === 'project' ? 'project' : 'note',
       async (set) => { await flush(); await api('/api/note/props', { method: 'POST', body: { path: 'vault:' + n.vpath, set } }); },
       () => openNote('vault:' + n.vpath))) : null,
-    big ? h('div', { cls: 'm', style: 'margin:0 0 8px' }, '아주 긴 노트라 보기만 돼요 — 고치려면 오른쪽 위 Md') : null,
+    big ? h('div', { cls: 'm', style: 'margin:0 0 8px' }, '아주 긴 노트라 보기만 돼요') : null,
     h('div', { cls: 'card ed-card' }, root),
     h('div', { cls: 'ed-help m' }, "'/' 블록 넣기 · # 제목 · - 목록 · [] 할 일 · > 인용 · ``` 코드 · --- 구분선 · ⌘B 굵게 · ⌘I 기울임 · ⌘E 코드 · ⌘K 링크 · 표는 노션·엑셀에서 복사해 붙여 넣어도 돼요")]));
   window.scrollTo(0, 0);
