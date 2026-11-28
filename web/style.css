@@ -234,3 +234,21 @@ input[type=checkbox]:checked::after { content: "✓"; color: #fff; font-size: 11
   .head h1 { font-size: 20px; }
   .cmdk kbd, .btn kbd { display: none; }
 }
+
+/* 선 아이콘 */
+.svg-i { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; display: block; }
+.ic { color: #fff; }
+.ic.c-gray { color: #fff; }
+.ic .svg-i { stroke-width: 2; }
+.li-ic { color: var(--mu); display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; background: var(--soft); flex: none; }
+.row:hover .li-ic { color: var(--tx2); }
+.pill.ip { display: inline-flex; align-items: center; gap: 4px; }
+.btn .svg-i { opacity: .9; }
+.cmdk .svg-i { color: var(--mu); }
+.icon-btn { display: grid; place-items: center; padding: 5px; }
+.av .svg-i { stroke-width: 2; }
+.tl-t { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tl-t .li-ic { width: 20px; height: 20px; }
+.swatch { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 6px; vertical-align: -1px; box-shadow: 0 0 6px currentColor; }
+.mdcb { display: inline-block; width: 12px; height: 12px; border-radius: 4px; border: 1.5px solid var(--line2); margin-right: 7px; vertical-align: -1px; }
+.mdcb.on { background: var(--ac); border-color: var(--ac); }

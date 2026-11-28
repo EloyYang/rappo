@@ -315,7 +315,7 @@ def cal_today(td: str) -> list[dict]:
     out = []
     for e in d.get("events", []):
         if str(e.get("start", ""))[:10] == td and not str(e.get("title", "")).startswith("✅ "):
-            out.append({"time": "" if e.get("allDay") else str(e["start"])[11:16], "text": f"📆 {e.get('title', '')}"})
+            out.append({"time": "" if e.get("allDay") else str(e["start"])[11:16], "text": str(e.get("title", "")), "type": "cal"})
     return out
 
 
@@ -339,7 +339,7 @@ def notes():
 
 def kind_of(rel: str) -> str:
     top = rel.split("/")[0]
-    return {"통화": "📞", "카톡": "💬", "회의": "🗣", "연락처": "👤", "소비": "💳"}.get(top, "📄")
+    return {"통화": "call", "카톡": "kakao", "회의": "meeting", "연락처": "contact", "소비": "spend"}.get(top, "note")
 
 
 FM_WHEN = re.compile(r"^(?:datetime|last_message|date|created):\s*\"?(\d{4}-\d{2}-\d{2})[T ]?(\d{2}:\d{2})?", re.M)
@@ -629,7 +629,7 @@ def home() -> dict:
     open_ = [t for t in ts if t["status"] == " "]
     late = [t for t in open_ if t["due"] and t["due"] < td]
     soon = [t for t in open_ if t["due"] and td <= t["due"] and (date.fromisoformat(t["due"]) - date.today()).days <= 3]
-    today_items = cal_today(td) + [{"time": t["time"], "text": f"✅ {t['text']}"} for t in open_ if t["due"] == td]
+    today_items = cal_today(td) + [{"time": t["time"], "text": t["text"], "type": "task"} for t in open_ if t["due"] == td]
     today_items.sort(key=lambda x: x["time"] or "99")
     m = mails()
     now = datetime.now()
