@@ -6,3 +6,9 @@ __pycache__/
 *.pyc
 .DS_Store
 ._*
+
+# 안드로이드: 빌드 결과·서명 키 (올리지 않음)
+android/build/
+android/dist/
+android/.keystore
+android/.keystore.pass

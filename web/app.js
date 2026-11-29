@@ -103,6 +103,8 @@ function avatar(name, cls) {
   let x = 0; for (const c of name || '?') x = (x * 31 + c.charCodeAt(0)) >>> 0;
   return h('div', { cls: 'av ' + (cls || ''), style: `background:${COLORS[x % COLORS.length]}` }, /^[\d+(][\d\s()+-]{6,}$/.test(name || '') ? icon('phone', 14) : ((name || '?').replace(/[^\p{L}\p{N}]/gu, '').slice(0, 1) || '?'));
 }
+// 안드로이드 앱(웹뷰) 안: 새 창이 없으니 '새창 열기'는 숨기고 같은 화면에서 연다
+const IN_APP = /RappoAndroid\//.test(navigator.userAgent);
 const go = (p, extra) => () => { page = p; Object.assign(cache, extra || {}); render(); };
 function card(title, count, more, ...body) {
   return h('div', { cls: 'card' },
@@ -571,7 +573,7 @@ async function newItemModal(kind, status, pre) {
   let closeRef = () => {};
   const run = async (mode) => {
     err.textContent = '';
-    const w = mode === 'window' ? window.open('about:blank', '_blank') : null;   // 창은 누르는 순간 열어야 막히지 않음
+    const w = mode === 'window' && !IN_APP ? window.open('about:blank', '_blank') : null;   // 창은 누르는 순간 열어야 막히지 않음
     try {
       const r = await create();
       closeRef();
@@ -597,7 +599,7 @@ async function newItemModal(kind, status, pre) {
 // 새로 만들기 창 오른쪽 위: 편집 열기 · 새창 열기 (만들고 바로 노션식 편집기로)
 const headOpenBtns = (run) => [
   h('button', { cls: 'btn sm', title: '만들고 이 창에서 편집기로', onclick: () => run('open') }, icon('pen', 12), '편집 열기'),
-  h('button', { cls: 'btn sm', title: '만들고 새 창에서 편집기로', onclick: () => run('window') }, icon('external', 12), '새창 열기')];
+  IN_APP ? null : h('button', { cls: 'btn sm', title: '만들고 새 창에서 편집기로', onclick: () => run('window') }, icon('external', 12), '새창 열기')];
 
 // 새 할 일 (라포 홈 + 할 일 · N) — 새 노트와 같은 형식, 할 일 노트도 함께 만들어짐
 async function newTaskModal(pre) {
@@ -615,7 +617,7 @@ async function newTaskModal(pre) {
       if (mode === 'stay') { err.textContent = '할 일을 적어 주세요 — 비워 두고 쓰려면 오른쪽 위 편집 열기 · 새창 열기'; text.focus(); return; }
       const d = new Date(); text.value = `새 할 일 ${today()} ${pad(d.getHours())}${pad(d.getMinutes())}`;   // 이름 없이 바로 열기
     }
-    const w = mode === 'window' ? window.open('about:blank', '_blank') : null;
+    const w = mode === 'window' && !IN_APP ? window.open('about:blank', '_blank') : null;
     try {
       const t = await api('/api/tasks', { method: 'POST', body: { text: text.value, prio: prio.value, due: due.value, who: whoBox.input.value, ctx: ctx.value } });
       closeRef();
