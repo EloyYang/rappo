@@ -7,8 +7,8 @@ HERE="$(dirname "$APPSRC")"
 INTERVAL="${RAPPO_INTERVAL:-1800}"
 
 # 코드 폴더: 네트워크 드라이브(/Volumes)에 있으면, 같은 폴더의 Synology Drive 로컬 동기화본을 우선
-CODE="$HERE"
-case "$HERE" in /Volumes/*)
+CODE="${RAPPO_CODE_DIR:-$HERE}"      # 다른 코드 폴더를 쓰려면 RAPPO_CODE_DIR=…  (서버는 이 폴더의 server.sh)
+[ -n "${RAPPO_CODE_DIR:-}" ] || case "$HERE" in /Volumes/*)
   for base in "$HOME/Library/CloudStorage"/SynologyDrive-*; do
     [ -f "$base/1.Short/Rappo/run.sh" ] && { CODE="$base/1.Short/Rappo"; break; }
   done ;;
@@ -42,6 +42,7 @@ cat >"$APP/Contents/Info.plist" <<EOF
   <key>NSCalendarsFullAccessUsageDescription</key><string>챙길 날과 대화에서 정한 일정을 캘린더에 넣어요.</string>
   <key>NSCalendarsUsageDescription</key><string>챙길 날과 대화에서 정한 일정을 캘린더에 넣어요.</string>
   <key>CNCodeDir</key><string>$CODE</string>
+  <key>CNServerDir</key><string>$HERE</string>
   <key>CNInterval</key><string>$INTERVAL</string>
 </dict></plist>
 EOF

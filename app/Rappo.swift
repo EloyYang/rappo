@@ -153,6 +153,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let loginItem = NSMenuItem(title: "로그인 시 자동 실행", action: #selector(toggleLogin), keyEquivalent: "")
 
     var codeDir = ""
+    // 서버(server.sh · web) 코드 폴더. 보통 codeDir 와 같고, 시험판 빌드는 따로 지정(Info.plist CNServerDir)
+    var serverDir: String {
+        let d = Bundle.main.infoDictionary?["CNServerDir"] as? String ?? ""
+        return !d.isEmpty && FileManager.default.fileExists(atPath: d + "/server.sh") ? d : codeDir
+    }
+    // server.sh 에 넘길 환경: 앱 설정 + config.sh 위치(서버 폴더에 config.sh 가 없을 때 씀)
+    var serverEnv: [String: String] { s.env.merging(["RAPPO_CONFIG": codeDir + "/config.sh"]) { $1 } }
     var s: Settings!
     var settingsWC: SettingsWindow?
 
@@ -917,7 +924,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             UserDefaults.standard.set(true, forKey: "serverOn")
             startServer()
             // 처음이면(계정 없음) 계정 관리 창을 열어 첫 계정부터 만들게
-            let users = codeDir + "/state/server-users.json"
+            let users = serverDir + "/state/server-users.json"
             if !FileManager.default.fileExists(atPath: users) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
                     self?.openAccounts()
@@ -932,9 +939,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if server?.isRunning == true { return }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/bash")
-        p.arguments = [codeDir + "/server.sh"]
-        p.currentDirectoryURL = URL(fileURLWithPath: codeDir)
-        p.environment = ProcessInfo.processInfo.environment.merging(s.env) { $1 }
+        p.arguments = [serverDir + "/server.sh"]
+        p.currentDirectoryURL = URL(fileURLWithPath: serverDir)
+        p.environment = ProcessInfo.processInfo.environment.merging(serverEnv) { $1 }
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = pipe
@@ -1021,7 +1028,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func openAccounts() {
         if accountsWC == nil {
-            accountsWC = AccountsWindow(codeDir: codeDir, env: s.env) { [weak self] in
+            accountsWC = AccountsWindow(codeDir: serverDir, env: serverEnv) { [weak self] in
                 guard let self = self, self.server?.isRunning == true else { return nil }
                 let lan = AppDelegate.lanAddresses().first(where: { !$0.hasPrefix("100.") }).map { "http://\($0):\(self.serverPort)" } ?? "http://127.0.0.1:\(self.serverPort)"
                 return AppDelegate.tailscaleAddress().map { "\(lan)   ·   밖에서 http://\($0):\(self.serverPort)" } ?? lan
