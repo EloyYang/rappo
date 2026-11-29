@@ -582,3 +582,6 @@ table.db tr.click:hover td { background: var(--hover); }
 .people { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 2px 12px; }
 .fill > * { flex-shrink: 0; }
 .list.fill { display: flex; flex-direction: column; }
+.prom.wide { min-height: 0; }
+.plist.cols { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 0 12px; }
+.plist.cols > .empty, .plist.cols > .more-line { grid-column: 1 / -1; }

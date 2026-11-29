@@ -692,17 +692,17 @@ async function peoplePage() {
   const byWho = new Map();
   for (const t of open) for (const w of whoOf(t)) { if (!byWho.has(w)) byWho.set(w, []); byWho.get(w).push(t); }
   const people = [...byWho.entries()].sort((x, y) => (x[1][0].due || '9999').localeCompare(y[1][0].due || '9999') || y[1].length - x[1].length);
-  const personCard = h('div', { cls: 'card prom' },
+  const personCard = h('div', { cls: 'card prom wide' },
     h('div', { cls: 'card-h' }, tile('users', 'c-violet'), h('span', { cls: 'card-t' }, '사람별 약속'), h('span', { cls: 'cnt' }, people.length)),
-    h('div', { cls: 'plist' }, ...(people.length ? people.slice(0, 5).map(([w, ts]) => h('div', { cls: 'prow click', onclick: () => openPerson(w) }, avatar(w, 'sm'),
+    h('div', { cls: 'plist cols' }, ...(people.length ? people.slice(0, 12).map(([w, ts]) => h('div', { cls: 'prow click', onclick: () => openPerson(w) }, avatar(w, 'sm'),
       h('div', { cls: 'pmain' }, h('div', { cls: 'pt' }, w, h('span', { cls: 'pcount' }, `${ts.length}건`)), h('div', { cls: 'ps' }, ts[0].text)),
       ts[0].due ? dday(ts[0].due) : null)) : [empty('사람과 약속한 할 일이 없어요')]),
-      people.length > 5 ? h('a', { cls: 'more-line', onclick: go('tasks') }, `+ ${people.length - 5}명 더`) : null));
+      people.length > 12 ? h('a', { cls: 'more-line', onclick: go('tasks') }, `+ ${people.length - 12}명 더`) : null));
   const mailExtra = ML.items.map((m) => h('div', { cls: 'prow click', onclick: () => openMail(m.id) }, h('span', { cls: 'prio p1' }),
     h('div', { cls: 'pmain' }, h('div', { cls: 'pt' }, m.task || m.why || m.subject), h('div', { cls: 'ps' }, icon('user', 10), m.name, ' · 확인할 메일')), m.due ? dday(m.due) : null));
-  const promises = h('div', { cls: 'grid g4' }, personCard,
-    promCard('phone', 'c-green', '통화에서', open.filter((t) => t.src === 'call'), '통화에서 정한 할 일이 없어요'),
+  const promises = h('div', { cls: 'grid g3' },
     promCard('chat', 'c-orange', '카톡에서', open.filter((t) => t.src === 'kakao'), '카톡에서 정한 할 일이 없어요'),
+    promCard('phone', 'c-green', '통화에서', open.filter((t) => t.src === 'call'), '통화에서 정한 할 일이 없어요'),
     promCard('mail', 'c-blue', '메일에서', open.filter((t) => t.src === 'mail' || /메일/.test(t.ctx || '')), '챙길 메일이 없어요', mailExtra));
   // ---- 카톡 · 통화 · 메일 한 줄 (같은 높이, 넘치면 칸 안에서 스크롤)
   const kakao = card('카톡', C.rooms.length, null, h('div', { cls: 'list fill' }, C.rooms.slice(0, 30).map((r) =>
@@ -723,7 +723,8 @@ async function peoplePage() {
       mlist.length > MAILN ? h('a', { cls: 'more-line', onclick: () => { mailMore = !mailMore; render(); } }, mailMore ? '접기' : `전체 보기 (${mlist.length}통)`) : null));
   return [head('연락 대시보드', '내가 약속한 것 · 해야 할 것, 그리고 카톡 · 통화 · 메일'),
     promises,
-    h('div', { cls: 'grid g3 mt home-eq' }, kakao, calls, mailBox),
+    h('div', { cls: 'grid g3 mt home-eq' }, calls, kakao, mailBox),
+    h('div', { cls: 'mt' }), personCard,
     h('div', { cls: 'mt' }), card('사람', C.contacts.length, null, q, h('div', { style: 'height:12px' }), grid)];
 }
 function openPerson(name) { cache.person = name; page = 'person'; render(); }

@@ -509,16 +509,19 @@ def note_info(p: Path) -> dict:
     m = FM_WHEN.search(head)
     mo = re.search(r'^month:\s*"?(\d{4}-\d{2})', head, re.M)
     if not m and mo:
-        # 카톡 월별 노트: 끝쪽의 마지막 '### 날짜' 와 '`시:분`'
+        # 카톡 월별 노트: 날짜 칸(### YYYY-MM-DD)은 최신이 위일 수도 아래일 수도 있어서 전체에서 가장 늦은 날 · 그날의 가장 늦은 시각
         try:
-            with open(p, "rb") as f:
-                f.seek(max(0, p.stat().st_size - 6000))
-                tail = f.read().decode("utf-8", "ignore")
+            full = p.read_text(encoding="utf-8")
         except Exception:
-            tail = ""
-        ds = re.findall(r"^### (\d{4}-\d{2}-\d{2})", tail, re.M)
-        ts = re.findall(r"`(\d{2}:\d{2})`", tail)
-        when = (ds[-1] if ds else mo.group(1) + "-01") + " " + (ts[-1] if ts else "00:00")
+            full = ""
+        secs = re.split(r"^### (\d{4}-\d{2}-\d{2})[^\n]*$", full, flags=re.M)
+        best = ""
+        for i in range(1, len(secs) - 1, 2):
+            dd, body = secs[i], secs[i + 1]
+            ts = re.findall(r"`(\d{2}:\d{2})`", body)
+            cand = f"{dd} {max(ts) if ts else '00:00'}"
+            best = max(best, cand)
+        when = best or (mo.group(1) + "-01 00:00")
     elif m:
         when = m.group(1) + " " + (m.group(2) or "00:00")
     else:
@@ -537,15 +540,33 @@ def note_info(p: Path) -> dict:
     return {"path": rel, "title": title, "kind": kind_of(rel), "when": when}
 
 
+def newest_part(text: str, limit: int = 4000) -> str:
+    """카톡처럼 '### 날짜' 칸이 있는 노트: 날짜가 늦은 칸부터 모아 limit 글자까지 (칸 안 순서는 그대로)."""
+    secs = re.split(r"^(### \d{4}-\d{2}-\d{2}[^\n]*)$", text, flags=re.M)
+    if len(secs) < 3:
+        return text[-limit:]
+    parts = sorted(((secs[i][4:14], secs[i] + secs[i + 1]) for i in range(1, len(secs) - 1, 2)), reverse=True)
+    out, n = [], 0
+    for _, part in parts:
+        if n + len(part) > limit and out:
+            break
+        out.append(part[-limit:])
+        n += len(part)
+    return "\n".join(reversed(out))
+
+
 def conv_gist(p: Path, kind: str) -> str:
     """한 줄 요약: 통화·회의는 노트의 summary, 카톡은 마지막 말 두 개."""
     fm, _ = frontmatter(p)
     if fm.get("summary"):
         return re.sub(r"\s+", " ", str(fm["summary"]))[:120]
     try:
-        with open(p, "rb") as f:
-            f.seek(max(0, p.stat().st_size - 4000))
-            tail = f.read().decode("utf-8", "ignore")
+        if kind == "kakao" and p.stat().st_size < 3_000_000:
+            tail = newest_part(p.read_text(encoding="utf-8"), 4000)
+        else:
+            with open(p, "rb") as f:
+                f.seek(max(0, p.stat().st_size - 4000))
+                tail = f.read().decode("utf-8", "ignore")
     except Exception:
         return ""
     clean = lambda t: re.sub(r"\s+", " ", re.sub(r"\[\[(?:[^\]|]+\|)?([^\]]+)\]\]", r"\1", re.sub(r"<br\s*/?>|\*\*|`", " ", t))).strip()
@@ -578,8 +599,7 @@ def conv_summary(path: str) -> dict:
     if key in cache:
         return {"summary": cache[key], "cached": True}
     text = p.read_text(encoding="utf-8")
-    body = re.sub(r"^---\n[\s\S]*?\n---\n?", "", text)
-    body = body[-4000:]
+    body = newest_part(re.sub(r"^---\n[\s\S]*?\n---\n?", "", text), 4000)
     sys.path.insert(0, str(HERE))
     import llm
     if not llm.local_up():
