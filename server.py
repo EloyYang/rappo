@@ -1754,6 +1754,18 @@ def delete_note(user: str, d: dict) -> dict:
         while dst.exists():
             dst, n = trash / f"{p.stem} {n}{p.suffix}", n + 1
         p.rename(dst)
+    # 이 노트에 📝 로 이어진 할 일도 지운 것(-)으로 — 남겨 두면 할 일을 누를 때 노트가 다시 생긴다
+    stem = unicodedata.normalize("NFC", p.stem)
+    with LOCK:
+        tp = tasks_path()
+        if tp.exists():
+            ls, hit = tp.read_text(encoding="utf-8").split("\n"), False
+            for i, l in enumerate(ls):
+                t = parse_task(l, i)
+                if t and t["status"] == " " and unicodedata.normalize("NFC", t["note"]).strip() in (f"[[{stem}]]", f"[[{rel[:-3]}]]"):
+                    ls[i], hit = task_line({**t, "status": "-"}), True
+            if hit:
+                tp.write_text("\n".join(ls), encoding="utf-8")
     # 즐겨찾기에서도 빼기 (모든 계정)
     with ACC_LOCK:
         allf = _rw("favorites.json")
