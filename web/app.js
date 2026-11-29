@@ -795,7 +795,7 @@ async function personPage() {
   const memoCard = h('div', { cls: 'card memo-card' }, h('div', { cls: 'card-h' }, tile('pen', 'c-violet'), h('span', { cls: 'card-t' }, '메모'), h('span', { style: 'margin-left:auto' }, memoSt)), m1, m2);
   return [h('div', { cls: 'head' }, h('div', { style: 'display:flex;gap:14px;align-items:center' }, avatar(P.name, 'lg'),
       h('div', {}, h('h1', {}, P.name), h('div', { cls: 'sub' }, [i.last ? `마지막 연락 ${ago(i.last)}` : '', i.calls ? `통화 ${i.calls}번` : '', i.memo || ''].filter(Boolean).join(' · ') || '연락처 노트가 없는 대화방'))),
-    h('div', { cls: 'acts' }, h('button', { cls: 'btn', onclick: go('people') }, icon('back', 14), '연락'), i.path ? h('button', { cls: 'btn', onclick: () => openNote(i.path) }, '연락처 노트') : null)),
+    h('div', { cls: 'acts' }, h('button', { cls: 'btn', onclick: go('people') }, icon('back', 14), '돌아가기'), i.path ? h('button', { cls: 'btn', onclick: () => openNote(i.path) }, '연락처 노트') : null)),
     memoCard,
     h('div', { cls: 'grid g2 mt' }, todo, done),
     h('div', { cls: 'mt' }), log];
