@@ -644,3 +644,5 @@ table.db tr.click:hover td { background: var(--hover); }
 .at-sub { font-size: 11px; color: var(--mu); padding-left: 25px; }
 .atile.add { flex-direction: row; align-items: center; justify-content: center; color: var(--mu); border-style: dashed; background: none; font: inherit; }
 .atile.add:hover { color: var(--ac-tx); }
+.home-donut .donut { width: 150px; height: 150px; }
+.home-donut .sp-cat { cursor: pointer; }

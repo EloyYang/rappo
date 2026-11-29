@@ -470,3 +470,20 @@ div.ks-section-head { cursor: default; }
 .pa-area-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pa-edit-foot { display: flex; gap: 8px; align-items: center; margin-top: 14px; }
 .pa-err { color: var(--text-error); }
+/* v31: 라포 홈 — 웹과 같은 구성 (지금 할 것 · 최근 연락 · 분류별 도넛) */
+.pa-kind { flex: none; font-size: 10px; color: var(--text-faint); padding-left: 4px; }
+.rd-list-row.rd-recent { align-items: flex-start; }
+.rd-ic { flex: none; width: 22px; text-align: center; font-size: 13px; padding-top: 1px; }
+.rd-stack { display: flex; flex-direction: column; gap: 1px; white-space: normal; }
+.rd-gist { color: var(--text-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rd-donut-wrap { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 6px 0; }
+.rd-donut { width: 150px; height: 150px; flex: none; transform: rotate(-90deg); }
+.rd-donut-bg { fill: none; stroke: var(--background-modifier-border); stroke-width: 16; }
+.rd-donut-seg { fill: none; stroke-width: 16; cursor: pointer; transition: stroke-width .15s; }
+.rd-donut-seg:hover { stroke-width: 19; }
+.rd-donut text { transform: rotate(90deg); transform-origin: 70px 70px; text-anchor: middle; fill: var(--text-normal); }
+.rd-donut-l { font-size: 9px; fill: var(--text-muted) !important; }
+.rd-donut-v { font-size: 13px; font-weight: 700; }
+.rd-donut-legend { flex: 1; min-width: 150px; }
+.rd-donut-row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.rd-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }

@@ -996,7 +996,11 @@ def spend() -> dict:
     total = sum(r["amount"] for r in rows)
     allp = pays()
     cats = SPEND_CATS + sorted({p["cat"] for p in allp} - set(SPEND_CATS))
+    by = {}
+    for r in rows:
+        by[r["cat"]] = by.get(r["cat"], 0) + r["amount"]
     return {"month": ym, "total": total, "count": sum(1 for r in rows if r["amount"] > 0 and not r.get("canceledBy")), "cats": cats,
+            "byCat": sorted(([k, v] for k, v in by.items() if v > 0), key=lambda x: -x[1]),
             "recent": sorted(rows, key=lambda r: r["date"] + r["time"], reverse=True)[:12]}
 
 def upcoming_days() -> list[dict]:

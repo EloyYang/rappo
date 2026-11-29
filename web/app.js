@@ -253,6 +253,13 @@ async function homePage() {
   const areaCard = card('영역', areas.length, go('para'), h('div', { cls: 'atiles' },
     areas.length ? areas.slice(0, AREA_TOP).map(areaTile) : [empty('영역이 없어요')],
     h('button', { cls: 'atile add', onclick: () => newItemModal('area') }, icon('plus', 13), '새 영역')));
+  // ---- 리소스: 영역과 같은 타일
+  const ress = PA ? PA.resources : [];
+  const resTile = (a) => h('div', { cls: 'atile click', onclick: () => openNote('vault:' + a.path) },
+    h('div', { cls: 'at-top' }, lic('book'), h('span', { cls: 'at-name' }, a.name), editBtn({ ...a, type: 'resource' }, 'resource')),
+    h('div', { cls: 'at-sub' }, `노트 ${a.noteCount || 0}`));
+  const resCard = card('리소스', ress.length, go('para'), h('div', { cls: 'atiles' },
+    ress.length ? ress.slice(0, AREA_TOP).map(resTile) : [empty('리소스가 없어요')]));
   // 최근 연락: 통화 · 카톡 · 메일을 시간 순으로 한 목록
   const contactsAll = [
     ...d.recent.map((n) => ({ when: n.when, el: h('div', { cls: 'row click crow', onclick: () => openNote(n.path) }, lic(KIND_ICON[n.kind]),
@@ -264,12 +271,14 @@ async function homePage() {
   ].sort((a, b) => String(b.when).localeCompare(String(a.when)));
   const recentCard = card('최근 연락', null, go('people'), h('div', { cls: 'list fill' }, contactsAll.slice(0, 12).map((x) => x.el)));
   const mailCard = card('확인할 메일', d.mailCount, go('people'), h('div', { cls: 'list' }, d.mails.length ? d.mails.map(mailRow) : [empty('안 읽은 메일 중 챙길 게 없어요')]));
-  const spendCard = card('최근 지출', sp.count, go('spend'), h('div', { cls: 'list fill' }, sp.recent.length
-    ? sp.recent.slice(0, 12).map((r) => h('div', { cls: 'row click' + (r.canceledBy || r.cancels ? ' canceled' : ''), title: '눌러서 분류 · 메모', onclick: (e) => spendPop(e.currentTarget, r) },
-        h('span', { cls: 'dot', style: `background:${CAT_COL[r.cat] || '#8a8a93'}` }),
-        h('div', { cls: 't2 stacked' }, h('div', { cls: 'a' }, shopName(r)), h('div', { cls: 'gist' }, [r.cat, r.payMemo].filter(Boolean).join(' · '))),
-        r.amount < 0 ? h('span', { cls: 'pill green' }, '취소') : null, h('span', { cls: 'm' }, r.date.slice(5)), h('b', { cls: r.amount < 0 ? 'neg' : '' }, won(r.amount))))
-    : [empty('이번 달 결제가 없어요')]));
+  // ---- 이번 달 소비: 분류별 도넛 (조각·분류를 누르면 소비 화면에서 그 분류만)
+  const cats = sp.byCat || [...(sp.recent || []).reduce((m, r) => m.set(r.cat, (m.get(r.cat) || 0) + r.amount), new Map())].filter(([, v]) => v > 0).sort((x, y) => y[1] - x[1]);   // 예전 서버: 최근 결제로
+  const pickCat = (c) => { spendCat = c; spendMonth = ''; page = 'spend'; render(); };
+  const csum = cats.reduce((a, x) => a + x[1], 0) || 1;
+  const spendCard = card('이번 달 소비 · 분류별', sp.count, go('spend'), cats.length ? h('div', { cls: 'donut-wrap home-donut' }, donut(cats, sp.total, pickCat),
+    h('div', { cls: 'list donut-legend' }, cats.map(([c, v]) => h('div', { cls: 'sp-cat', onclick: () => pickCat(c) },
+      h('div', { cls: 'sp-cat-top' }, h('span', { cls: 'dot', style: `background:${CAT_COL[c] || '#8a8a93'}` }), h('span', { cls: 't' }, CAT_NAME[c] || c), h('b', {}, won(v)), h('span', { cls: 'm' }, `${Math.round(v / csum * 100)}%`))))))
+    : empty('이번 달 결제가 없어요'));
   const now = new Date();
   return [head(hello, `${now.getMonth() + 1}월 ${now.getDate()}일 ${WEEK[now.getDay()]}요일 · 연락 · 할 일 · 메일 · 소비`,
       h('button', { cls: 'btn pri', onclick: newTask }, icon('plus', 14), '할 일', h('kbd', {}, 'N'))),
@@ -277,6 +286,7 @@ async function homePage() {
     h('div', { cls: 'mt' }), await calendarCard(false),
     h('div', { cls: 'grid g2 mt home-eq' }, nowCard, projCard),
     h('div', { cls: 'mt' }), areaCard,
+    h('div', { cls: 'mt' }), resCard,
     d.mailCount ? h('div', { cls: 'grid g3 mt home-eq' }, recentCard, mailCard, spendCard) : h('div', { cls: 'grid g2 mt home-eq' }, recentCard, spendCard)];
 }
 
@@ -537,18 +547,19 @@ const field = (label, el) => h('label', { cls: 'fld' }, h('span', {}, label), el
 // ---------- 노트 · 프로젝트 · 영역 편집 (라포 홈 등에서 ✎) ----------
 // 이름 바꾸기(볼트 안 [[링크]]도 함께) · 상태 · 마감 · 영역 · 프로젝트 · 누구와 · 지우기
 async function editItemModal(it, kind) {
-  kind = kind || (it.type === 'project' ? 'project' : it.type === 'area' ? 'area' : 'note');
+  kind = kind || (it.type === 'project' ? 'project' : it.type === 'area' ? 'area' : it.type === 'resource' ? 'resource' : 'note');
   const names = await api('/api/paranames').catch(() => ({ areas: [], projects: [] }));
-  const KIND = { note: '노트', project: '프로젝트', area: '영역' };
-  const opts = kind === 'note' ? ['메모용', '시작 전', '진행 중', '완료', '중단'] : kind === 'project' ? ['시작 안 함', '진행 중', '완료', '중단'] : ['영역', '아카이브'];
+  const KIND = { note: '노트', project: '프로젝트', area: '영역', resource: '리소스' };
+  const opts = kind === 'note' ? ['메모용', '시작 전', '진행 중', '완료', '중단'] : kind === 'project' ? ['시작 안 함', '진행 중', '완료', '중단'] : kind === 'resource' ? ['자원', '아카이브'] : ['영역', '아카이브'];
+  const flat = kind === 'area' || kind === 'resource';      // 영역·리소스: 이름 · 상태만
   const cur = it.status || opts[0];
   const name = h('input', { value: it.name });
   const st = h('select', {}, [...new Set([cur, ...opts])].map((o) => h('option', { value: o, selected: o === cur }, o)));
   const dl = (id, xs) => h('datalist', { id }, xs.map((x) => h('option', { value: x })));
-  const area = kind !== 'area' ? h('input', { placeholder: '영역 (쉼표로 여러 개)', list: 'dl-ed-areas', value: (it.areas || []).join(', ') }) : null;
+  const area = !flat ? h('input', { placeholder: '영역 (쉼표로 여러 개)', list: 'dl-ed-areas', value: (it.areas || []).join(', ') }) : null;
   const proj = kind === 'note' ? h('input', { placeholder: '프로젝트 (쉼표로 여러 개)', list: 'dl-ed-projects', value: (it.projects || []).join(', ') }) : null;
-  const end = kind !== 'area' ? h('input', { type: 'date', value: it.end || '' }) : null;
-  const whoBox = kind !== 'area' ? whoInput((it.with || []).join(', ')) : null;
+  const end = !flat ? h('input', { type: 'date', value: it.end || '' }) : null;
+  const whoBox = !flat ? whoInput((it.with || []).join(', ')) : null;
   const err = h('div', { cls: 'err' });
   const list = (el) => (el ? el.value.split(',').map((x) => x.trim()).filter(Boolean) : []);
   const save = async (close) => {
@@ -581,7 +592,7 @@ async function editItemModal(it, kind) {
     h('div', { cls: 'fld-row' }, field('상태', st), end ? field('마감', end) : null),
     area || proj ? h('div', { cls: 'fld-row' }, area ? field('영역', area) : null, proj ? field('프로젝트', proj) : null) : null,
     whoBox ? field('누구와', whoBox.el) : null,
-    kind === 'area' ? h('div', { cls: 'm' }, '아카이브로 바꾸면 PARA Auto Mover 가 4. Archive 로 옮겨요.') : null,
+    flat ? h('div', { cls: 'm' }, '아카이브로 바꾸면 PARA Auto Mover 가 4. Archive 로 옮겨요.') : null,
     h('div', { cls: 'm' }, '이름을 바꾸면 볼트 안의 [[링크]]도 함께 고쳐요.'),
     dl('dl-ed-areas', names.areas), dl('dl-ed-projects', names.projects), err];
   formModal(`${KIND[kind]} 편집`, body, (close) => [
@@ -1323,7 +1334,7 @@ async function calendarPage() {
 }
 
 // 도넛 차트 (분류별) — 누르면 그 분류만
-function donut(cats, total) {
+function donut(cats, total, onPick) {
   const NS = 'http://www.w3.org/2000/svg', R = 54, C = 2 * Math.PI * R, sum = cats.reduce((a, x) => a + x[1], 0) || 1;
   const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('viewBox', '0 0 140 140'); svg.setAttribute('class', 'donut');
   const bg = document.createElementNS(NS, 'circle'); bg.setAttribute('cx', 70); bg.setAttribute('cy', 70); bg.setAttribute('r', R); bg.setAttribute('class', 'donut-bg'); svg.append(bg);
@@ -1334,7 +1345,7 @@ function donut(cats, total) {
     seg.setAttribute('stroke', CAT_COL[c] || '#8a8a93'); seg.setAttribute('class', 'donut-seg' + (spendCat && spendCat !== c ? ' dim' : ''));
     seg.setAttribute('stroke-dasharray', `${Math.max(0, len - 1.5)} ${C}`); seg.setAttribute('stroke-dashoffset', String(-off));
     const t = document.createElementNS(NS, 'title'); t.textContent = `${c} ${won(v)} (${Math.round(v / sum * 100)}%)`; seg.append(t);
-    seg.addEventListener('click', () => { spendCat = spendCat === c ? '' : c; render(); });
+    seg.addEventListener('click', () => { if (onPick) return onPick(c); spendCat = spendCat === c ? '' : c; render(); });
     svg.append(seg); off += len;
   }
   const tx = (y, txt, cls) => { const e = document.createElementNS(NS, 'text'); e.setAttribute('x', 70); e.setAttribute('y', y); e.setAttribute('class', cls); e.textContent = txt; svg.append(e); };
