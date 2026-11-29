@@ -562,3 +562,23 @@ table.db tr.click:hover td { background: var(--hover); }
 .ps { font-size: 11px; color: var(--mu); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 4px; }
 .pcount { font-size: 10.5px; font-weight: 600; color: var(--ac-tx); }
 .prom .pill { flex: none; }
+
+/* 최근 연락 · 연락 목록: 이름 + 한 줄 요약 */
+.crow { align-items: flex-start; }
+.crow > .li-ic, .crow > .av { margin-top: 2px; }
+.crow .t2.stacked .a { display: flex; align-items: baseline; gap: 6px; font-weight: 550; }
+.kindtag { font-size: 10.5px; font-weight: 500; color: var(--mu); }
+.gist { font-size: 12px; color: var(--tx2); opacity: .85; line-height: 1.45; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; }
+.sumbtn { opacity: 0; color: var(--ac-tx); flex: none; }
+.crow:hover .sumbtn { opacity: 1; }
+@media (hover: none) { .sumbtn { opacity: .7; } }
+.sumgap { width: 24px; flex: none; }
+.pop.sumpop { width: 330px; }
+/* 결제 분류 고르기 */
+.catpick { display: flex; flex-wrap: wrap; gap: 4px; }
+.catb { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); background: var(--soft); color: var(--tx2); border-radius: 7px; padding: 3px 9px; font-size: 12px; }
+.catb.on { border-color: var(--c); color: var(--tx); background: color-mix(in srgb, var(--c) 18%, transparent); }
+.proj-sec { border-radius: 12px; }
+.people { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 2px 12px; }
+.fill > * { flex-shrink: 0; }
+.list.fill { display: flex; flex-direction: column; }

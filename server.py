@@ -317,12 +317,41 @@ def _mail(m: dict) -> dict:
             "link": str(m.get("link", "")) if str(m.get("link", "")).startswith("message://") else ""}
 
 
+PROMO_RE = re.compile(r"이벤트|할인|쿠폰|혜택|프로모션|광고|뉴스레터|특가|무료|세일|적립|포인트|당첨|구독|웨비나|webinar|newsletter|"
+                      r"\bsale\b|discount|offer|promo|introducing|announcing|what'?s new|give your|try |upgrade|기회|런칭|오픈 기념|신규 기능", re.I)
+NOTICE_RE = re.compile(r"고객센터|센터|공단|정보|은행|카드|보험|증권|주식회사|\(주\)|㈜|코리아|공사|청$|서비스|알림|안내|team|support|no-?reply|notification", re.I)
+
+
+def _mail_kind(x: dict, todo_ids: set, people: set) -> str:
+    """사람 · 알림 · 광고 나누기: 답장했거나 AI 가 챙길 메일로 고른 것, 연락처에 있는 사람, 사람 이름처럼 보이면 '사람'."""
+    nm = (x.get("name") or "").strip()
+    text = f"{x.get('subject', '')} {x.get('snippet', '')[:300]}"
+    if x.get("replied") or x["id"] in todo_ids or nm in people:
+        return "person"
+    if x.get("bulk") or PROMO_RE.search(text) or re.search(r"수신\s*거부|unsubscribe|\(광고\)|\[광고\]", text, re.I):
+        return "promo"
+    if NOTICE_RE.search(nm):
+        return "notice"
+    if re.fullmatch(r"[가-힣]{2,4}", nm) or re.fullmatch(r"[A-Z][a-z]+(?: [A-Z][a-z]+)+", nm):
+        return "person"
+    return "notice"
+
+
 def mails() -> dict:
     """확인할 메일(items) + 최근 받은 메일(recent) — Rappo 가 플러그인 폴더에 써 둔 mail-inbox.json."""
     d = read_json(plugin_dir() / "mail-inbox.json", {})
     done = set(read_json(plugin_dir() / "data.json", {}).get("mailDone") or [])
     items = [_mail(m) for m in d.get("items", []) if m.get("id") not in done]
     recent = [_mail(m) for m in d.get("recent", [])]
+    ids = {x["id"] for x in items}
+    cdir = root() / "연락처"
+    people = set()
+    for p in (cdir.glob("*.md") if cdir.exists() else []):
+        nm = str(frontmatter(p)[0].get("name") or "").strip()
+        if nm and nm != "정보 없음":
+            people.add(nm)
+    for x in items + recent:
+        x["kind"] = _mail_kind(x, ids, people)
     return {"items": items, "recent": recent, "updated": d.get("updated", "")}
 
 
@@ -508,10 +537,65 @@ def note_info(p: Path) -> dict:
     return {"path": rel, "title": title, "kind": kind_of(rel), "when": when}
 
 
+def conv_gist(p: Path, kind: str) -> str:
+    """한 줄 요약: 통화·회의는 노트의 summary, 카톡은 마지막 말 두 개."""
+    fm, _ = frontmatter(p)
+    if fm.get("summary"):
+        return re.sub(r"\s+", " ", str(fm["summary"]))[:120]
+    try:
+        with open(p, "rb") as f:
+            f.seek(max(0, p.stat().st_size - 4000))
+            tail = f.read().decode("utf-8", "ignore")
+    except Exception:
+        return ""
+    clean = lambda t: re.sub(r"\s+", " ", re.sub(r"\[\[(?:[^\]|]+\|)?([^\]]+)\]\]", r"\1", re.sub(r"<br\s*/?>|\*\*|`", " ", t))).strip()
+    msgs = re.findall(r"\*\*([^*]+)\*\*\s*:\s*(.+)", tail)
+    if msgs:
+        out = [f"{clean(w)}: {clean(t)[:50]}" for w, t in msgs[-2:]]
+        return " / ".join(out)[:130]
+    body = [l.strip() for l in re.sub(r"^---[\s\S]*?\n---\n", "", tail).split("\n")
+            if l.strip() and not l.lstrip().startswith(("#", "|", "[[", "```", "<!--", "-->"))]
+    return clean(body[-1])[:120] if body else ""
+
+
 def recent(n: int = 8) -> list[dict]:
-    items = [note_info(p) for p in notes() if rel_of(p).split("/")[0] in ("통화", "카톡", "회의")]
-    items.sort(key=lambda x: x["when"], reverse=True)
-    return items[:n]
+    items = [(note_info(p), p) for p in notes() if rel_of(p).split("/")[0] in ("통화", "카톡", "회의")]
+    items.sort(key=lambda x: x[0]["when"], reverse=True)
+    out = []
+    for info, p in items[:n]:
+        info["summary"] = conv_gist(p, info["kind"])
+        out.append(info)
+    return out
+
+
+def conv_summary(path: str) -> dict:
+    """로컬 AI 로 최근 대화 요약 (파일이 그대로면 저장해 둔 것)."""
+    p = (root() / path).resolve()
+    if root().resolve() not in p.parents or p.suffix != ".md" or not p.exists():
+        raise KeyError(path)
+    key = f"{path}|{p.stat().st_mtime:.0f}"
+    cache = _rw("conv-summaries.json")
+    if key in cache:
+        return {"summary": cache[key], "cached": True}
+    text = p.read_text(encoding="utf-8")
+    body = re.sub(r"^---\n[\s\S]*?\n---\n?", "", text)
+    body = body[-4000:]
+    sys.path.insert(0, str(HERE))
+    import llm
+    if not llm.local_up():
+        raise RuntimeError("메인 맥의 로컬 AI 가 준비되지 않았어요.")
+    prompt = ("다음은 '나'의 통화·카톡 기록의 최근 부분이야. 최근에 무슨 이야기를 했는지 한국어로 3줄 안에 짧게 요약해. "
+              "정한 일·약속이 있으면 꼭 넣고, 없는 내용은 지어내지 마. 설명 없이 요약만.\n\n" + body)
+    with AI_LOCK:
+        out = llm.local(prompt, max_tokens=300, temperature=0.1, timeout=300)
+    out = re.sub(r"\*\*(.+?)\*\*", r"\1", out).strip()
+    if out:
+        with ACC_LOCK:
+            c = _rw("conv-summaries.json")
+            c = {k: v for k, v in c.items() if not k.startswith(path + "|")}
+            c[key] = out
+            _rw("conv-summaries.json", c)
+    return {"summary": out, "cached": False}
 
 
 def search(q: str, n: int = 30) -> list[dict]:
@@ -781,9 +865,27 @@ def contacts() -> dict:
     rooms.sort(key=lambda r: r["last"], reverse=True)
     td = date.today()
     wk = (td - timedelta(days=7)).isoformat()
-    return {"contacts": out, "rooms": rooms[:40],
+    calls = []
+    cdir2 = root() / "통화"
+    for p in (cdir2.glob("*.md") if cdir2.exists() else []):
+        calls.append((p, note_info(p)))
+    calls.sort(key=lambda x: x[1]["when"], reverse=True)
+    recent_calls = []
+    for p, info in calls[:15]:
+        fm, _ = frontmatter(p)
+        info["summary"] = re.sub(r"\s+", " ", str(fm.get("summary") or ""))[:120]
+        info["duration"] = str(fm.get("duration") or "")
+        recent_calls.append(info)
+    for r in rooms[:40]:
+        d0 = kdir / r["room"]
+        ms = sorted(d0.glob("*.md")) if d0.exists() else []
+        if not ms:
+            ms = sorted(x for x in kdir.iterdir() if x.is_dir() and unicodedata.normalize("NFC", x.name) == r["room"] for x in x.glob("*.md"))
+        r["path"] = rel_of(ms[-1]) if ms else ""
+        r["summary"] = conv_gist(ms[-1], "kakao") if ms else ""
+    return {"contacts": out, "rooms": rooms[:40], "calls": recent_calls,
             "counts": {"contacts": len(out), "rooms": len(rooms), "week": sum(1 for c in out if c["last"] >= wk),
-                       "mailTodo": len(mails()["items"]), "mailRecent": sum(1 for x in mails()["recent"] if not x["bulk"]),
+                       "mailTodo": len(mails()["items"]), "mailRecent": sum(1 for x in mails()["recent"] if x.get("kind") == "person"),
                        "calls": sum(c["calls"] for c in out)}}
 
 
@@ -802,7 +904,9 @@ def person(name: str) -> dict:
                 ni = note_info(p)
                 calls.append({**ni, "summary": str(fm.get("summary") or "")[:160], "duration": str(fm.get("duration") or "")})
         elif rel.startswith("카톡/") and name in rel.split("/")[1]:
-            talks.append(note_info(p))
+            ti = note_info(p)
+            ti["summary"] = conv_gist(p, "kakao")
+            talks.append(ti)
     calls.sort(key=lambda x: x["when"], reverse=True)
     talks.sort(key=lambda x: x["when"], reverse=True)
     tasks_ = [t for t in load_tasks() if name in t["who"]]
@@ -814,20 +918,14 @@ def person(name: str) -> dict:
 
 
 def spend() -> dict:
-    """이번 달 소비 (<base>/소비/YYYY-MM.md 의 한 줄씩)."""
-    td = date.today()
-    ym = td.strftime("%Y-%m")
-    p = root() / "소비" / f"{ym}.md"
-    rows = []
-    if p.exists():
-        for m in re.finditer(r"^- (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) .*?(-?[\d,]+)원\s*(?:·\s*)?([^#\^\n]*)", p.read_text(encoding="utf-8"), re.M):
-            amt = int(m.group(3).replace(",", "") or 0)
-            shop = re.split(r"\s+-\s+", m.group(4).strip())[0].strip(" ·")[:30]
-            rows.append({"date": m.group(1), "time": m.group(2), "amount": amt, "shop": shop})
+    """이번 달 소비 (라포 홈 칸) — 소비 대시보드와 같은 규칙(분류 · 메모 · 결제 취소 짝)."""
+    ym = date.today().strftime("%Y-%m")
+    rows = pair_cancels([p for p in pays() if p["date"].startswith(ym)])
     total = sum(r["amount"] for r in rows)
-    return {"month": ym, "total": total, "count": sum(1 for r in rows if r["amount"] > 0),
+    allp = pays()
+    cats = SPEND_CATS + sorted({p["cat"] for p in allp} - set(SPEND_CATS))
+    return {"month": ym, "total": total, "count": sum(1 for r in rows if r["amount"] > 0 and not r.get("canceledBy")), "cats": cats,
             "recent": sorted(rows, key=lambda r: r["date"] + r["time"], reverse=True)[:12]}
-
 
 def upcoming_days() -> list[dict]:
     d = read_json(plugin_dir() / "upcoming.json", {})
@@ -990,7 +1088,7 @@ def set_props(d: dict) -> dict:
         up = {}
         if d.get("status") is not None:
             st = str(d["status"])
-            if st not in NOTE_ST + PROJECT_ST:
+            if st not in NOTE_ST + PROJECT_ST + ["영역", "자원", "아카이브"]:
                 raise ValueError("알 수 없는 상태예요")
             up["status"] = st
         for k in ("area", "project"):
@@ -1007,6 +1105,10 @@ def set_props(d: dict) -> dict:
             up["with"] = [contact_link(safe_name(x)) or f"[[{safe_name(x)}]]" for x in (st_["with"] or []) if safe_name(x)]
         if "end" in st_:
             up["end"] = st_["end"] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(st_["end"] or "")) else ""
+        if st_.get("type") in ("note", "project", "area", "resource", "archive"):
+            up["type"] = st_["type"]
+        if st_.get("status") in NOTE_ST + PROJECT_ST + ["영역", "자원", "아카이브"]:
+            up["status"] = st_["status"]
         if not up:
             raise ValueError("바꿀 것이 없어요")
         new = fm_set(cur, up)
@@ -1217,9 +1319,83 @@ def pays() -> list[dict]:
             key = (m.group(8) or "") + (m.group(9) or "")
             merchant = m.group(4).strip()
             cat = by_id.get(key) or by_m.get(merchant) or m.group(7) or "기타"
-            out.append({"date": m.group(1), "time": m.group(2), "amount": int(m.group(3).replace(",", "")), "merchant": merchant,
-                        "memo": m.group(5).strip() if m.group(5).strip() != "-" else "", "card": m.group(6).strip(), "cat": OLD_CAT.get(cat, cat), "key": key})
+            amt = int(m.group(3).replace(",", ""))
+            pk = key if re.fullmatch(r"[pc][0-9a-fk]+", key) else f"{m.group(1)} {m.group(2)}|{amt}|{merchant}"
+            out.append({"date": m.group(1), "time": m.group(2), "amount": amt, "merchant": merchant,
+                        "memo": m.group(5).strip() if m.group(5).strip() != "-" else "", "card": m.group(6).strip(), "cat": OLD_CAT.get(cat, cat), "key": key,
+                        "payKey": pk, "payMemo": str((data.get("payMemo") or {}).get(pk) or ""), "shopMemo": str((data.get("shopMemo") or {}).get(merchant) or "")})
     return out
+
+
+SPEND_CATS = ["생활", "의료", "사치", "여가", "사교", "기타"]
+
+
+def _plugin_data_update(fn):
+    """data.json (Rappo 플러그인 설정) 고치기 — 플러그인이 바뀐 파일을 다시 읽는다(onExternalSettingsChange)."""
+    p = plugin_dir() / "data.json"
+    with WRITE_LOCK:
+        d = read_json(p, {})
+        fn(d)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(p)
+
+
+def spend_edit(d: dict) -> dict:
+    """결제 한 건: 분류(이 결제만 / 이 가게 모두) · 결제 메모 · 가게 메모 — 플러그인과 같은 자리에 저장."""
+    pk, merchant = str(d.get("payKey") or ""), str(d.get("merchant") or "")
+    allp = pays()
+    target = next((x for x in allp if x["payKey"] == pk), None)
+    if not target:
+        raise KeyError(pk)
+    merchant = target["merchant"]
+    cat = d.get("cat")
+    if cat is not None and not re.fullmatch(r"[^\s#^|]{1,12}", str(cat)):
+        raise ValueError("알 수 없는 분류예요")
+    all_shop = bool(d.get("allShop"))
+    if cat:
+        # 결제 기록 줄의 #태그도 바꾼다 (이 결제만 / 이 가게 모두)
+        sdir = root() / "소비"
+        with WRITE_LOCK:
+            for f in sdir.glob("*.md"):
+                lines, changed = f.read_text(encoding="utf-8").split("\n"), False
+                for i, l in enumerate(lines):
+                    m = PAY_RE.match(l)
+                    if not m:
+                        continue
+                    key = (m.group(8) or "") + (m.group(9) or "")
+                    if (all_shop and m.group(4).strip() == merchant) or (not all_shop and key and key == target["key"]):
+                        nl = re.sub(r"\s+#\S+(?=\s+\^[pc]|\s*$)", "", l)
+                        nl = re.sub(r"(\s+\^[pc][0-9a-fk]+)?\s*$", lambda x: f" #{cat}{x.group(0)}", nl, count=1)
+                        if nl != l:
+                            lines[i], changed = nl, True
+                if changed:
+                    f.write_text("\n".join(lines), encoding="utf-8")
+    def upd(D):
+        if cat:
+            if all_shop:
+                D.setdefault("catMap", {})[merchant] = cat
+                shop_keys = {x["key"] for x in allp if x["merchant"] == merchant} | {x["payKey"] for x in allp if x["merchant"] == merchant}
+                for k in [k for k in (D.get("catById") or {}) if k in shop_keys]:
+                    D["catById"].pop(k, None)
+            else:
+                D.setdefault("catById", {})[target["key"] or pk] = cat
+        if "payMemo" in d:
+            v = re.sub(r"[\r\n]+", " ", str(d["payMemo"] or "")).strip()[:80]
+            pm = D.setdefault("payMemo", {})
+            if v:
+                pm[pk] = v
+            else:
+                pm.pop(pk, None)
+        if "shopMemo" in d:
+            v = re.sub(r"[\r\n]+", " ", str(d["shopMemo"] or "")).strip()[:40]
+            sm = D.setdefault("shopMemo", {})
+            if v:
+                sm[merchant] = v
+            else:
+                sm.pop(merchant, None)
+    _plugin_data_update(upd)
+    return {"ok": True}
 
 
 def pair_cancels(lst: list[dict]) -> list[dict]:
@@ -1272,6 +1448,7 @@ def spend_month(ym: str) -> dict:
             "shops": sorted(([k, e["v"], e["n"]] for k, e in shops.items() if e["v"] > 0), key=lambda x: -x[1])[:8],
             "list": sorted(cur, key=lambda p: p["date"] + p["time"], reverse=True),
             "year": [[f"{y}-{m:02d}", months.get(f"{y}-{m:02d}", 0)] for m in range(1, 13)],
+            "allCats": SPEND_CATS + sorted({p["cat"] for p in allp} - set(SPEND_CATS)),
             "hasAny": bool(allp)}
 
 
@@ -1491,7 +1668,7 @@ def home() -> dict:
             "tasks": {"open": len(open_), "late": len(late), "soon": len(soon)},
             "todayItems": today_items, "mails": m["items"][:5], "mailCount": len(m["items"]), "recent": recent(),
             "spend": spend(), "days": upcoming_days(),
-            "recentMail": sorted((x for x in m["recent"] + m["items"] if not x["bulk"]), key=lambda x: x["when"], reverse=True)[:10]}
+            "recentMail": sorted((x for x in m["recent"] + m["items"] if x.get("kind") == "person"), key=lambda x: x["when"], reverse=True)[:10]}
 
 
 # ---------- ✨ AI: 메인 맥의 로컬 모델에게 묻기 (노트·할 일을 찾아 붙여서) ----------
@@ -1756,6 +1933,13 @@ class H(BaseHTTPRequestHandler):
                     return self.json(base_view(str(d.get("path", "")), str(d.get("src", ""))[:20000]))
                 except PermissionError:
                     return self.json({"error": "이 위치는 읽을 수 없어요"}, 403)
+            if u.path == "/api/convsum":
+                try:
+                    return self.json(conv_summary(str(self.body().get("path", ""))))
+                except RuntimeError as e:
+                    return self.json({"error": str(e)}, 503)
+            if u.path == "/api/spend/edit":
+                return self.json(spend_edit(self.body()))
             if u.path == "/api/person/new":
                 return self.json(new_person(self.body()), 201)
             m = re.fullmatch(r"/api/tasks/([\w-]+)/props", u.path)

@@ -176,6 +176,7 @@ async function homePage() {
   const hr = new Date().getHours();
   const hello = hr < 6 ? '늦은 밤이에요' : hr < 12 ? '좋은 아침이에요' : hr < 18 ? '좋은 오후예요' : '좋은 저녁이에요';
   const ti = d.todayItems, sp = d.spend || { total: 0, count: 0, recent: [] };
+  if (sp.cats) spendCats = sp.cats;
   const kpis = h('div', { cls: 'grid g4' },
     kpi('check', '남은 할 일', d.tasks.open, `마감 지남 ${d.tasks.late} · 3일 안 ${d.tasks.soon}`, d.tasks.late ? 'red' : 'amber', go('tasks')),
     kpi('calendar', '오늘 일정', ti.length, ti[0] ? `${ti[0].time || '종일'} ${ti[0].text}` : '정해진 일정이 없어요', 'blue', null),
@@ -228,15 +229,20 @@ async function homePage() {
     pprojs.length > 7 ? h('a', { cls: 'more-line', onclick: go('para') }, `+ ${pprojs.length - 7}개 더 (대기 중 포함)`) : null));
   // 최근 연락: 통화 · 카톡 · 메일을 시간 순으로 한 목록
   const contactsAll = [
-    ...d.recent.map((n) => ({ when: n.when, el: h('div', { cls: 'row click', onclick: () => openNote(n.path) }, lic(KIND_ICON[n.kind]),
-      h('div', { cls: 't2' }, h('div', { cls: 'a' }, n.title), h('div', { cls: 'b' }, KIND_NAME[n.kind] || n.path.split('/')[0])), h('span', { cls: 'm' }, ago(n.when))) })),
-    ...(d.recentMail || []).map((m) => ({ when: m.when, el: h('div', { cls: 'row click', onclick: () => openMail(m.id) }, lic('mail'),
-      h('div', { cls: 't2' }, h('div', { cls: 'a' }, `${m.name} · ${m.subject}`), h('div', { cls: 'b' }, m.why || '메일')), h('span', { cls: 'm' }, ago(m.when))) })),
+    ...d.recent.map((n) => ({ when: n.when, el: h('div', { cls: 'row click crow', onclick: () => openNote(n.path) }, lic(KIND_ICON[n.kind]),
+      h('div', { cls: 't2 stacked' }, h('div', { cls: 'a' }, n.title, h('span', { cls: 'kindtag' }, KIND_NAME[n.kind] || '')), h('div', { cls: 'gist' }, n.summary || '')),
+      h('span', { cls: 'm' }, ago(n.when)), sumBtn(n.path, n.title)) })),
+    ...(d.recentMail || []).map((m) => ({ when: m.when, el: h('div', { cls: 'row click crow', onclick: () => openMail(m.id) }, lic('mail'),
+      h('div', { cls: 't2 stacked' }, h('div', { cls: 'a' }, m.name, h('span', { cls: 'kindtag' }, '메일')), h('div', { cls: 'gist' }, m.why || m.subject)),
+      h('span', { cls: 'm' }, ago(m.when)), h('span', { cls: 'sumgap' })) })),
   ].sort((a, b) => String(b.when).localeCompare(String(a.when)));
   const recentCard = card('최근 연락', null, go('people'), h('div', { cls: 'list fill' }, contactsAll.slice(0, 12).map((x) => x.el)));
   const mailCard = card('확인할 메일', d.mailCount, go('people'), h('div', { cls: 'list' }, d.mails.length ? d.mails.map(mailRow) : [empty('안 읽은 메일 중 챙길 게 없어요')]));
   const spendCard = card('최근 지출', sp.count, go('spend'), h('div', { cls: 'list fill' }, sp.recent.length
-    ? sp.recent.slice(0, 12).map((r) => h('div', { cls: 'row' }, h('span', { cls: 't' }, r.shop || '결제'), r.amount < 0 ? h('span', { cls: 'pill green' }, '취소') : null, h('span', { cls: 'm' }, r.date.slice(5)), h('b', {}, won(r.amount))))
+    ? sp.recent.slice(0, 12).map((r) => h('div', { cls: 'row click' + (r.canceledBy || r.cancels ? ' canceled' : ''), title: '눌러서 분류 · 메모', onclick: (e) => spendPop(e.currentTarget, r) },
+        h('span', { cls: 'dot', style: `background:${CAT_COL[r.cat] || '#8a8a93'}` }),
+        h('div', { cls: 't2 stacked' }, h('div', { cls: 'a' }, shopName(r)), h('div', { cls: 'gist' }, [r.cat, r.payMemo].filter(Boolean).join(' · '))),
+        r.amount < 0 ? h('span', { cls: 'pill green' }, '취소') : null, h('span', { cls: 'm' }, r.date.slice(5)), h('b', { cls: r.amount < 0 ? 'neg' : '' }, won(r.amount))))
     : [empty('이번 달 결제가 없어요')]));
   const now = new Date();
   return [head(hello, `${now.getMonth() + 1}월 ${now.getDate()}일 ${WEEK[now.getDay()]}요일 · 연락 · 할 일 · 메일 · 소비`,
@@ -433,6 +439,55 @@ async function tasksPage() {
 // ---------- 🗂 PARA ----------
 const ST_PILL = { '진행 중': 'blue', '시작 전': 'amber', '시작 안 함': '', '완료': 'green', '중단': 'red', '메모용': '' };
 const vnote = (it) => () => openNote('vault:' + it.path);
+// ---------- 대화 AI 요약 (작은 창) ----------
+async function summaryPop(anchor, path, title) {
+  document.querySelector('.pop')?.remove();
+  const body = h('div', { cls: 'bubble pending' }, '로컬 AI 가 최근 대화를 요약하는 중…');
+  const pop = h('div', { cls: 'pop sumpop', onclick: (e) => e.stopPropagation() }, h('div', { cls: 'pop-t' }, icon('spark', 12), title || '최근 대화 요약'), body,
+    h('div', { cls: 'pop-foot' }, h('span', { style: 'flex:1' }), h('button', { cls: 'btn sm', onclick: () => openNote(path) }, '노트 열기')));
+  document.body.append(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.left = Math.max(8, Math.min(r.left - 200, innerWidth - 340)) + 'px';
+  pop.style.top = (r.bottom + 6 + 220 > innerHeight ? Math.max(8, r.top - 230) : r.bottom + 6) + 'px';
+  const off = (e) => { if (!pop.contains(e.target)) { pop.remove(); document.removeEventListener('mousedown', off, true); } };
+  setTimeout(() => document.addEventListener('mousedown', off, true), 0);
+  try { const s2 = await api('/api/convsum', { method: 'POST', body: { path } }); body.className = 'sumtext'; body.replaceChildren(...s2.summary.split('\n').filter((l) => l.trim()).map((l) => h('div', {}, l.replace(/^[-•]\s*/, '')))); }
+  catch (x) { body.className = 'm'; body.textContent = x.message; }
+}
+const sumBtn = (path, title) => h('button', { cls: 'icon-btn sumbtn', title: 'AI 로 최근 대화 요약', 'aria-label': 'AI 요약', onclick: (e) => { e.stopPropagation(); summaryPop(e.currentTarget, path, title); } }, icon('spark', 12));
+
+// ---------- 결제 한 건: 분류 · 메모 (플러그인과 같은 자리에 저장) ----------
+const SPEND_CATS = ['생활', '의료', '사치', '여가', '사교', '기타'];
+let spendCats = null;
+function spendPop(anchor, r, after) {
+  const CATS = [...new Set([...(spendCats || SPEND_CATS), r.cat].filter(Boolean))];
+  document.querySelector('.pop')?.remove();
+  let cat = r.cat || '기타';
+  const cats = h('div', { cls: 'catpick' });
+  const drawCats = () => cats.replaceChildren(...CATS.map((c) => h('button', { cls: 'catb' + (c === cat ? ' on' : ''), style: `--c:${CAT_COL[c] || '#8a8a93'}`, onclick: () => { cat = c; drawCats(); } }, h('span', { cls: 'dot', style: `background:var(--c)` }), c)));
+  drawCats();
+  const all = h('input', { type: 'checkbox' });
+  const pm = h('input', { placeholder: '결제 메모 (예: 아이 선물)', value: r.payMemo || '' });
+  const sm = h('input', { placeholder: `가게 메모 (예: 동네 빵집)`, value: r.shopMemo || '' });
+  const pop = h('div', { cls: 'pop', onclick: (e) => e.stopPropagation() },
+    h('div', { cls: 'pop-t' }, icon('card', 12), `${r.merchant} · ${won(r.amount)}`), h('div', { cls: 'm' }, '분류'), cats,
+    h('label', { cls: 'fld chk', style: 'align-self:flex-start;padding:0' }, all, h('span', {}, '이 가게 결제 모두 이 분류로')), field('결제 메모', pm), field('가게 메모', sm),
+    h('div', { cls: 'pop-foot' }, h('span', { cls: 'm' }, '메인 맥에 저장 · 옵시디언 소비 대시보드와 같이 써요'), h('span', { style: 'flex:1' }),
+      h('button', { cls: 'btn sm', onclick: () => close() }, '취소'),
+      h('button', { cls: 'btn sm pri', onclick: async () => {
+        try { await api('/api/spend/edit', { method: 'POST', body: { payKey: r.payKey, merchant: r.merchant, cat, allShop: all.checked, payMemo: pm.value, shopMemo: sm.value } }); toast('저장했어요'); close(); after ? after() : render(); }
+        catch (x) { toast(x.message); }
+      } }, '저장')));
+  const close = () => { pop.remove(); document.removeEventListener('mousedown', off, true); };
+  const off = (e) => { if (!pop.contains(e.target)) close(); };
+  document.body.append(pop);
+  const b = anchor.getBoundingClientRect();
+  pop.style.left = Math.max(8, Math.min(b.left, innerWidth - 310)) + 'px';
+  pop.style.top = (b.bottom + 6 + pop.offsetHeight > innerHeight ? Math.max(8, b.top - pop.offsetHeight - 6) : b.bottom + 6) + 'px';
+  setTimeout(() => document.addEventListener('mousedown', off, true), 0);
+}
+const shopName = (r) => (r.shopMemo ? `${r.merchant}(${r.shopMemo})` : r.merchant) || '결제';
+
 // ---------- 창 (폼) ----------
 function formModal(title, body, buttons) {
   const close = () => { bg.remove(); document.removeEventListener('keydown', esc); };
@@ -565,34 +620,49 @@ async function paraPage() {
     (it) => it.type === 'note' && !(it.projects || []).includes(p.name), (it) => setProps(it, { project: p.name }, `${it.name} → 프로젝트 ${p.name}`));
 
   const KIND = { project: '프로젝트', area: '영역', resource: '리소스', archive: '아카이브' };
-  const tileGrid = (title, list, meta, droppable) => {
+  // 영역 · 리소스 · 아카이브 · 진행 중 프로젝트 칸으로 끌어다 놓기 = 종류 바꾸기 (PARA 대시보드와 같은 규칙, 묻고 나서)
+  const paraCat = (x) => (String(x.path || '').startsWith('4. Archive/') || x.type === 'archive' ? 'archive' : ['project', 'area', 'resource'].includes(x.type) ? x.type : null);
+  const moveCat = (it, target) => {
+    const NAME = { project: '진행 중 프로젝트', area: '영역', resource: '리소스', archive: '아카이브' };
+    const from = NAME[paraCat(it)] || '노트';
+    const choices = target === 'archive' && it.type === 'project'
+      ? [[{ status: '완료' }, '완료로 보관'], [{ status: '중단' }, '중단으로 보관']]
+      : [[target === 'project' ? { type: 'project', status: '진행 중' } : target === 'area' ? { type: 'area', status: '영역' } : target === 'resource' ? { type: 'resource', status: '자원' }
+          : it.type === 'area' ? { status: '아카이브' } : { type: 'archive', status: '아카이브' }, `${NAME[target]}로 옮기기`]];
+    formModal(`${it.name} — ${NAME[target]}로 옮길까요?`, [h('div', { cls: 'm' }, `${from} → ${NAME[target]}. 저장하면 PARA Auto Mover 가 몇 초 뒤 폴더도 옮겨요.`)],
+      (close) => [h('button', { cls: 'btn', onclick: close }, '취소'), ...choices.map(([patch, label], i) => h('button', { cls: 'btn' + (i === choices.length - 1 ? ' pri' : ''), onclick: async () => {
+        try { await api('/api/note/props', { method: 'POST', body: { path: 'vault:' + it.path, set: patch } }); close(); toast(`${it.name} → ${NAME[target]}`); render(); } catch (x) { toast(x.message); }
+      } }, label))]);
+  };
+  const sectionDrop = (el, target) => dropZone(el, (x) => { const c = paraCat(x); return !!c && c !== target; }, (x) => moveCat(x, target));
+  const tileGrid = (title, list, meta, droppable, target) => {
     const TOP = 8;
     const all = () => listModal(`${title} 전체 (최근 입력 순)`, [[title, list.map((x) => ({ ...x, meta: meta(x) }))]]);
-    return h('div', { cls: 'card mt' }, h('div', { cls: 'card-h' }, h('span', { cls: 'card-t' }, title), h('span', { cls: 'cnt' }, list.length), h('span', { cls: 'm' }, '최근 입력 순'),
+    return sectionDrop(h('div', { cls: 'card mt' }, h('div', { cls: 'card-h' }, h('span', { cls: 'card-t' }, title), h('span', { cls: 'cnt' }, list.length), h('span', { cls: 'm' }, '최근 입력 순 · 여기로 끌어다 놓으면 ' + title + '(으)로'),
         list.length ? h('a', { cls: 'more', onclick: all }, '전체 보기') : null),
       list.length ? h('div', { cls: 'tiles' }, ...list.slice(0, TOP).map((x) => {
-          const t = h('div', { cls: 'card area', onclick: vnote(x) }, h('div', { cls: 'an' }, x.name),
-            h('div', { cls: 'as' }, meta(x)), x.lastInput ? h('div', { cls: 'as faint' }, `최근 입력 ${agoDate(x.lastInput)}`) : null);
+          const t = draggable(h('div', { cls: 'card area', onclick: vnote(x) }, h('div', { cls: 'an' }, x.name),
+            h('div', { cls: 'as' }, meta(x)), x.lastInput ? h('div', { cls: 'as faint' }, `최근 입력 ${agoDate(x.lastInput)}`) : null), x);
           return droppable ? dropZone(t, (it) => ['note', 'project', 'resource'].includes(it.type) && it.path !== x.path && !(it.areas || []).includes(x.name),
             (it) => setProps(it, { area: x.name }, `${it.name} → ${title} ${x.name}`)) : t;
         }),
-        list.length > TOP ? h('div', { cls: 'card area more-tile', onclick: all }, `+ ${list.length - TOP}개 더 보기`) : null) : empty('없음'));
+        list.length > TOP ? h('div', { cls: 'card area more-tile', onclick: all }, `+ ${list.length - TOP}개 더 보기`) : null) : empty('없음 · 여기로 끌어다 놓을 수 있어요')), target);
   };
   return [head('PARA 대시보드', '오늘 할 일과 진행 상황 · 카드를 끌어다 상태·프로젝트·영역을 바꿀 수 있어요',
       h('button', { cls: 'btn pri', onclick: () => newItemModal('note') }, icon('plus', 14), '새 노트'),
       h('button', { cls: 'btn', onclick: () => newItemModal('project') }, icon('flag', 14), '새 프로젝트'),
       h('button', { cls: 'btn', onclick: () => newItemModal('area') }, icon('layers', 14), '새 영역')), kpis,
     h('div', { cls: 'grid g21 mt' }, board, h('div', { cls: 'stack' }, recent, deadlines, checklist)),
-    h('div', { cls: 'card-h', style: 'margin-top:22px' }, h('span', { cls: 'card-t' }, '진행 중 프로젝트'), h('span', { cls: 'cnt' }, P.doing.length)),
-    P.doing.length ? h('div', { cls: 'grid g3' }, P.doing.map(projCard)) : card(null, null, null, empty('진행 중인 프로젝트가 없어요')),
-    tileGrid('영역', P.areas, (a) => `프로젝트 ${a.active || 0} · 노트 ${a.noteCount || 0}`, true),
-    tileGrid('리소스', P.resources, (r) => `노트 ${r.noteCount || 0}`, true),
-    tileGrid('아카이브', P.archives, (r) => [KIND[r.type] || '', r.type === 'project' ? r.status : '', `노트 ${r.noteCount || 0}`].filter(Boolean).join(' · '))];
+    sectionDrop(h('div', { cls: 'proj-sec' }, h('div', { cls: 'card-h', style: 'margin-top:22px' }, h('span', { cls: 'card-t' }, '진행 중 프로젝트'), h('span', { cls: 'cnt' }, P.doing.length), h('span', { cls: 'm' }, '대기 프로젝트·아카이브를 여기로 끌어 놓으면 진행 중으로')),
+      P.doing.length ? h('div', { cls: 'grid g3' }, P.doing.map(projCard)) : card(null, null, null, empty('진행 중인 프로젝트가 없어요'))), 'project'),
+    tileGrid('영역', P.areas, (a) => `프로젝트 ${a.active || 0} · 노트 ${a.noteCount || 0}`, true, 'area'),
+    tileGrid('리소스', P.resources, (r) => `노트 ${r.noteCount || 0}`, true, 'resource'),
+    tileGrid('아카이브', P.archives, (r) => [KIND[r.type] || '', r.type === 'project' ? r.status : '', `노트 ${r.noteCount || 0}`].filter(Boolean).join(' · '), false, 'archive')];
 }
 
 // ---------- 👥 연락 ----------
 let peopleQ = '';
-let mailAll = false;
+let mailAll = false, mailMore = false;
 async function peoplePage() {
   const [C, ML, TS] = await Promise.all([api('/api/contacts'), api('/api/mail'), api('/api/tasks')]);
   const c = C.counts;
@@ -607,13 +677,6 @@ async function peoplePage() {
   };
   const q = h('input', { cls: 'search', placeholder: '이름이나 메모로 찾기', value: peopleQ, oninput: (e) => { peopleQ = e.target.value; draw(); } });
   draw();
-  const rooms = card('카톡방', C.rooms.length, null, h('div', { cls: 'list' }, C.rooms.slice(0, 15).map((r) =>
-    h('div', { cls: 'row click', onclick: () => openPerson(r.room) }, lic('chat'), h('span', { cls: 't' }, r.room), h('span', { cls: 'm' }, `${r.months}개월 · ${ago(r.last)}`)))));
-  const todo = card('확인할 메일', ML.items.length, null, h('div', { cls: 'list' }, ML.items.length ? ML.items.map((m) => mailRow(m, true)) : [empty('안 읽은 메일 중 챙길 게 없어요')]));
-  const rec = ML.recent.filter((m) => mailAll || !m.bulk);
-  const recent = h('div', { cls: 'card' }, h('div', { cls: 'card-h' }, h('span', { cls: 'card-t' }, '받은 메일'), h('span', { cls: 'cnt' }, rec.length),
-      h('div', { cls: 'seg', style: 'margin-left:auto' }, [[false, '사람이 보낸 것'], [true, '광고·알림 포함']].map(([k, t]) => h('button', { cls: mailAll === k ? 'on' : '', onclick: () => { mailAll = k; render(); } }, t)))),
-    h('div', { cls: 'list' }, rec.length ? rec.slice(0, 20).map((m) => mailRow(m, false)) : [empty('최근 받은 메일이 없어요')]));
   // ---- 위 카드: 내가 약속한 것 · 해야 할 것 — 사람별 / 통화에서 / 카톡에서 / 메일에서
   const open = TS.items.filter((t) => t.status === ' ').sort((x, y) => (x.due || '9999').localeCompare(y.due || '9999'));
   const whoOf = (t) => (t.who ? t.who.split(/\s*,\s*/) : t.noteWith || []).filter(Boolean);
@@ -641,25 +704,57 @@ async function peoplePage() {
     promCard('phone', 'c-green', '통화에서', open.filter((t) => t.src === 'call'), '통화에서 정한 할 일이 없어요'),
     promCard('chat', 'c-orange', '카톡에서', open.filter((t) => t.src === 'kakao'), '카톡에서 정한 할 일이 없어요'),
     promCard('mail', 'c-blue', '메일에서', open.filter((t) => t.src === 'mail' || /메일/.test(t.ctx || '')), '챙길 메일이 없어요', mailExtra));
-  return [head('연락 대시보드', '내가 약속한 것 · 해야 할 것을 사람 · 통화 · 카톡 · 메일별로'),
+  // ---- 카톡 · 통화 · 메일 한 줄 (같은 높이, 넘치면 칸 안에서 스크롤)
+  const kakao = card('카톡', C.rooms.length, null, h('div', { cls: 'list fill' }, C.rooms.slice(0, 30).map((r) =>
+    h('div', { cls: 'row click crow', onclick: () => (r.path ? openNote(r.path) : openPerson(r.room)) }, lic('chat'),
+      h('div', { cls: 't2 stacked' }, h('div', { cls: 'a' }, r.room), h('div', { cls: 'gist' }, r.summary || `${r.months}개월`)),
+      h('span', { cls: 'm' }, ago(r.last)), r.path ? sumBtn(r.path, r.room) : null))));
+  const calls = card('통화', (C.calls || []).length, null, h('div', { cls: 'list fill' }, (C.calls || []).length ? C.calls.map((x) =>
+    h('div', { cls: 'row click crow', onclick: () => openNote(x.path) }, lic('phone'),
+      h('div', { cls: 't2 stacked' }, h('div', { cls: 'a' }, x.title.replace(/ · \d{2}\/\d{2}$/, ''), x.duration ? h('span', { cls: 'kindtag' }, x.duration) : null), h('div', { cls: 'gist' }, x.summary || '')),
+      h('span', { cls: 'm' }, ago(x.when)), sumBtn(x.path, x.title))) : [empty('통화 기록이 없어요')]));
+  const MAILN = 6;
+  const mlist = ML.recent.filter((m) => mailAll || m.kind === 'person').sort((x, y) => String(y.when).localeCompare(String(x.when)));
+  const mailBox = h('div', { cls: 'card' }, h('div', { cls: 'card-h' }, h('span', { cls: 'card-t' }, '메일'), h('span', { cls: 'cnt' }, mlist.length),
+      h('div', { cls: 'seg', style: 'margin-left:auto' }, [[false, '사람'], [true, '알림·광고 포함']].map(([k, t]) => h('button', { cls: mailAll === k ? 'on' : '', onclick: () => { mailAll = k; mailMore = false; render(); } }, t)))),
+    h('div', { cls: 'list fill' }, ...(mlist.length ? (mailMore ? mlist : mlist.slice(0, MAILN)).map((m) => h('div', { cls: 'row click crow', onclick: () => openMail(m.id) }, avatar(m.name, 'sm'),
+        h('div', { cls: 't2 stacked' }, h('div', { cls: 'a' }, m.name, m.kind !== 'person' ? h('span', { cls: 'kindtag' }, m.kind === 'promo' ? '광고' : '알림') : null), h('div', { cls: 'gist' }, m.subject)),
+        h('span', { cls: 'm' }, ago(m.when)))) : [empty(mailAll ? '최근 받은 메일이 없어요' : '사람이 보낸 최근 메일이 없어요 — 알림·광고 포함을 눌러 보세요')]),
+      mlist.length > MAILN ? h('a', { cls: 'more-line', onclick: () => { mailMore = !mailMore; render(); } }, mailMore ? '접기' : `전체 보기 (${mlist.length}통)`) : null));
+  return [head('연락 대시보드', '내가 약속한 것 · 해야 할 것, 그리고 카톡 · 통화 · 메일'),
     promises,
-    h('div', { cls: 'grid g21 mt' }, card('사람', C.contacts.length, null, q, h('div', { style: 'height:12px' }), grid), h('div', { cls: 'stack' }, rooms)),
-    h('div', { cls: 'mt' }), recent];
+    h('div', { cls: 'grid g3 mt home-eq' }, kakao, calls, mailBox),
+    h('div', { cls: 'mt' }), card('사람', C.contacts.length, null, q, h('div', { style: 'height:12px' }), grid)];
 }
 function openPerson(name) { cache.person = name; page = 'person'; render(); }
+let personTab = 'all';
 async function personPage() {
   const P = await api('/api/person?name=' + encodeURIComponent(cache.person || ''));
   const i = P.info || {};
-  const calls = card('통화', P.calls.length, null, h('div', { cls: 'list' }, P.calls.length ? P.calls.map((x) => h('div', { cls: 'row click', onclick: () => openNote(x.path) },
-    lic('phone'), h('div', { cls: 't2' }, h('div', { cls: 'a' }, x.summary || x.title), h('div', { cls: 'b' }, `${x.when} · ${x.duration || ''}`)))) : [empty('통화 기록이 없어요')]));
-  const talks = card('카톡', P.talks.length, null, h('div', { cls: 'list' }, P.talks.length ? P.talks.map((x) => h('div', { cls: 'row click', onclick: () => openNote(x.path) },
-    lic('chat'), h('span', { cls: 't' }, x.title), h('span', { cls: 'm' }, ago(x.when)))) : [empty('카톡 기록이 없어요')]));
-  const pm = card('메일', (P.mails || []).length, null, h('div', { cls: 'list' }, (P.mails || []).length ? P.mails.map((m) => mailRow(m, false)) : [empty('이 사람과 주고받은 최근 메일이 없어요')]));
-  const tasks = card('함께 할 일', P.tasks.length, null, h('div', { cls: 'list' }, P.tasks.length ? P.tasks.map((t) => taskRow(t, true)) : [empty('이 사람과 관련된 할 일이 없어요')]));
+  const openT = P.tasks.filter((t) => t.status === ' '), doneT = P.tasks.filter((t) => /[xX]/.test(t.status));
+  const todo = card('함께 할 일', openT.length, null, h('div', { cls: 'list' }, openT.length ? openT.map((t) => taskRow(t, true)) : [empty('이 사람과 남은 할 일이 없어요')]));
+  const done = card('했던 일', doneT.length, null, h('div', { cls: 'list' }, doneT.length ? doneT.slice(0, 12).map((t) => taskRow(t, true)) : [empty('끝낸 일이 아직 없어요')]));
+  // 소통 기록: 통화 · 카톡 · 메일을 시간 순으로
+  const items = [
+    ...P.calls.map((x) => ({ k: 'call', when: x.when, el: h('div', { cls: 'row click crow', onclick: () => openNote(x.path) }, lic('phone'),
+      h('div', { cls: 't2 stacked' }, h('div', { cls: 'a' }, '통화', h('span', { cls: 'kindtag' }, [x.when.slice(0, 16), x.duration].filter(Boolean).join(' · '))), h('div', { cls: 'gist' }, x.summary || x.title)),
+      sumBtn(x.path, '통화 요약')) })),
+    ...P.talks.map((x) => ({ k: 'kakao', when: x.when, el: h('div', { cls: 'row click crow', onclick: () => openNote(x.path) }, lic('chat'),
+      h('div', { cls: 't2 stacked' }, h('div', { cls: 'a' }, x.title, h('span', { cls: 'kindtag' }, `카톡 · ${ago(x.when)}`)), h('div', { cls: 'gist' }, x.summary || '')),
+      sumBtn(x.path, x.title)) })),
+    ...(P.mails || []).map((m) => ({ k: 'mail', when: m.when, el: h('div', { cls: 'row click crow', onclick: () => openMail(m.id) }, lic('mail'),
+      h('div', { cls: 't2 stacked' }, h('div', { cls: 'a' }, m.subject, h('span', { cls: 'kindtag' }, `메일 · ${ago(m.when)}`)), h('div', { cls: 'gist' }, m.why || plain(m.snippet).slice(0, 90)))) })),
+  ].sort((x, y) => String(y.when).localeCompare(String(x.when)));
+  const cnt = (k) => items.filter((x) => k === 'all' || x.k === k).length;
+  const shown = items.filter((x) => personTab === 'all' || x.k === personTab);
+  const log = h('div', { cls: 'card' }, h('div', { cls: 'card-h' }, h('span', { cls: 'card-t' }, '소통 기록'), h('span', { cls: 'cnt' }, items.length),
+      h('div', { cls: 'seg', style: 'margin-left:auto' }, [['all', '전체'], ['call', '통화'], ['kakao', '카톡'], ['mail', '메일']].map(([k, t]) => h('button', { cls: personTab === k ? 'on' : '', onclick: () => { personTab = k; render(); } }, `${t} ${cnt(k)}`)))),
+    h('div', { cls: 'list' }, shown.length ? shown.map((x) => x.el) : [empty('기록이 없어요')]));
   return [h('div', { cls: 'head' }, h('div', { style: 'display:flex;gap:14px;align-items:center' }, avatar(P.name, 'lg'),
       h('div', {}, h('h1', {}, P.name), h('div', { cls: 'sub' }, [i.last ? `마지막 연락 ${ago(i.last)}` : '', i.calls ? `통화 ${i.calls}번` : '', i.memo || ''].filter(Boolean).join(' · ') || '연락처 노트가 없는 대화방'))),
     h('div', { cls: 'acts' }, h('button', { cls: 'btn', onclick: go('people') }, icon('back', 14), '연락'), i.path ? h('button', { cls: 'btn', onclick: () => openNote(i.path) }, '연락처 노트') : null)),
-    h('div', { cls: 'grid g2' }, h('div', { cls: 'stack' }, calls, pm), h('div', { cls: 'stack' }, tasks, talks))];
+    h('div', { cls: 'grid g2' }, todo, done),
+    h('div', { cls: 'mt' }), log];
 }
 
 // ---------- 메일 (연락 안에서) ----------
@@ -1028,10 +1123,11 @@ async function calendarPage() {
 // ---------- 💳 소비 대시보드 (현대카드 승인 문자·이용내역 — Rappo 가 소비/YYYY-MM.md 로) ----------
 let spendMonth = '', spendCat = '';
 const CAT_NAME = { 생활: '생활', 의료: '의료', 사치: '사치', 여가: '여가', 사교: '사교', 기타: '기타' };
-const CAT_COL = { 생활: '#5ea2ff', 의료: '#4cd387', 사치: '#b78cff', 여가: '#ffb340', 사교: '#ff7eb6', 기타: '#8a8a93' };
+const CAT_COL = { 생활: '#5ea2ff', 의료: '#4cd387', 사치: '#b78cff', 여가: '#ffb340', 사교: '#ff7eb6', 기타: '#8a8a93', 업무: '#3fd1c7' };
 async function spendPage() {
   const d = await api('/api/spend?month=' + encodeURIComponent(spendMonth));
   spendMonth = d.month;
+  if (d.allCats) spendCats = d.allCats;
   const [y, m] = d.month.split('-').map(Number);
   const nav = (k) => () => { spendMonth = k; spendCat = ''; render(); };
   const diff = d.lastSame ? Math.round((d.total - d.lastSame) / Math.abs(d.lastSame) * 100) : null;
@@ -1058,10 +1154,10 @@ async function spendPage() {
   const lst = d.list.filter((p) => !spendCat || p.cat === spendCat);
   const list = h('div', { cls: 'card' }, h('div', { cls: 'card-h' }, h('span', { cls: 'card-t' }, `결제 내역 ${lst.length}건`),
       spendCat ? h('a', { cls: 'more', onclick: () => { spendCat = ''; render(); } }, `${CAT_NAME[spendCat] || spendCat} 만 보는 중 · 모두 보기`) : null),
-    h('div', { cls: 'list' }, lst.length ? lst.map((p) => h('div', { cls: 'row' + (p.canceledBy || p.cancels ? ' canceled' : '') },
+    h('div', { cls: 'list' }, lst.length ? lst.map((p) => h('div', { cls: 'row click' + (p.canceledBy || p.cancels ? ' canceled' : ''), title: '눌러서 분류 · 메모', onclick: (e) => spendPop(e.currentTarget, p) },
       h('span', { cls: 'm', style: 'min-width:74px' }, `${p.date.slice(5).replace('-', '/')} ${p.time}`),
       h('span', { cls: 'dot', style: `background:${CAT_COL[p.cat] || '#8a8a93'}` }),
-      h('div', { cls: 't2' }, h('div', { cls: 'a' }, p.merchant), h('div', { cls: 'b' }, [CAT_NAME[p.cat] || p.cat, p.memo, p.card].filter(Boolean).join(' · '))),
+      h('div', { cls: 't2' }, h('div', { cls: 'a' }, shopName(p)), h('div', { cls: 'b' }, [CAT_NAME[p.cat] || p.cat, p.payMemo, p.memo, p.card].filter(Boolean).join(' · '))),
       p.canceledBy ? h('span', { cls: 'pill' }, '취소됨') : p.cancels ? h('span', { cls: 'pill green' }, '결제 취소') : null,
       h('b', { cls: p.amount < 0 ? 'neg' : '' }, won(p.amount)))) : [empty('결제가 없어요')]));
   const ymax = Math.max(1, ...d.year.map((x) => x[1]));

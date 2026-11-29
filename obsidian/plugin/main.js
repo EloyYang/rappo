@@ -3763,6 +3763,12 @@ class AIView extends ItemView {
 }
 
 module.exports = class RappoSearch extends Plugin {
+  // 다른 곳(Rappo 서버 웹)에서 data.json 을 고치면 다시 읽기 — 결제 메모·분류가 덮어써지지 않게
+  async onExternalSettingsChange() {
+    const d = (await this.loadData()) || {};
+    this.data = Object.assign(this.data || {}, d);
+    try { this.app.workspace.trigger('rappo:data-changed'); } catch (e) { /* 없음 */ }
+  }
   async onload() {
     const data = (await this.loadData()) || {};
     this.data = data;
