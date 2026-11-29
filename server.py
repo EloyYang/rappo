@@ -1046,6 +1046,12 @@ def new_item(d: dict) -> dict:
         raise ValueError("이름을 적어 주세요")
     folder = {"project": f"1. Projects/{name}", "area": f"2. Areas/{name}"}.get(kind, "0. Inbox")
     p = vault_file(f"{folder}/{name}.md", must_exist=False)
+    if p.exists() and d.get("auto"):          # 이름 없이 만든 것: 「… (2)」 처럼 뒤에 번호
+        base, n = name, 2
+        while p.exists():
+            name = f"{base} ({n})"
+            folder = {"project": f"1. Projects/{name}", "area": f"2. Areas/{name}"}.get(kind, "0. Inbox")
+            p, n = vault_file(f"{folder}/{name}.md", must_exist=False), n + 1
     if p.exists():
         raise ValueError(f"같은 이름이 이미 있어요: {folder}/{name}.md")
     tpl = VAULT / "_Templates" / {"project": "프로젝트.md", "area": "영역.md"}.get(kind, "노트.md")

@@ -549,7 +549,7 @@ async function newItemModal(kind, status, pre) {
   const names = await api('/api/paranames').catch(() => ({ areas: [], projects: [] }));
   const LABEL = { note: '새 노트', project: '새 프로젝트', area: '새 영역' };
   const opts = kind === 'note' ? ['시작 전', '진행 중', '메모용', '완료'] : kind === 'project' ? ['시작 안 함', '진행 중'] : [];
-  const name = h('input', { placeholder: kind === 'note' ? '이름 (비워 두면 「새 노트 날짜 시각」)' : '이름' });
+  const name = h('input', { placeholder: `이름 (비워 두면 「${LABEL[kind]} 날짜 시각」)` });
   const st = opts.length ? h('select', {}, opts.map((o) => h('option', { value: o, selected: o === (status || opts[0]) }, o))) : null;
   const dl = (id, xs) => h('datalist', { id }, xs.map((x) => h('option', { value: x })));
   const area = kind !== 'area' ? h('input', { placeholder: '영역 (쉼표로 여러 개)', list: 'dl-areas', value: (pre.area || []).join(', ') }) : null;
@@ -559,12 +559,13 @@ async function newItemModal(kind, status, pre) {
   body.value = pre.body || '';
   const whoBox = kind !== 'area' ? whoInput((pre.with || []).join(', ')) : null;
   const err = h('div', { cls: 'err' });
-  const nowName = () => { const d = new Date(); return `새 노트 ${today()} ${pad(d.getHours())}${pad(d.getMinutes())}`; };
+  const nowName = () => { const d = new Date(); return `${LABEL[kind]} ${today()} ${pad(d.getHours())}${pad(d.getMinutes())}`; };
   const create = async () => {
-    const nm = name.value.trim() || (kind === 'note' ? nowName() : '');
+    const auto = !name.value.trim();
+    const nm = name.value.trim() || nowName();
     return api('/api/note/new', { method: 'POST', body: { kind, name: nm, status: st ? st.value : '', end: end ? end.value : '',
       area: area ? area.value.split(',').map((x) => x.trim()).filter(Boolean) : [], project: proj && proj.value.trim() ? [proj.value.trim()] : [], body: body.value,
-      with: whoBox ? whoBox.input.value.split(',').map((x) => x.trim()).filter(Boolean) : [] } });
+      with: whoBox ? whoBox.input.value.split(',').map((x) => x.trim()).filter(Boolean) : [], auto } });
   };
   // 버튼은 '만들기' 하나(빠르게 만들고 그대로). 길게 쓰려면 아래 '편집기로 열기 · 새 창으로 열기'
   let closeRef = () => {};
@@ -601,7 +602,7 @@ const headOpenBtns = (run) => [
 // 새 할 일 (라포 홈 + 할 일 · N) — 새 노트와 같은 형식, 할 일 노트도 함께 만들어짐
 async function newTaskModal(pre) {
   pre = pre || {};
-  const text = h('input', { placeholder: '할 일 (예: 견적서 수정본 메일로 보내기)', value: pre.text || '' });
+  const text = h('input', { placeholder: '할 일 (예: 견적서 수정본 메일로 보내기) — 편집 열기 · 새창 열기는 비워 둬도 돼요', value: pre.text || '' });
   const prio = h('select', {}, ['높음', '보통', '낮음'].map((p) => h('option', { value: p, selected: p === '보통' }, p)));
   const due = h('input', { type: 'date', value: pre.due || '' });
   const whoBox = whoInput(pre.who || '');
@@ -610,7 +611,10 @@ async function newTaskModal(pre) {
   let closeRef = () => {};
   const run = async (mode) => {
     err.textContent = '';
-    if (!text.value.trim()) { err.textContent = '할 일을 적어 주세요'; text.focus(); return; }
+    if (!text.value.trim()) {
+      if (mode === 'stay') { err.textContent = '할 일을 적어 주세요 — 비워 두고 쓰려면 오른쪽 위 편집 열기 · 새창 열기'; text.focus(); return; }
+      const d = new Date(); text.value = `새 할 일 ${today()} ${pad(d.getHours())}${pad(d.getMinutes())}`;   // 이름 없이 바로 열기
+    }
     const w = mode === 'window' ? window.open('about:blank', '_blank') : null;
     try {
       const t = await api('/api/tasks', { method: 'POST', body: { text: text.value, prio: prio.value, due: due.value, who: whoBox.input.value, ctx: ctx.value } });
