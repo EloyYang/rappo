@@ -1212,6 +1212,61 @@ def set_props(d: dict) -> dict:
     return {"ok": True}
 
 
+def rename_item(d: dict) -> dict:
+    """노트·프로젝트·영역 이름 바꾸기. 옵시디언처럼 볼트 안의 [[링크]] 도 함께 고친다.
+    프로젝트·영역이 「폴더/같은 이름.md」 꼴이면 폴더 이름도 같이 바꾼다."""
+    p = vault_file(str(d.get("path", "")))
+    new = safe_name(d.get("name"))
+    if not new:
+        raise ValueError("새 이름을 적어 주세요")
+    old = unicodedata.normalize("NFC", p.stem)
+    if new == old:
+        return {"path": "vault:" + unicodedata.normalize("NFC", p.relative_to(VAULT.resolve()).as_posix()), "links": 0}
+    if p.name in ("할 일.md", "라포 홈.md", "PARA 대시보드.md"):
+        raise PermissionError(p.name)
+    folder_note = unicodedata.normalize("NFC", p.parent.name) == old and p.parent != VAULT.resolve()
+    if folder_note:
+        dst_dir = p.parent.with_name(new)
+        dst = dst_dir / f"{new}.md"
+    else:
+        dst_dir, dst = p.parent, p.with_name(f"{new}.md")
+    rel_dst = unicodedata.normalize("NFC", dst.relative_to(VAULT.resolve()).as_posix())
+    vault_file(rel_dst, must_exist=False)                          # 볼트 안 · 숨김 폴더 아님 확인
+    if dst.exists() or (folder_note and dst_dir.exists()) or any(
+            unicodedata.normalize("NFC", x.stem) == new for x in VAULT.rglob(f"*.md") if ".trash" not in x.parts):
+        raise FileExistsError(f"'{new}' 이름의 노트가 이미 있어요")
+    link = re.compile(r"\[\[((?:[^\]|#\n]*/)?)" + re.escape(old) + r"(?=[\]|#])")
+    changed = 0
+    with WRITE_LOCK:
+        if folder_note:
+            p.parent.rename(dst_dir)
+            (dst_dir / p.name).rename(dst)
+        else:
+            p.rename(dst)
+        for f in VAULT.rglob("*.md"):
+            parts = f.relative_to(VAULT).parts
+            if parts and (parts[0].startswith(".") or parts[0] == ".trash"):
+                continue
+            try:
+                t = f.read_text(encoding="utf-8")
+            except Exception:
+                continue
+            if "[[" not in t or old not in unicodedata.normalize("NFC", t):
+                continue
+            t2 = link.sub(lambda m: "[[" + m.group(1) + new, unicodedata.normalize("NFC", t))
+            if t2 != unicodedata.normalize("NFC", t):
+                f.write_text(t2, encoding="utf-8")
+                changed += 1
+    # 즐겨찾기 경로도 따라가게
+    old_key = "vault:" + unicodedata.normalize("NFC", p.relative_to(VAULT.resolve()).as_posix())
+    new_key = "vault:" + rel_dst
+    with ACC_LOCK:
+        allf = _rw("favorites.json")
+        if any(old_key in v for v in allf.values()):
+            _rw("favorites.json", {u: [new_key if x == old_key else x for x in v] for u, v in allf.items()})
+    return {"path": new_key, "links": changed}
+
+
 # ---------- 캘린더 (Rappo 앱이 내보낸 calendar-events.json, 고치기는 calendar-edits.json → Rappo 앱이 맥·구글 캘린더에) ----------
 def calendar() -> dict:
     d = read_json(plugin_dir() / "calendar-events.json", None)
@@ -2191,10 +2246,10 @@ class H(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/api/tasks/([\w-]+)/note", u.path)
             if m:
                 return self.json(task_note(m.group(1)))
-            if u.path in ("/api/note/new", "/api/note/save", "/api/note/props", "/api/calendar/edit"):
+            if u.path in ("/api/note/new", "/api/note/save", "/api/note/props", "/api/note/rename", "/api/calendar/edit"):
                 d = self.body()
                 try:
-                    fn = {"/api/note/new": new_item, "/api/note/save": save_note, "/api/note/props": set_props, "/api/calendar/edit": cal_edit}[u.path]
+                    fn = {"/api/note/new": new_item, "/api/note/save": save_note, "/api/note/props": set_props, "/api/note/rename": rename_item, "/api/calendar/edit": cal_edit}[u.path]
                     return self.json(fn(d))
                 except PermissionError:
                     return self.json({"error": "이 위치에는 쓸 수 없어요"}, 403)

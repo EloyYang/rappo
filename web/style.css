@@ -630,3 +630,17 @@ table.db tr.click:hover td { background: var(--hover); }
 .full-list { max-height: 64vh; }
 .full-list .row { border-radius: 8px; }
 .full-list .prow { padding-left: 8px; padding-right: 8px; border-radius: 8px; }
+/* 라포 홈: 노트·프로젝트·영역 편집 버튼(✎) · 영역 타일 */
+.row-edit { flex: none; opacity: 0; transition: opacity .12s; margin-top: -2px; }
+.hrow:hover .row-edit, .atile:hover .row-edit, .row-edit:focus-visible { opacity: .8; }
+.row-edit:hover { opacity: 1 !important; color: var(--ac-tx); }
+@media (hover: none) { .row-edit { opacity: .55; } }
+.atiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; padding: 0 2px 2px; }
+.atile { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--soft); min-width: 0; text-align: left; }
+.atile.click { cursor: pointer; }
+.atile:hover { background: var(--hover); border-color: var(--line2); }
+.at-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.at-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.at-sub { font-size: 11px; color: var(--mu); padding-left: 25px; }
+.atile.add { flex-direction: row; align-items: center; justify-content: center; color: var(--mu); border-style: dashed; background: none; font: inherit; }
+.atile.add:hover { color: var(--ac-tx); }

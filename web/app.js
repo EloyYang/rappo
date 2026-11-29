@@ -229,7 +229,7 @@ async function homePage() {
     const n = x.n;
     return h('div', { cls: 'hrow click', onclick: () => openNote('vault:' + n.path) }, statusDot(n),
       h('div', { cls: 'hmain' }, h('div', { cls: 'htitle' }, n.name), propChips(n, 'note', saveNote(n))),
-      h('span', { cls: 'hkind' }, '노트'));
+      editBtn(n, 'note'), h('span', { cls: 'hkind' }, '노트'));
   };
   const LIMIT = 14;
   const nowCard = card('지금 할 것', items.length, go('tasks'), h('div', { cls: 'hlist fill' },
@@ -240,10 +240,19 @@ async function homePage() {
   const projRow = (p) => h('div', { cls: 'hrow click', onclick: () => openNote('vault:' + p.path) }, statusDot(p),
     h('div', { cls: 'hmain' }, h('div', { cls: 'htitle' }, p.name),
       p.progress !== null && p.progress !== undefined && p.status === '진행 중' ? h('div', { cls: 'hbar' }, h('div', { cls: 'bar' }, h('i', { style: `width:${p.progress}%` })), h('span', { cls: 'm' }, `${p.progress}%`)) : null,
-      propChips(p, 'project', saveNote(p))));
+      propChips(p, 'project', saveNote(p))), editBtn(p, 'project'));
   const projCard = card('진행 중 프로젝트', PA ? PA.doing.length : 0, go('para'), h('div', { cls: 'hlist fill' },
     pprojs.length ? pprojs.slice(0, 7).map(projRow) : [empty('진행 중·시작 전 프로젝트가 없어요')],
     pprojs.length > 7 ? h('a', { cls: 'more-line', onclick: go('para') }, `+ ${pprojs.length - 7}개 더 (대기 중 포함)`) : null));
+  // ---- 영역: 타일 (눌러서 열기 · ✎ 편집)
+  const areas = PA ? PA.areas : [];
+  const AREA_TOP = 12;
+  const areaTile = (a) => h('div', { cls: 'atile click', onclick: () => openNote('vault:' + a.path) },
+    h('div', { cls: 'at-top' }, lic('layers'), h('span', { cls: 'at-name' }, a.name), editBtn({ ...a, type: 'area' }, 'area')),
+    h('div', { cls: 'at-sub' }, `프로젝트 ${a.active || 0} · 노트 ${a.noteCount || 0}`));
+  const areaCard = card('영역', areas.length, go('para'), h('div', { cls: 'atiles' },
+    areas.length ? areas.slice(0, AREA_TOP).map(areaTile) : [empty('영역이 없어요')],
+    h('button', { cls: 'atile add', onclick: () => newItemModal('area') }, icon('plus', 13), '새 영역')));
   // 최근 연락: 통화 · 카톡 · 메일을 시간 순으로 한 목록
   const contactsAll = [
     ...d.recent.map((n) => ({ when: n.when, el: h('div', { cls: 'row click crow', onclick: () => openNote(n.path) }, lic(KIND_ICON[n.kind]),
@@ -267,6 +276,7 @@ async function homePage() {
     kpis,
     h('div', { cls: 'mt' }), await calendarCard(false),
     h('div', { cls: 'grid g2 mt home-eq' }, nowCard, projCard),
+    h('div', { cls: 'mt' }), areaCard,
     d.mailCount ? h('div', { cls: 'grid g3 mt home-eq' }, recentCard, mailCard, spendCard) : h('div', { cls: 'grid g2 mt home-eq' }, recentCard, spendCard)];
 }
 
@@ -523,6 +533,65 @@ function formModal(title, body, buttons, headActs) {
   return close;
 }
 const field = (label, el) => h('label', { cls: 'fld' }, h('span', {}, label), el);
+
+// ---------- 노트 · 프로젝트 · 영역 편집 (라포 홈 등에서 ✎) ----------
+// 이름 바꾸기(볼트 안 [[링크]]도 함께) · 상태 · 마감 · 영역 · 프로젝트 · 누구와 · 지우기
+async function editItemModal(it, kind) {
+  kind = kind || (it.type === 'project' ? 'project' : it.type === 'area' ? 'area' : 'note');
+  const names = await api('/api/paranames').catch(() => ({ areas: [], projects: [] }));
+  const KIND = { note: '노트', project: '프로젝트', area: '영역' };
+  const opts = kind === 'note' ? ['메모용', '시작 전', '진행 중', '완료', '중단'] : kind === 'project' ? ['시작 안 함', '진행 중', '완료', '중단'] : ['영역', '아카이브'];
+  const cur = it.status || opts[0];
+  const name = h('input', { value: it.name });
+  const st = h('select', {}, [...new Set([cur, ...opts])].map((o) => h('option', { value: o, selected: o === cur }, o)));
+  const dl = (id, xs) => h('datalist', { id }, xs.map((x) => h('option', { value: x })));
+  const area = kind !== 'area' ? h('input', { placeholder: '영역 (쉼표로 여러 개)', list: 'dl-ed-areas', value: (it.areas || []).join(', ') }) : null;
+  const proj = kind === 'note' ? h('input', { placeholder: '프로젝트 (쉼표로 여러 개)', list: 'dl-ed-projects', value: (it.projects || []).join(', ') }) : null;
+  const end = kind !== 'area' ? h('input', { type: 'date', value: it.end || '' }) : null;
+  const whoBox = kind !== 'area' ? whoInput((it.with || []).join(', ')) : null;
+  const err = h('div', { cls: 'err' });
+  const list = (el) => (el ? el.value.split(',').map((x) => x.trim()).filter(Boolean) : []);
+  const save = async (close) => {
+    err.textContent = '';
+    let path = 'vault:' + it.path;
+    try {
+      const nm = name.value.trim();
+      if (!nm) { err.textContent = '이름을 적어 주세요'; return; }
+      let links = 0;
+      if (nm !== it.name) { const r = await api('/api/note/rename', { method: 'POST', body: { path, name: nm } }); path = r.path; links = r.links; }
+      // 바뀐 것만 (없던 속성을 빈 값으로 만들지 않게)
+      const same = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
+      const set = {};
+      if (st.value !== cur) set.status = st.value;
+      if (end && end.value !== (it.end || '')) set.end = end.value;
+      if (area && !same(list(area), it.areas)) set.area = list(area);
+      if (proj && !same(list(proj), it.projects)) set.project = list(proj);
+      if (whoBox && !same(list(whoBox.input), it.with)) set.with = list(whoBox.input);
+      if (Object.keys(set).length) await api('/api/note/props', { method: 'POST', body: { path, set } });
+      close();
+      toast(nm !== it.name ? `저장했어요 — 이름을 바꾸고 링크 ${links}곳도 고쳤어요` : '저장했어요');
+      render();
+    } catch (x) { err.textContent = x.message; }
+  };
+  const del = async (close) => {
+    if (!window.confirm(`'${it.name}' ${KIND[kind]}을(를) 지울까요? 볼트의 .trash 로 옮겨져서 옵시디언에서 되살릴 수 있어요.`)) return;
+    try { await api('/api/note/delete', { method: 'POST', body: { path: 'vault:' + it.path } }); close(); toast('지웠어요 (.trash)'); render(); } catch (x) { err.textContent = x.message; }
+  };
+  const body = [field('이름', name),
+    h('div', { cls: 'fld-row' }, field('상태', st), end ? field('마감', end) : null),
+    area || proj ? h('div', { cls: 'fld-row' }, area ? field('영역', area) : null, proj ? field('프로젝트', proj) : null) : null,
+    whoBox ? field('누구와', whoBox.el) : null,
+    kind === 'area' ? h('div', { cls: 'm' }, '아카이브로 바꾸면 PARA Auto Mover 가 4. Archive 로 옮겨요.') : null,
+    h('div', { cls: 'm' }, '이름을 바꾸면 볼트 안의 [[링크]]도 함께 고쳐요.'),
+    dl('dl-ed-areas', names.areas), dl('dl-ed-projects', names.projects), err];
+  formModal(`${KIND[kind]} 편집`, body, (close) => [
+    h('button', { cls: 'btn ghost danger', onclick: () => del(close) }, icon('trash', 13), '지우기'),
+    h('span', { style: 'flex:1' }),
+    h('button', { cls: 'btn', onclick: () => { close(); openNote('vault:' + it.path); } }, '노트 열기'),
+    h('button', { cls: 'btn pri', onclick: () => save(close) }, '저장')]);
+}
+const editBtn = (it, kind) => h('button', { cls: 'icon-btn row-edit', title: '편집 (이름 · 상태 · 속성 · 지우기)', 'aria-label': '편집',
+  onclick: (e) => { e.stopPropagation(); editItemModal(it, kind); } }, icon('pen', 13));
 
 // ---------- 끌어다 놓기 (PARA) ----------
 let dragItem = null;
