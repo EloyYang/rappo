@@ -537,3 +537,14 @@ table.db tr.click:hover td { background: var(--hover); }
 .home-eq > .card { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .home-eq .fill { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
 @media (max-width: 820px) { .home-eq { grid-auto-rows: auto; } .home-eq > .card { max-height: 460px; } }
+
+/* 떠 있는 창(캘린더 고르기 · 속성 · 사람 고르기 · 명령 창)은 거의 불투명하게 — 뒤 글씨와 겹치지 않게
+   (카드 안에 있는 창은 흐림 효과가 먹지 않아서 배경색으로 가린다) */
+:root { --popbg: rgba(24, 24, 28, .98); }
+@media (prefers-color-scheme: light) { :root { --popbg: rgba(255, 255, 255, .98); } }
+.cal-pick, .pop, .suggest, .pal { background: var(--popbg); }
+.cal-pick { box-shadow: 0 14px 40px rgba(0, 0, 0, .5); z-index: 30; }
+.cal-pick-row { padding: 6px 8px; }
+.cal-pick-row:hover { background: var(--sel); }
+.cal-pick-foot { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 8px; }
+.cal-pick-foot a:hover { color: var(--tx); }
