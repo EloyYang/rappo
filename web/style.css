@@ -626,3 +626,7 @@ table.db tr.click:hover td { background: var(--hover); }
 .pal-title .icon-btn { margin-left: 4px; }
 .form-body .who-wrap .suggest { z-index: 50; }
 .suggest { z-index: 60; }
+.pal-title .cnt { margin-left: 8px; }
+.full-list { max-height: 64vh; }
+.full-list .row { border-radius: 8px; }
+.full-list .prow { padding-left: 8px; padding-right: 8px; border-radius: 8px; }

@@ -860,6 +860,30 @@ def para() -> dict:
             "archives": slim(by_recent(archives))}
 
 
+def contacts_all(kind: str) -> dict:
+    """연락 대시보드 '전체 보기': 통화 전부 · 카톡방 전부 (요약은 노트에 적힌 것만 — AI 를 부르지 않음)."""
+    if kind == "calls":
+        out = []
+        cdir = root() / "통화"
+        for p in (cdir.glob("*.md") if cdir.exists() else []):
+            info = note_info(p)
+            fm, _ = frontmatter(p)
+            info["summary"] = re.sub(r"\s+", " ", str(fm.get("summary") or ""))[:120]
+            info["duration"] = str(fm.get("duration") or "")
+            out.append(info)
+        out.sort(key=lambda x: x["when"], reverse=True)
+        return {"items": out}
+    if kind == "rooms":
+        kdir, out = root() / "카톡", []
+        for d in (kdir.iterdir() if kdir.exists() else []):
+            ms = sorted(d.glob("*.md")) if d.is_dir() else []
+            if ms:
+                out.append({"room": unicodedata.normalize("NFC", d.name), "months": len(ms), "last": note_info(ms[-1])["when"], "path": rel_of(ms[-1])})
+        out.sort(key=lambda r: r["last"], reverse=True)
+        return {"items": out}
+    raise ValueError("kind")
+
+
 def contacts() -> dict:
     """연락 대시보드: 연락처 노트(통화 수·마지막 통화·카톡) + 최근 연락 순."""
     out = []
@@ -2024,6 +2048,8 @@ class H(BaseHTTPRequestHandler):
                 return self.json(para())
             if u.path == "/api/contacts":
                 return self.json(contacts())
+            if u.path == "/api/contacts/all":
+                return self.json(contacts_all(q.get("kind", [""])[0]))
             if u.path == "/api/person":
                 return self.json(person(q.get("name", [""])[0]))
             if u.path == "/api/note":

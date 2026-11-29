@@ -744,8 +744,29 @@ async function paraPage() {
 }
 
 // ---------- 👥 연락 ----------
+// 전체 보기 창: 위에 찾기, 아래 긴 목록. items 는 배열이나 (서버에서 받아 올) 함수. 줄을 누르면 창은 닫힘 (버튼은 그대로)
+function fullList(title, items, row, text) {
+  const esc = (e) => { if (e.key === 'Escape') close(); };
+  const close = () => { bg.remove(); document.removeEventListener('keydown', esc); };
+  const box = h('div', { cls: 'pal-list full-list', onclick: (e) => { if (!e.target.closest('button') && e.target.closest('.click')) close(); } }, h('div', { cls: 'empty' }, '불러오는 중…'));
+  const cnt = h('span', { cls: 'cnt' }, '');
+  let all = [];
+  const draw = (qv) => {
+    const k = (qv || '').toLowerCase();
+    const xs = k ? all.filter((x) => text(x).toLowerCase().includes(k)) : all;
+    cnt.textContent = k ? `${xs.length} / ${all.length}` : String(all.length);
+    box.replaceChildren(...(xs.length ? xs.map(row) : [empty(k ? '찾는 것이 없어요' : '없어요')]));
+  };
+  const inp = h('input', { cls: 'pal-in', placeholder: `${title}에서 찾기`, oninput: (e) => draw(e.target.value.trim()) });
+  const bg = h('div', { cls: 'pal-bg', onclick: (e) => { if (e.target === bg) close(); } },
+    h('div', { cls: 'pal' }, h('div', { cls: 'pal-title' }, title, cnt, h('button', { cls: 'icon-btn', style: 'margin-left:auto', onclick: close, 'aria-label': '닫기' }, icon('x', 14))), inp, box));
+  document.body.append(bg);
+  document.addEventListener('keydown', esc);
+  inp.focus();
+  Promise.resolve(typeof items === 'function' ? items() : items).then((xs) => { all = xs || []; draw(inp.value.trim()); }, (x) => box.replaceChildren(empty(x.message)));
+}
 let peopleQ = '';
-let mailAll = false, mailMore = false;
+let mailAll = false;
 async function peoplePage() {
   const [C, ML, TS] = await Promise.all([api('/api/contacts'), api('/api/mail'), api('/api/tasks')]);
   const c = C.counts;
@@ -767,48 +788,63 @@ async function peoplePage() {
     h('span', { cls: 'prio ' + PRIO_CLS[t.prio] }),
     h('div', { cls: 'pmain' }, h('div', { cls: 'pt' }, t.text), showWho && whoOf(t).length ? h('div', { cls: 'ps' }, icon('user', 10), whoOf(t).join(', ')) : t.ctx ? h('div', { cls: 'ps' }, t.ctx) : null),
     t.due ? dday(t.due) : null);
-  const promCard = (ic, col, title, list, emptyText, extra) => h('div', { cls: 'card prom' },
-    h('div', { cls: 'card-h' }, tile(ic, col), h('span', { cls: 'card-t' }, title), h('span', { cls: 'cnt' }, list.length + (extra ? extra.length : 0))),
-    h('div', { cls: 'plist' }, ...(list.length || (extra && extra.length) ? [...list.slice(0, 5).map((t) => promRow(t, true)), ...(extra || []).slice(0, Math.max(0, 5 - list.length))] : [empty(emptyText)]),
-      list.length + (extra ? extra.length : 0) > 5 ? h('a', { cls: 'more-line', onclick: go('tasks') }, `+ ${list.length + (extra ? extra.length : 0) - 5}개 더`) : null));
+  const promAll = (title, list, extra) => () => fullList(`${title} — 약속·할 일`, [...list.map((t) => ({ t })), ...(extra || []).map((m) => ({ m }))],
+    (x) => (x.t ? promRow(x.t, true) : mailRow(x.m)), (x) => (x.t ? `${x.t.text} ${whoOf(x.t).join(' ')} ${x.t.ctx || ''}` : `${x.m.task || ''} ${x.m.why || ''} ${x.m.subject} ${x.m.name}`));
+  const promCard = (ic, col, title, list, emptyText, extra) => {
+    const n = list.length + (extra ? extra.length : 0);
+    return h('div', { cls: 'card prom' },
+      h('div', { cls: 'card-h' }, tile(ic, col), h('span', { cls: 'card-t' }, title), h('span', { cls: 'cnt' }, n), n ? h('a', { cls: 'more', onclick: promAll(title, list, extra) }, '전체 보기 →') : null),
+      h('div', { cls: 'plist' }, ...(n ? [...list.slice(0, 5).map((t) => promRow(t, true)), ...(extra || []).slice(0, Math.max(0, 5 - list.length)).map(mailRow)] : [empty(emptyText)]),
+        n > 5 ? h('a', { cls: 'more-line', onclick: promAll(title, list, extra) }, `+ ${n - 5}개 더 보기`) : null));
+  };
   // 사람별: 사람마다 남은 약속 수 · 가장 가까운 마감
   const byWho = new Map();
   for (const t of open) for (const w of whoOf(t)) { if (!byWho.has(w)) byWho.set(w, []); byWho.get(w).push(t); }
   const people = [...byWho.entries()].sort((x, y) => (x[1][0].due || '9999').localeCompare(y[1][0].due || '9999') || y[1].length - x[1].length);
+  const whoRow = ([w, ts]) => h('div', { cls: 'prow click', onclick: () => openPerson(w) }, avatar(w, 'sm'),
+    h('div', { cls: 'pmain' }, h('div', { cls: 'pt' }, w, h('span', { cls: 'pcount' }, `${ts.length}건`)), h('div', { cls: 'ps' }, ts[0].text)),
+    ts[0].due ? dday(ts[0].due) : null);
+  const whoAll = () => fullList('사람별 약속', people, whoRow, ([w, ts]) => `${w} ${ts.map((t) => t.text).join(' ')}`);
   const personCard = h('div', { cls: 'card prom wide' },
-    h('div', { cls: 'card-h' }, tile('users', 'c-violet'), h('span', { cls: 'card-t' }, '사람별 약속'), h('span', { cls: 'cnt' }, people.length)),
-    h('div', { cls: 'plist cols' }, ...(people.length ? people.slice(0, 12).map(([w, ts]) => h('div', { cls: 'prow click', onclick: () => openPerson(w) }, avatar(w, 'sm'),
-      h('div', { cls: 'pmain' }, h('div', { cls: 'pt' }, w, h('span', { cls: 'pcount' }, `${ts.length}건`)), h('div', { cls: 'ps' }, ts[0].text)),
-      ts[0].due ? dday(ts[0].due) : null)) : [empty('사람과 약속한 할 일이 없어요')]),
-      people.length > 12 ? h('a', { cls: 'more-line', onclick: go('tasks') }, `+ ${people.length - 12}명 더`) : null));
-  const mailExtra = ML.items.map((m) => h('div', { cls: 'prow click', onclick: () => openMail(m.id) }, h('span', { cls: 'prio p1' }),
-    h('div', { cls: 'pmain' }, h('div', { cls: 'pt' }, m.task || m.why || m.subject), h('div', { cls: 'ps' }, icon('user', 10), m.name, ' · 확인할 메일')), m.due ? dday(m.due) : null));
+    h('div', { cls: 'card-h' }, tile('users', 'c-violet'), h('span', { cls: 'card-t' }, '사람별 약속'), h('span', { cls: 'cnt' }, people.length), people.length ? h('a', { cls: 'more', onclick: whoAll }, '전체 보기 →') : null),
+    h('div', { cls: 'plist cols' }, ...(people.length ? people.slice(0, 12).map(whoRow) : [empty('사람과 약속한 할 일이 없어요')]),
+      people.length > 12 ? h('a', { cls: 'more-line', onclick: whoAll }, `+ ${people.length - 12}명 더 보기`) : null));
+  const mailRow = (m) => h('div', { cls: 'prow click', onclick: () => openMail(m.id) }, h('span', { cls: 'prio p1' }),
+    h('div', { cls: 'pmain' }, h('div', { cls: 'pt' }, m.task || m.why || m.subject), h('div', { cls: 'ps' }, icon('user', 10), m.name, ' · 확인할 메일')), m.due ? dday(m.due) : null);
+  const mailExtra = ML.items;
   const promises = h('div', { cls: 'grid g3' },
     promCard('chat', 'c-orange', '카톡에서', open.filter((t) => t.src === 'kakao'), '카톡에서 정한 할 일이 없어요'),
     promCard('phone', 'c-green', '통화에서', open.filter((t) => t.src === 'call'), '통화에서 정한 할 일이 없어요'),
     promCard('mail', 'c-blue', '메일에서', open.filter((t) => t.src === 'mail' || /메일/.test(t.ctx || '')), '챙길 메일이 없어요', mailExtra));
   // ---- 카톡 · 통화 · 메일 한 줄 (같은 높이, 넘치면 칸 안에서 스크롤)
-  const kakao = card('카톡', C.rooms.length, null, h('div', { cls: 'list fill' }, C.rooms.slice(0, 30).map((r) =>
-    h('div', { cls: 'row click crow', onclick: () => (r.path ? openNote(r.path) : openPerson(r.room)) }, lic('chat'),
-      h('div', { cls: 't2 stacked' }, h('div', { cls: 'a' }, r.room), h('div', { cls: 'gist' }, r.summary || `${r.months}개월`)),
-      h('span', { cls: 'm' }, ago(r.last)), r.path ? sumBtn(r.path, r.room) : null))));
-  const calls = card('통화', (C.calls || []).length, null, h('div', { cls: 'list fill' }, (C.calls || []).length ? C.calls.map((x) =>
-    h('div', { cls: 'row click crow', onclick: () => openNote(x.path) }, lic('phone'),
-      h('div', { cls: 't2 stacked' }, h('div', { cls: 'a' }, x.title.replace(/ · \d{2}\/\d{2}$/, ''), x.duration ? h('span', { cls: 'kindtag' }, x.duration) : null), h('div', { cls: 'gist' }, x.summary || '')),
-      h('span', { cls: 'm' }, ago(x.when)), sumBtn(x.path, x.title))) : [empty('통화 기록이 없어요')]));
+  const roomRow = (r) => h('div', { cls: 'row click crow', onclick: () => (r.path ? openNote(r.path) : openPerson(r.room)) }, lic('chat'),
+    h('div', { cls: 't2 stacked' }, h('div', { cls: 'a' }, r.room), h('div', { cls: 'gist' }, r.summary || `${r.months}개월 · ${String(r.last).slice(0, 10)}`)),
+    h('span', { cls: 'm' }, ago(r.last)), r.path ? sumBtn(r.path, r.room) : null);
+  const callRow = (x) => h('div', { cls: 'row click crow', onclick: () => openNote(x.path) }, lic('phone'),
+    h('div', { cls: 't2 stacked' }, h('div', { cls: 'a' }, x.title.replace(/ · \d{2}\/\d{2}$/, ''), x.duration ? h('span', { cls: 'kindtag' }, x.duration) : null), h('div', { cls: 'gist' }, x.summary || String(x.when).slice(0, 16))),
+    h('span', { cls: 'm' }, ago(x.when)), sumBtn(x.path, x.title));
+  const gists = new Map(C.rooms.map((r) => [r.room, r.summary]));
+  const kakao = card('카톡', c.rooms, c.rooms && (() => fullList('카톡방', () => api('/api/contacts/all?kind=rooms').then((d) => d.items.map((r) => ({ ...r, summary: gists.get(r.room) || '' }))), roomRow, (r) => `${r.room} ${r.summary || ''}`)),
+    h('div', { cls: 'list fill' }, C.rooms.length ? C.rooms.slice(0, 30).map(roomRow) : [empty('카톡 기록이 없어요')]));
+  const calls = card('통화', (C.calls || []).length, (C.calls || []).length && (() => fullList('통화', () => api('/api/contacts/all?kind=calls').then((d) => d.items), callRow, (x) => `${x.title} ${x.summary || ''}`)),
+    h('div', { cls: 'list fill' }, (C.calls || []).length ? C.calls.map(callRow) : [empty('통화 기록이 없어요')]));
   const MAILN = 6;
   const mlist = ML.recent.filter((m) => mailAll || m.kind === 'person').sort((x, y) => String(y.when).localeCompare(String(x.when)));
+  const recvRow = (m) => h('div', { cls: 'row click crow', onclick: () => openMail(m.id) }, avatar(m.name, 'sm'),
+    h('div', { cls: 't2 stacked' }, h('div', { cls: 'a' }, m.name, m.kind !== 'person' ? h('span', { cls: 'kindtag' }, m.kind === 'promo' ? '광고' : '알림') : null), h('div', { cls: 'gist' }, m.subject)),
+    h('span', { cls: 'm' }, ago(m.when)));
+  const mailFull = () => fullList(mailAll ? '받은 메일 (알림·광고 포함)' : '사람이 보낸 메일', mlist, recvRow, (m) => `${m.name} ${m.subject} ${m.snippet || ''}`);
   const mailBox = h('div', { cls: 'card' }, h('div', { cls: 'card-h' }, h('span', { cls: 'card-t' }, '메일'), h('span', { cls: 'cnt' }, mlist.length),
-      h('div', { cls: 'seg', style: 'margin-left:auto' }, [[false, '사람'], [true, '알림·광고 포함']].map(([k, t]) => h('button', { cls: mailAll === k ? 'on' : '', onclick: () => { mailAll = k; mailMore = false; render(); } }, t)))),
-    h('div', { cls: 'list fill' }, ...(mlist.length ? (mailMore ? mlist : mlist.slice(0, MAILN)).map((m) => h('div', { cls: 'row click crow', onclick: () => openMail(m.id) }, avatar(m.name, 'sm'),
-        h('div', { cls: 't2 stacked' }, h('div', { cls: 'a' }, m.name, m.kind !== 'person' ? h('span', { cls: 'kindtag' }, m.kind === 'promo' ? '광고' : '알림') : null), h('div', { cls: 'gist' }, m.subject)),
-        h('span', { cls: 'm' }, ago(m.when)))) : [empty(mailAll ? '최근 받은 메일이 없어요' : '사람이 보낸 최근 메일이 없어요 — 알림·광고 포함을 눌러 보세요')]),
-      mlist.length > MAILN ? h('a', { cls: 'more-line', onclick: () => { mailMore = !mailMore; render(); } }, mailMore ? '접기' : `전체 보기 (${mlist.length}통)`) : null));
+      h('div', { cls: 'seg', style: 'margin-left:auto' }, [[false, '사람'], [true, '알림·광고 포함']].map(([k, t]) => h('button', { cls: mailAll === k ? 'on' : '', onclick: () => { mailAll = k; render(); } }, t))),
+      mlist.length ? h('a', { cls: 'more', style: 'margin-left:10px', onclick: mailFull }, '전체 보기 →') : null),
+    h('div', { cls: 'list fill' }, ...(mlist.length ? mlist.slice(0, MAILN).map(recvRow) : [empty(mailAll ? '최근 받은 메일이 없어요' : '사람이 보낸 최근 메일이 없어요 — 알림·광고 포함을 눌러 보세요')]),
+      mlist.length > MAILN ? h('a', { cls: 'more-line', onclick: mailFull }, `+ ${mlist.length - MAILN}통 더 보기`) : null));
   return [head('연락 대시보드', '내가 약속한 것 · 해야 할 것, 그리고 카톡 · 통화 · 메일'),
     promises,
     h('div', { cls: 'grid g3 mt home-eq' }, calls, kakao, mailBox),
     h('div', { cls: 'mt' }), personCard,
-    h('div', { cls: 'mt' }), card('사람', C.contacts.length, null, q, h('div', { style: 'height:12px' }), grid)];
+    h('div', { cls: 'mt' }), card('사람', C.contacts.length, C.contacts.length && (() => fullList('사람', C.contacts, (p) => h('div', { cls: 'row click crow', onclick: () => openPerson(p.name) }, avatar(p.name, 'sm'),
+      h('div', { cls: 't2 stacked' }, h('div', { cls: 'a' }, p.name), h('div', { cls: 'gist' }, p.memo || (p.calls ? `통화 ${p.calls}번` : ''))), h('span', { cls: 'm' }, p.last ? ago(p.last) : '—')), (p) => `${p.name} ${p.memo || ''}`)), q, h('div', { style: 'height:12px' }), grid)];
 }
 function openPerson(name) { cache.person = name; page = 'person'; render(); }
 let personTab = 'all';
