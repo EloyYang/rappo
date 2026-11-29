@@ -548,3 +548,17 @@ table.db tr.click:hover td { background: var(--hover); }
 .cal-pick-row:hover { background: var(--sel); }
 .cal-pick-foot { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 8px; }
 .cal-pick-foot a:hover { color: var(--tx); }
+
+/* 연락: 약속 카드 */
+.prom { display: flex; flex-direction: column; min-height: 210px; }
+.plist { display: flex; flex-direction: column; flex: 1; }
+.prow { display: flex; align-items: flex-start; gap: 8px; padding: 6px 6px; border-radius: 7px; }
+.prow:hover { background: var(--hover); }
+.prow.click { cursor: pointer; }
+.prow > .prio { margin-top: 7px; }
+.prow > .av.sm { margin-top: 1px; }
+.pmain { flex: 1; min-width: 0; }
+.pt { font-size: 13px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 6px; }
+.ps { font-size: 11px; color: var(--mu); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 4px; }
+.pcount { font-size: 10.5px; font-weight: 600; color: var(--ac-tx); }
+.prom .pill { flex: none; }
