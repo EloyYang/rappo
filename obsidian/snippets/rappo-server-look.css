@@ -1,0 +1,166 @@
+/* Rappo — 서버판(라포 웹) 디자인을 옵시디언 대시보드에 입히는 CSS 스니펫
+   설치: 볼트/.obsidian/snippets/ 에 두고 설정 › 모양 › CSS 스니펫 에서 켜기.
+   범위: 라포 홈·PARA 대시보드 노트(cssclasses: rappo-dash · pd-wide), 라포/PARA 플러그인 칸, 라포 창·AI 패널.
+   다른 노트·옵시디언 전체 테마는 건드리지 않음. 플러그인 코드(main.js)는 그대로. */
+
+/* ---------- 색 (서버판과 같은 값) ---------- */
+body {
+  --rp-ac: #8b5cf6; --rp-ac2: #c084fc; --rp-ac3: #6d28d9; --rp-ac-rgb: 139, 92, 246; --rp-glow2: 79, 70, 229;
+  --rp-red: #ff5a5f; --rp-amber: #ffb340; --rp-blue: #5ea2ff; --rp-green: #4cd387; --rp-violet: #b78cff;
+  --rp-r: 12px;
+}
+body.theme-dark {
+  --rp-bg: #0b0b0d; --rp-panel: rgba(255, 255, 255, .035); --rp-soft: rgba(255, 255, 255, .06); --rp-hover: rgba(255, 255, 255, .07);
+  --rp-line: rgba(255, 255, 255, .08); --rp-line2: rgba(255, 255, 255, .14);
+  --rp-tx: #f2f2f3; --rp-tx2: #b9b9c0; --rp-mu: #7d7d87; --rp-ac-tx: #c4b5fd; --rp-pop: #18181c;
+}
+body.theme-light {
+  --rp-bg: #ececef; --rp-panel: rgba(255, 255, 255, .7); --rp-soft: rgba(0, 0, 0, .045); --rp-hover: rgba(0, 0, 0, .045);
+  --rp-line: rgba(0, 0, 0, .08); --rp-line2: rgba(0, 0, 0, .14);
+  --rp-tx: #1b1b1f; --rp-tx2: #4a4a52; --rp-mu: #8a8a93; --rp-ac-tx: #6d28d9; --rp-pop: #ffffff;
+}
+
+/* 라포·PARA 화면 안에서만 옵시디언 색 변수를 서버판 값으로 — 기존 플러그인 규칙이 그대로 따라온다 */
+.markdown-preview-view.rappo-dash, .markdown-source-view.rappo-dash,
+.markdown-preview-view.pd-wide, .markdown-source-view.pd-wide,
+.rd-root, .pd-root, .ks-modal, .rd-person-modal, .modal:has(.ks-root) {
+  --background-primary: var(--rp-bg);
+  --background-secondary: var(--rp-panel);
+  --background-secondary-alt: var(--rp-soft);
+  --background-modifier-border: var(--rp-line);
+  --background-modifier-border-hover: var(--rp-line2);
+  --background-modifier-hover: var(--rp-hover);
+  --background-modifier-form-field: var(--rp-soft);
+  --interactive-normal: var(--rp-soft);
+  --interactive-hover: var(--rp-hover);
+  --interactive-accent: var(--rp-ac);
+  --interactive-accent-hover: var(--rp-ac3);
+  --text-accent: var(--rp-ac-tx);
+  --text-normal: var(--rp-tx);
+  --text-muted: var(--rp-mu);
+  --text-faint: var(--rp-mu);
+  --text-selection: rgba(var(--rp-ac-rgb), .22);
+  --checkbox-color: var(--rp-ac);
+  --checkbox-color-hover: var(--rp-ac3);
+  --rd-over: var(--rp-red); --rd-todo: var(--rp-amber); --rd-doing: var(--rp-blue); --rd-care: var(--rp-violet); --rd-radius: var(--rp-r);
+  --pd-over: var(--rp-red); --pd-todo: var(--rp-amber); --pd-doing: var(--rp-blue); --pd-radius: var(--rp-r);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  letter-spacing: -0.003em;
+}
+
+/* 대시보드 노트 배경: 위쪽에 보라빛 은은하게 (서버판 첫 화면과 같은 느낌) */
+.markdown-preview-view.rappo-dash, .markdown-preview-view.pd-wide,
+.markdown-source-view.rappo-dash .cm-scroller, .markdown-source-view.pd-wide .cm-scroller {
+  background:
+    radial-gradient(900px 420px at 12% -8%, rgba(var(--rp-ac-rgb), .2), transparent 60%),
+    radial-gradient(800px 420px at 95% -10%, rgba(var(--rp-glow2), .14), transparent 60%),
+    var(--rp-bg);
+}
+body.theme-light .markdown-preview-view.rappo-dash, body.theme-light .markdown-preview-view.pd-wide {
+  background:
+    radial-gradient(900px 420px at 12% -8%, rgba(var(--rp-ac-rgb), .12), transparent 60%),
+    var(--rp-bg);
+}
+
+/* ---------- 카드: 얇은 선 + 반투명 유리 + 12px 모서리 ---------- */
+:is(.rd-root, .pd-root) :is(.rd-body, .rd-search, .rd-card, .ks-board-col, .ks-section, .ks-meet, .ks-person,
+  .pd-card, .pd-board-col, .pd-area, .pd-kpi, .rd-kpi) {
+  background: var(--rp-panel);
+  border: 1px solid var(--rp-line);
+  border-radius: var(--rp-r);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow: none;
+}
+:is(.rd-root, .pd-root) :is(.rd-card, .pd-card, .pd-area, .rd-kpi, .pd-kpi-click):hover {
+  background: var(--rp-hover);
+  border-color: var(--rp-line2);
+  transform: none;
+}
+.rd-body { padding: 6px 8px; }
+
+/* ---------- 숫자 칸(KPI): 왼쪽 색 막대 대신 이름 앞 색 타일 · 이름 위, 숫자 크게 ---------- */
+:is(.rd-kpi, .pd-kpi) {
+  border-left-width: 1px !important;
+  display: flex; flex-direction: column; padding: 13px 14px;
+}
+:is(.rd-kpi-label, .pd-kpi-label) {
+  order: -1; margin: 0; display: flex; align-items: center; gap: 8px;
+  font-size: 12px; font-weight: 550; color: var(--rp-tx2);
+}
+:is(.rd-kpi-label, .pd-kpi-label)::before {
+  content: ""; flex: none; width: 20px; height: 20px; border-radius: 6px;
+  background: linear-gradient(140deg, var(--rp-kpi, #8a8a93), color-mix(in srgb, var(--rp-kpi, #8a8a93) 60%, #000));
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12);
+}
+:is(.rd-kpi-value, .pd-kpi-value) {
+  font-size: 26px; font-weight: 650; letter-spacing: -0.03em; margin-top: 10px; line-height: 1.1; font-variant-numeric: tabular-nums;
+}
+:is(.rd-kpi-hint, .pd-kpi-hint) { color: var(--rp-mu); font-size: 11px; margin-top: 4px; }
+:is(.rd-kpi, .pd-kpi).over { --rp-kpi: var(--rp-red); }
+:is(.rd-kpi, .pd-kpi).todo { --rp-kpi: var(--rp-amber); }
+:is(.rd-kpi, .pd-kpi).doing { --rp-kpi: var(--rp-blue); }
+:is(.rd-kpi, .pd-kpi):is(.care, .inbox) { --rp-kpi: var(--rp-violet); }
+.pd-kpi.wait { --rp-kpi: var(--rp-mu); }
+:is(.rd-kpi, .pd-kpi):not(.over, .todo, .doing, .care, .inbox, .wait) { --rp-kpi: var(--rp-green); }
+:is(.rd-kpi, .pd-kpi).over :is(.rd-kpi-value, .pd-kpi-value) { color: var(--rp-red); }
+
+/* ---------- 제목 줄 ---------- */
+:is(.rd-section-title, .pd-section-title, .ks-board-title) { font-size: 13px; font-weight: 650; color: var(--rp-tx); letter-spacing: -0.01em; }
+:is(.rd-count, .pd-count) { background: var(--rp-soft); color: var(--rp-mu); border-radius: 6px; padding: 0 6px; font-size: 11px; line-height: 18px; font-variant-numeric: tabular-nums; }
+:is(.rd-more, .pd-more) { color: var(--rp-mu); font-size: 12px; }
+:is(.rd-more, .pd-more):hover { color: var(--rp-ac-tx); }
+.rd-date { font-size: 22px; font-weight: 650; letter-spacing: -0.02em; }
+:is(.rd-sub, .pd-sub) { color: var(--rp-mu); font-size: 12px; }
+
+/* ---------- 목록 줄: 선 없이, 올리면 살짝 밝게 ---------- */
+.rd-list-row { border-bottom: 0; border-radius: 8px; padding: 7px 8px; min-height: 36px; }
+.rd-list-row:hover { background: var(--rp-hover); }
+.rd-link, .pd-root a.pd-link { color: var(--rp-tx); font-weight: 500; }
+.rd-link:hover, .pd-root a.pd-link:hover { color: var(--rp-ac-tx); text-decoration: none; }
+.rd-dday.soon { color: var(--rp-amber); }
+.rd-dday.over { color: var(--rp-red); }
+.sp-cat { border-bottom: 0; border-radius: 8px; padding: 7px 8px; }
+.ks-msg { border-radius: 8px; }
+
+/* ---------- 버튼: 기본은 유리, 주요 버튼(눌린 것)은 보라 그라데이션 ---------- */
+:is(.rd-root, .pd-root, .ks-modal, .rd-person-modal) button:not(.clickable-icon) {
+  background: var(--rp-soft); border: 1px solid var(--rp-line); border-radius: 8px; box-shadow: none;
+  color: var(--rp-tx); font-weight: 550; font-size: 12px;
+}
+:is(.rd-root, .pd-root, .ks-modal, .rd-person-modal) button:not(.clickable-icon):hover { background: var(--rp-hover); border-color: var(--rp-line2); }
+:is(.rd-root, .pd-root, .ks-modal, .rd-person-modal) :is(button.mod-cta, button.is-active, .ks-tabs button.is-active, .ks-seg button.is-active) {
+  background: linear-gradient(140deg, var(--rp-ac2), var(--rp-ac3)); border-color: transparent; color: #fff;
+  box-shadow: 0 2px 10px rgba(var(--rp-ac-rgb), .4);
+}
+
+/* ---------- 입력칸 ---------- */
+:is(.rd-root, .pd-root, .ks-modal, .rd-person-modal) :is(input[type=text], input[type=search], input[type=date], input[type=number], select, textarea) {
+  background: var(--rp-soft); border: 1px solid var(--rp-line); border-radius: 8px; color: var(--rp-tx); box-shadow: none;
+}
+:is(.rd-root, .pd-root, .ks-modal, .rd-person-modal) :is(input, select, textarea):focus { border-color: var(--rp-line2); background: var(--rp-hover); box-shadow: none; }
+
+/* ---------- 작은 표시(칩·우선순위·D-day) ---------- */
+.rd-chip, .ks-roomtag { background: var(--rp-soft); color: var(--rp-tx2); border-radius: 6px; }
+.ks-prio, .ks-badge, .ks-dday { border-radius: 6px; }
+
+/* ---------- 소비 그래프 ---------- */
+.sp-fill, .sp-colbar { background: linear-gradient(180deg, var(--rp-ac2), var(--rp-ac)); }
+.sp-fill.over { background: var(--rp-red); }
+.sp-bar { background: var(--rp-soft); }
+
+/* ---------- 연락처 아바타: 동그라미 → 둥근 사각 ---------- */
+.rd-avatar { border-radius: 10px; background: rgba(var(--rp-ac-rgb), .18); color: var(--rp-ac-tx); }
+
+/* ---------- 라포 창(검색·사람 상세 등): 불투명 유리 ---------- */
+.modal:is(.ks-modal, .rd-person-modal), .modal:has(.ks-root) {
+  background: var(--rp-pop); border: 1px solid var(--rp-line2); border-radius: 14px;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, .55);
+}
+
+/* ---------- AI 패널 ---------- */
+.workspace-leaf-content[data-type="rappo-ai"] {
+  --interactive-accent: var(--rp-ac); --text-accent: var(--rp-ac-tx);
+}
+:is(.rai-a, .rai-hist-row) { border-radius: 10px; }
