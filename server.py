@@ -1717,6 +1717,28 @@ def person_memo(d: dict) -> dict:
     return {"ok": True}
 
 
+# ---------- 🗑 노트 지우기 — 옵시디언 휴지통(.trash)으로 옮김 (옵시디언에서 되살릴 수 있게) ----------
+def delete_note(user: str, d: dict) -> dict:
+    p = vault_file(str(d.get("path") or ""))
+    rel = unicodedata.normalize("NFC", p.resolve().relative_to(VAULT.resolve()).as_posix())
+    if rel in (f"{BASE}/할 일.md",) or rel.endswith("/라포 홈.md") or rel == "PARA 대시보드.md":
+        raise PermissionError(rel)
+    trash = VAULT / ".trash"
+    with WRITE_LOCK:
+        trash.mkdir(exist_ok=True)
+        dst, n = trash / p.name, 2
+        while dst.exists():
+            dst, n = trash / f"{p.stem} {n}{p.suffix}", n + 1
+        p.rename(dst)
+    # 즐겨찾기에서도 빼기 (모든 계정)
+    with ACC_LOCK:
+        allf = _rw("favorites.json")
+        key = "vault:" + rel
+        if any(key in v for v in allf.values()):
+            _rw("favorites.json", {u: [x for x in v if x != key] for u, v in allf.items()})
+    return {"ok": True, "trash": ".trash/" + dst.name}
+
+
 # ---------- ⭐ 즐겨찾기 (계정마다, 서버에 저장 — 어느 기기에서나 같게) ----------
 def favorites(user: str) -> list[dict]:
     favs = _rw("favorites.json").get(user, [])
@@ -2027,6 +2049,11 @@ class H(BaseHTTPRequestHandler):
                     return self.json(base_view(str(d.get("path", "")), str(d.get("src", ""))[:20000]))
                 except PermissionError:
                     return self.json({"error": "이 위치는 읽을 수 없어요"}, 403)
+            if u.path == "/api/note/delete":
+                try:
+                    return self.json(delete_note(self.user(), self.body()))
+                except PermissionError:
+                    return self.json({"error": "이 노트는 지울 수 없어요"}, 403)
             if u.path == "/api/person/memo":
                 return self.json(person_memo(self.body()))
             if u.path == "/api/favorites":

@@ -62,6 +62,7 @@ const ICON = {
   box: 'M3.5 7.5 12 3l8.5 4.5v9L12 21l-8.5-4.5zM3.5 7.5 12 12l8.5-4.5M12 12v9',
   external: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
   x: 'M6 6l12 12M18 6 6 18',
+  trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6',
   h1: 'M4 6v12M12 6v12M4 12h8M17 10l2-1.5V18', h2: 'M4 6v12M11 6v12M4 12h7M15.5 10.5a2.2 2.2 0 1 1 4 1.3L15.5 18h4.5', h3: 'M4 6v12M11 6v12M4 12h7M15.5 9h4l-2.5 3a2.5 2.5 0 1 1-1.6 4.4',
   list: 'M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01', listnum: 'M10 6h10M10 12h10M10 18h10M4 5l1.5-1v5M3.5 14.5a1.4 1.4 0 1 1 2.4 1L3.5 19H6',
   quote: 'M5 6v12M10 8h9M10 12h9M10 16h6', minus: 'M4 12h16', code: 'M9 8l-5 4 5 4M15 8l5 4-5 4',
@@ -260,7 +261,7 @@ async function homePage() {
     : [empty('이번 달 결제가 없어요')]));
   const now = new Date();
   return [head(hello, `${now.getMonth() + 1}월 ${now.getDate()}일 ${WEEK[now.getDay()]}요일 · 연락 · 할 일 · 메일 · 소비`,
-      h('button', { cls: 'btn', onclick: () => toggleAI(true) }, icon('spark', 14), 'AI 에게 묻기', h('kbd', {}, '⌘J')), h('button', { cls: 'btn pri', onclick: newTask }, icon('plus', 14), '할 일', h('kbd', {}, 'N'))),
+      h('button', { cls: 'btn pri', onclick: newTask }, icon('plus', 14), '할 일', h('kbd', {}, 'N'))),
     kpis,
     h('div', { cls: 'mt' }), await calendarCard(false),
     h('div', { cls: 'grid g2 mt home-eq' }, nowCard, projCard),
@@ -558,40 +559,32 @@ async function newItemModal(kind, status, pre) {
     return api('/api/note/new', { method: 'POST', body: { kind, name: nm, status: st ? st.value : '', end: end ? end.value : '',
       area: area ? area.value.split(',').map((x) => x.trim()).filter(Boolean) : [], project: proj && proj.value.trim() ? [proj.value.trim()] : [], body: body.value } });
   };
-  // 만든 뒤 어떻게 할지 하나만 고르고, 버튼은 '만들기' 하나 (고른 것은 이 브라우저가 기억)
-  const AFTER = [['here', '바로 쓰기', 'pen', '이 창에서 편집기로 열어 바로 써요'], ['window', '새 창에서 쓰기', 'external', '대시보드는 그대로 두고 새 창에서 써요'], ['stay', '만들기만', 'check', '목록에 넣기만 하고 지금 화면에 그대로 있어요']];
-  let after = 'here';
-  try { after = localStorage.getItem('rappo-new-after') || 'here'; } catch (e) { /* */ }
-  if (kind !== 'note' && after === 'window') after = 'here';
-  const goBtn = h('button', { cls: 'btn pri' });
-  const hint = h('span', { cls: 'm after-hint' });
-  const seg = h('div', { cls: 'seg after-seg' });
-  const drawAfter = () => {
-    seg.replaceChildren(...AFTER.map(([k, t, ic]) => h('button', { cls: after === k ? 'on' : '', type: 'button', onclick: () => { after = k; try { localStorage.setItem('rappo-new-after', k); } catch (e) { /* */ } drawAfter(); } }, icon(ic, 12), t)));
-    hint.textContent = (AFTER.find((x) => x[0] === after) || AFTER[0])[3];
-    goBtn.replaceChildren(after === 'stay' ? '만들기' : after === 'window' ? '만들고 새 창 열기' : '만들고 쓰기');
-  };
-  drawAfter();
+  // 버튼은 '만들기' 하나(빠르게 만들고 그대로). 길게 쓰려면 아래 '편집기로 열기 · 새 창으로 열기'
   let closeRef = () => {};
-  goBtn.onclick = async () => {
+  const run = async (mode) => {
     err.textContent = '';
-    const w = after === 'window' ? window.open('about:blank', '_blank') : null;   // 창은 누르는 순간 열어야 막히지 않음
+    const w = mode === 'window' ? window.open('about:blank', '_blank') : null;   // 창은 누르는 순간 열어야 막히지 않음
     try {
       const r = await create();
       closeRef();
-      if (after === 'window') {
+      if (mode === 'window') {
         const url = `${location.origin}/#note=${encodeURIComponent(r.path)}&new=1`;
         if (w) { w.location.href = url; toast('만들었어요 — 새 창에서 이어 써요'); } else { cache.focusEnd = true; openNote(r.path); }
-      } else if (after === 'here') { cache.focusEnd = true; openNote(r.path); }
+      } else if (mode === 'open') { cache.focusEnd = true; openNote(r.path); }
       else { toast('메인 맥 볼트에 만들었어요'); render(); }
     } catch (x) { if (w) w.close(); err.textContent = x.message; }
   };
+  const bigWrite = h('div', { cls: 'bigwrite' }, h('span', { cls: 'm' }, '길게 쓰고 싶으면'),
+    h('a', { onclick: () => run('open') }, icon('pen', 12), '편집기로 열기'), h('span', { cls: 'm' }, '·'),
+    h('a', { onclick: () => run('window') }, icon('external', 12), '새 창으로 열기'));
   closeRef = formModal(LABEL[kind], [name, h('div', { cls: 'fld-row' }, st ? field('상태', st) : null, end ? field('마감', end) : null),
     area ? field('영역', area) : null, proj ? field('프로젝트', proj) : null, kind === 'note' ? field('내용', body) : null, err,
     dl('dl-areas', names.areas), dl('dl-projects', names.projects),
     h('div', { cls: 'm' }, kind === 'note' ? '0. Inbox 에 만들어요 — 영역·프로젝트를 정하면 PARA Auto Mover 가 옮겨 줘요.' : `${kind === 'project' ? '1. Projects' : '2. Areas'}/이름/ 에 만들어요.`),
-    h('div', { cls: 'after-box' }, h('div', { cls: 'after-l' }, '만든 뒤'), seg, hint)],
-  (close) => [h('button', { cls: 'btn', onclick: close }, '취소'), goBtn]);
+    bigWrite],
+  (close) => [h('button', { cls: 'btn', onclick: close }, '취소'), h('button', { cls: 'btn pri', onclick: () => run('stay') }, '만들기', h('kbd', {}, '⌘↵'))]);
+  // ⌘↵ 로 만들기
+  setTimeout(() => document.querySelector('.pal.form')?.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); run('stay'); } }), 0);
 }
 
 // 목록 창 (숫자 칸 · 전체 보기)
@@ -805,7 +798,7 @@ async function personPage() {
   const memoCard = h('div', { cls: 'card memo-card' }, h('div', { cls: 'card-h' }, tile('pen', 'c-violet'), h('span', { cls: 'card-t' }, '메모'), h('span', { style: 'margin-left:auto' }, memoSt)), m1, m2);
   return [h('div', { cls: 'head' }, h('div', { style: 'display:flex;gap:14px;align-items:center' }, avatar(P.name, 'lg'),
       h('div', {}, h('h1', {}, P.name), h('div', { cls: 'sub' }, [i.last ? `마지막 연락 ${ago(i.last)}` : '', i.calls ? `통화 ${i.calls}번` : '', i.memo || ''].filter(Boolean).join(' · ') || '연락처 노트가 없는 대화방'))),
-    h('div', { cls: 'acts' }, h('button', { cls: 'btn', onclick: go('people') }, icon('back', 14), '돌아가기'), i.path ? h('button', { cls: 'btn', onclick: () => openNote(i.path) }, '연락처 노트') : null)),
+    h('div', { cls: 'acts' }, h('button', { cls: 'btn', onclick: go('people') }, icon('back', 14), '돌아가기'))),
     memoCard,
     h('div', { cls: 'grid g2 mt' }, todo, done),
     h('div', { cls: 'mt' }), log];

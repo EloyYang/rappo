@@ -454,6 +454,13 @@ function openEditor(n, back) {
     h('div', { cls: 'head ed-head' }, h('div', {}, h('h1', {}, n.title), h('div', { cls: 'sub' }, n.vpath)),
       h('div', { cls: 'acts' }, status,
         (() => { const on = (cache.favs || []).some((f) => f.path === 'vault:' + n.vpath); const b = h('button', { cls: 'btn star' + (on ? ' on' : ''), title: on ? '즐겨찾기에서 빼기' : '즐겨찾기', 'aria-label': '즐겨찾기', onclick: async () => { const now = !b.classList.contains('on'); await toggleFav('vault:' + n.vpath, now); b.classList.toggle('on', now); b.textContent = now ? '★' : '☆'; } }, on ? '★' : '☆'); return b; })(),
+        h('button', { cls: 'btn ghost danger', title: '노트 지우기 (옵시디언 휴지통으로)', 'aria-label': '노트 지우기', onclick: () => {
+          formModal(`'${n.title}' 노트를 지울까요?`, [h('div', { cls: 'm' }, '메인 맥 볼트의 옵시디언 휴지통(.trash)으로 옮겨요. 옵시디언 휴지통에서 되살릴 수 있어요. 이 노트를 가리키던 링크는 그대로 남아요.')],
+            (close) => [h('button', { cls: 'btn', onclick: close }, '취소'), h('button', { cls: 'btn pri danger-pri', onclick: async () => {
+              try { clearTimeout(timer); closed = true; await api('/api/note/delete', { method: 'POST', body: { path: 'vault:' + n.vpath } }); close();
+                cache.favs = null; toast('휴지통으로 옮겼어요'); page = back === 'note' ? 'home' : back; render(); } catch (x) { toast(x.message); }
+            } }, '지우기')]);
+        } }, icon('trash', 14)),
         h('button', { cls: 'btn', onclick: () => leave(() => { page = back; render(); }) }, icon('back', 14), '돌아가기'))),
     isPara ? h('div', { cls: 'ed-props' }, stSel, propChips(it, n.fm.type === 'project' ? 'project' : 'note',
       async (set) => { await flush(); await api('/api/note/props', { method: 'POST', body: { path: 'vault:' + n.vpath, set } }); },
