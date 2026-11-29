@@ -459,3 +459,14 @@ div.ks-section-head { cursor: default; }
 .rd-mail-tag.done { background: rgba(52, 199, 89, .18); color: #1f8a3e; }
 .rd-mail.is-bulk { opacity: .6; }
 .sp-memo-form input { width: 100%; }
+/* v30: 라포 홈 — 노트·프로젝트·영역 편집(✎) · 영역 타일 */
+.pa-edit { flex: none; cursor: pointer; text-decoration: none; color: var(--text-faint); font-size: 12px; padding: 0 4px; opacity: 0; transition: opacity .12s; }
+.rd-list-row:hover .pa-edit, .pa-area:hover .pa-edit { opacity: 1; }
+.pa-edit:hover { color: var(--interactive-accent); }
+.is-mobile .pa-edit { opacity: .6; }
+.pa-area-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+.pa-area { background: var(--background-secondary); border: 1px solid var(--background-modifier-border); border-radius: 10px; padding: 9px 11px; min-width: 0; }
+.pa-area-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pa-area-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pa-edit-foot { display: flex; gap: 8px; align-items: center; margin-top: 14px; }
+.pa-err { color: var(--text-error); }

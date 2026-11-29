@@ -2175,6 +2175,8 @@ class ContactDash {
       const next = waiting ? '진행 중' : '완료';
       const b = x.createEl('a', { cls: 'pa-next', text: waiting ? '▶' : '✓', attr: { 'aria-label': `${next}(으)로` } });
       b.onclick = async () => { await app.fileManager.processFrontMatter(it.f, (fm) => { fm.status = next; }); new Notice(`${it.f.basename} → ${next}`); setTimeout(() => this.render(), 300); };
+      const ed = x.createEl('a', { cls: 'pa-edit', text: '✎', attr: { 'aria-label': '편집 (이름 · 상태 · 속성 · 지우기)' } });
+      ed.onclick = (e) => { e.preventDefault(); new ItemEditModal(this.plugin, it.f, it.ty, () => setTimeout(() => this.render(), 400)).open(); };
     };
     const nb = section('📝 할 일 노트 · 시작 전 · 진행 중', notes.length);
     if (!notes.length) nb.createDiv({ cls: 'rd-empty', text: '시작 전·진행 중인 노트가 없어요' });
@@ -2184,6 +2186,37 @@ class ContactDash {
     if (!projects.length) pb.createDiv({ cls: 'rd-empty', text: '진행 중·시작 전 프로젝트가 없어요' });
     for (const it of projects.slice(0, 10)) line(pb, it);
     if (projects.length > 10) pb.createDiv({ cls: 'rd-empty', text: `+ ${projects.length - 10}개 더 (PARA 대시보드에서)` });
+    // 🗂 영역: 타일 (눌러서 열기 · ✎ 편집) — 영역에 걸린 진행 중 프로젝트·노트 수
+    const areas = [];
+    const links = (v) => [].concat(v || []).map((x) => String(x).replace(/^\[\[|\]\]$/g, '').split('|')[0].split('/').pop()).filter(Boolean);
+    const files = app.vault.getMarkdownFiles().filter((f) => !f.path.startsWith('_'));
+    for (const f of files) {
+      const fm = app.metadataCache.getFileCache(f)?.frontmatter;
+      if (fm && String(fm.type || '') === 'area' && !f.path.startsWith('4. Archive/') && String(fm.status || '') !== '아카이브') areas.push({ f, proj: 0, notes: 0 });
+    }
+    if (areas.length) {
+      const byName = new Map(areas.map((a) => [a.f.basename, a]));
+      for (const f of files) {
+        const fm = app.metadataCache.getFileCache(f)?.frontmatter;
+        if (!fm) continue;
+        for (const n of links(fm.area)) { const a = byName.get(n); if (!a) continue; if (String(fm.type) === 'project') { if (String(fm.status || '') === '진행 중') a.proj++; } else a.notes++; }
+      }
+      areas.sort((a, b) => b.proj - a.proj || b.notes - a.notes || a.f.basename.localeCompare(b.f.basename));
+      const s3 = r.createDiv({ cls: 'rd-section' });
+      const h3 = s3.createDiv({ cls: 'rd-section-head' });
+      h3.createSpan({ cls: 'rd-section-title', text: '🗂 영역' });
+      h3.createSpan({ cls: 'rd-count', text: String(areas.length) });
+      const grid = s3.createDiv({ cls: 'pa-area-grid' });
+      for (const a of areas.slice(0, 16)) {
+        const t = grid.createDiv({ cls: 'pa-area' });
+        const top = t.createDiv({ cls: 'pa-area-top' });
+        const nm = top.createEl('a', { cls: 'rd-link pa-area-name', text: a.f.basename });
+        nm.onclick = (e) => app.workspace.getLeaf(e.metaKey || e.ctrlKey ? 'tab' : false).openFile(a.f);
+        const ed = top.createEl('a', { cls: 'pa-edit', text: '✎', attr: { 'aria-label': '영역 편집' } });
+        ed.onclick = () => new ItemEditModal(this.plugin, a.f, 'area', () => setTimeout(() => this.render(), 400)).open();
+        t.createDiv({ cls: 'rd-muted', text: `프로젝트 ${a.proj} · 노트 ${a.notes}` });
+      }
+    }
   }
   async openSpend() {
     const app = this.app, path = `${BASE}/소비/소비 대시보드.md`;
@@ -2193,6 +2226,72 @@ class ContactDash {
     else if (!(await app.vault.read(f)).includes('```소비')) await app.vault.modify(f, body);
     await app.workspace.getLeaf(false).openFile(f);
   }
+}
+// 노트 · 프로젝트 · 영역 편집 — 이름(옵시디언 이름 바꾸기라 [[링크]]도 함께) · 상태 · 마감 · 영역 · 프로젝트 · 누구와 · 지우기
+class ItemEditModal extends Modal {
+  constructor(plugin, file, kind, done) { super(plugin.app); this.plugin = plugin; this.file = file; this.kind = kind || 'note'; this.done = done; }
+  onOpen() {
+    const app = this.app, f = this.file, kind = this.kind, c = this.contentEl;
+    const fm = app.metadataCache.getFileCache(f)?.frontmatter || {};
+    const KIND = { note: '노트', project: '프로젝트', area: '영역' };
+    const OPTS = { note: ['메모용', '시작 전', '진행 중', '완료', '중단'], project: ['시작 안 함', '진행 중', '완료', '중단'], area: ['영역', '아카이브'] }[kind];
+    const names = (v) => [].concat(v || []).map((x) => String(x).replace(/^\[\[|\]\]$/g, '').split('|').pop().split('/').pop().trim()).filter(Boolean);
+    this.titleEl.setText(`${KIND[kind]} 편집`);
+    this.modalEl.addClass('ks-modal', 'pa-edit-modal');
+    c.addClass('ks-task-form');
+    const row = (label, el) => { const r = c.createDiv({ cls: 'ks-form-row' }); r.createEl('label', { text: label }); r.appendChild(el); return el; };
+    const name = row('이름', createEl('input', { type: 'text', value: f.basename }));
+    const cur = String(fm.status || OPTS[0]);
+    const st = row('상태', createEl('select'));
+    for (const o of [...new Set([cur, ...OPTS])]) st.createEl('option', { text: o, value: o }).selected = o === cur;
+    const end = kind !== 'area' ? row('마감', createEl('input', { type: 'date', value: fm.end ? String(fm.end).slice(0, 10) : '' })) : null;
+    const area = kind !== 'area' ? row('영역', createEl('input', { type: 'text', value: names(fm.area).join(', '), attr: { placeholder: '쉼표로 여러 개' } })) : null;
+    const proj = kind === 'note' ? row('프로젝트', createEl('input', { type: 'text', value: names(fm.project).join(', '), attr: { placeholder: '쉼표로 여러 개' } })) : null;
+    const withI = kind !== 'area' ? row('누구와', createEl('input', { type: 'text', value: names(fm.with).join(', '), attr: { placeholder: '쉼표로 여러 사람' } })) : null;
+    c.createDiv({ cls: 'ks-hint', text: '이름을 바꾸면 볼트 안의 [[링크]]도 옵시디언이 함께 고쳐요.' + (kind === 'area' ? ' 아카이브로 바꾸면 PARA Auto Mover 가 4. Archive 로 옮겨요.' : '') });
+    const err = c.createDiv({ cls: 'ks-hint pa-err' });
+    const foot = c.createDiv({ cls: 'pa-edit-foot' });
+    const del = foot.createEl('button', { text: '🗑 지우기', cls: 'mod-warning' });
+    foot.createDiv({ cls: 'ks-spacer' });
+    const openB = foot.createEl('button', { text: '노트 열기' });
+    const save = foot.createEl('button', { text: '저장', cls: 'mod-cta' });
+    const list = (el) => el.value.split(',').map((x) => x.trim().replace(/[\[\]|#^]/g, '')).filter(Boolean);
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    openB.onclick = () => { this.close(); app.workspace.getLeaf(false).openFile(f); };
+    del.onclick = async () => {
+      if (!window.confirm(`'${f.basename}' ${KIND[kind]}을(를) 지울까요? 옵시디언 휴지통 설정대로 옮겨져요.`)) return;
+      await app.fileManager.trashFile(f); new Notice(`지웠어요: ${f.basename}`); this.close(); this.done && this.done();
+    };
+    save.onclick = async () => {
+      err.setText('');
+      const nm = name.value.trim().replace(/[\\/:*?"<>|#^\[\]]/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!nm) { err.setText('이름을 적어 주세요'); return; }
+      try {
+        // 속성 먼저 (바뀐 것만)
+        await app.fileManager.processFrontMatter(f, (m) => {
+          if (st.value !== cur) m.status = st.value;
+          if (end && end.value !== (fm.end ? String(fm.end).slice(0, 10) : '')) { if (end.value) m.end = end.value; else delete m.end; }
+          const w = (xs) => xs.map((x) => `[[${x}]]`);
+          if (area && !same(list(area), names(fm.area))) m.area = w(list(area));
+          if (proj && !same(list(proj), names(fm.project))) m.project = w(list(proj));
+          if (withI && !same(list(withI), names(fm.with))) m.with = w(list(withI));
+        });
+        // 이름: 프로젝트·영역이 「폴더/같은 이름.md」면 폴더째
+        if (nm !== f.basename) {
+          const parent = f.parent;
+          const folderNote = parent && parent.path !== '/' && parent.name === f.basename;
+          const target = folderNote ? `${parent.parent && parent.parent.path !== '/' ? parent.parent.path + '/' : ''}${nm}` : `${parent && parent.path !== '/' ? parent.path + '/' : ''}${nm}.md`;
+          if (app.vault.getAbstractFileByPath(target) || app.metadataCache.getFirstLinkpathDest(nm, '')) { err.setText(`'${nm}' 이름의 노트가 이미 있어요`); return; }
+          if (folderNote) { await app.fileManager.renameFile(parent, target); await app.fileManager.renameFile(f, `${target}/${nm}.md`); }
+          else await app.fileManager.renameFile(f, target);
+        }
+        new Notice(nm !== f.basename ? `저장했어요 — 이름을 '${nm}'(으)로 (링크도 함께)` : '저장했어요');
+        this.close(); this.done && this.done();
+      } catch (e) { err.setText(`저장하지 못했어요: ${e.message || e}`); }
+    };
+    setTimeout(() => name.focus(), 30);
+  }
+  onClose() { this.contentEl.empty(); }
 }
 // 캘린더 일정 추가·고치기·지우기 — calendar-edits.json 에 적으면 Rappo 앱이 맥 캘린더(구글 캘린더 포함)에 반영
 class EventModal extends Modal {
