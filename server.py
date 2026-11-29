@@ -1073,11 +1073,26 @@ def new_item(d: dict) -> dict:
     body = str(d.get("body") or "").strip()
     if body:
         text = text.rstrip("\n") + "\n\n" + body[:100000] + "\n"
+    if kind == "note" and d.get("task"):
+        head = text.split("\n---", 1)[0]
+        if not re.search(r"^tags:", head, re.M) or re.search(r"^tags:\s*(\[\s*\])?\s*$", head, re.M):
+            text = fm_set(text, {"tags": ["할일"]})          # 비어 있으면 할일 태그 (플러그인 할 일 노트와 같게)
     with WRITE_LOCK:
         p.parent.mkdir(parents=True, exist_ok=True)
         if p.exists():
             raise ValueError("같은 이름이 이미 있어요")
         p.write_text(text, encoding="utf-8")
+    if kind == "note" and d.get("task"):
+        # 라포 홈 '+ 할 일': 노트와 함께 할 일 목록(할 일.md)에도 — 📝 로 이어서 (플러그인과 같은 방식)
+        ws = d.get("with") or []
+        t = {"text": name, "status": " ", "prio": "보통", "due": up.get("end", ""), "time": "",
+             "who": ", ".join(safe_name(w) for w in (ws if isinstance(ws, list) else [ws]) if safe_name(w)),
+             "ctx": "", "link": "", "note": f"[[{name}]]", "id": secrets.token_hex(3)}
+        with LOCK:
+            tp = tasks_path()
+            cur = tp.read_text(encoding="utf-8") if tp.exists() else TASKS_HEAD
+            tp.parent.mkdir(parents=True, exist_ok=True)
+            tp.write_text(cur.rstrip("\n") + "\n" + task_line(t) + "\n", encoding="utf-8")
     return {"path": "vault:" + unicodedata.normalize("NFC", p.relative_to(VAULT.resolve()).as_posix())}
 
 

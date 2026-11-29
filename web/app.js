@@ -547,7 +547,7 @@ const setProps = (it, body, msg) => api('/api/note/props', { method: 'POST', bod
 async function newItemModal(kind, status, pre) {
   pre = pre || {};
   const names = await api('/api/paranames').catch(() => ({ areas: [], projects: [] }));
-  const LABEL = { note: '새 노트', project: '새 프로젝트', area: '새 영역' };
+  const LABEL = { note: pre.task ? '새 할 일' : '새 노트', project: '새 프로젝트', area: '새 영역' };
   const opts = kind === 'note' ? ['시작 전', '진행 중', '메모용', '완료'] : kind === 'project' ? ['시작 안 함', '진행 중'] : [];
   const name = h('input', { placeholder: `이름 (비워 두면 「${LABEL[kind]} 날짜 시각」)` });
   const st = opts.length ? h('select', {}, opts.map((o) => h('option', { value: o, selected: o === (status || opts[0]) }, o))) : null;
@@ -565,7 +565,7 @@ async function newItemModal(kind, status, pre) {
     const nm = name.value.trim() || nowName();
     return api('/api/note/new', { method: 'POST', body: { kind, name: nm, status: st ? st.value : '', end: end ? end.value : '',
       area: area ? area.value.split(',').map((x) => x.trim()).filter(Boolean) : [], project: proj && proj.value.trim() ? [proj.value.trim()] : [], body: body.value,
-      with: whoBox ? whoBox.input.value.split(',').map((x) => x.trim()).filter(Boolean) : [], auto } });
+      with: whoBox ? whoBox.input.value.split(',').map((x) => x.trim()).filter(Boolean) : [], auto, task: !!pre.task } });
   };
   // 버튼은 '만들기' 하나(빠르게 만들고 그대로). 길게 쓰려면 아래 '편집기로 열기 · 새 창으로 열기'
   let closeRef = () => {};
@@ -579,14 +579,14 @@ async function newItemModal(kind, status, pre) {
         const url = `${location.origin}/#note=${encodeURIComponent(r.path)}&new=1`;
         if (w) { w.location.href = url; toast('만들었어요 — 새 창에서 이어 써요'); } else { cache.focusEnd = true; openNote(r.path); }
       } else if (mode === 'open') { cache.focusEnd = true; openNote(r.path); }
-      else { toast('메인 맥 볼트에 만들었어요'); render(); }
+      else { toast(pre.task ? '할 일을 더했어요' : '메인 맥 볼트에 만들었어요'); render(); }
     } catch (x) { if (w) w.close(); err.textContent = x.message; }
   };
   closeRef = formModal(LABEL[kind], [name, h('div', { cls: 'fld-row' }, st ? field('상태', st) : null, end ? field('마감', end) : null),
     area || proj ? h('div', { cls: 'fld-row' }, area ? field('영역', area) : null, proj ? field('프로젝트', proj) : null) : null,
     whoBox ? field('누구와', whoBox.el) : null, kind === 'note' ? field('내용', body) : null, err,
     dl('dl-areas', names.areas), dl('dl-projects', names.projects),
-    h('div', { cls: 'm' }, kind === 'note' ? '0. Inbox 에 만들어요 — 영역·프로젝트를 정하면 PARA Auto Mover 가 옮겨 줘요.' : `${kind === 'project' ? '1. Projects' : '2. Areas'}/이름/ 에 만들어요.`),
+    h('div', { cls: 'm' }, pre.task ? '할 일 목록에 넣고, 0. Inbox 에 할 일 노트도 함께 만들어요 — 영역·프로젝트를 정하면 PARA Auto Mover 가 옮겨 줘요.' : kind === 'note' ? '0. Inbox 에 만들어요 — 영역·프로젝트를 정하면 PARA Auto Mover 가 옮겨 줘요.' : `${kind === 'project' ? '1. Projects' : '2. Areas'}/이름/ 에 만들어요.`),
   ],
   (close) => [h('button', { cls: 'btn', onclick: close }, '취소'), h('button', { cls: 'btn pri', onclick: () => run('stay') }, '만들기', h('kbd', {}, '⌘↵'))],
   () => headOpenBtns(run));
@@ -1046,7 +1046,7 @@ async function accountPage() {
 // ---------- 그리기 ----------
 
 // ---------- ⌘K 명령 창: 화면 이동 · 할 일 · 사람 · 노트 검색 · AI 에게 묻기 · 할 일 더하기 ----------
-function newTask() { newTaskModal(); }
+function newTask() { newItemModal('note', '시작 전', { task: true }); }
 let palOpen = false;
 async function palette(initial) {
   if (palOpen) return;
