@@ -72,6 +72,7 @@ def _rw(name: str, data=None):
         except Exception:
             return {}
     STATE.mkdir(parents=True, exist_ok=True)
+    os.chmod(STATE, 0o700)                    # 계정·로그인 폴더는 이 맥 사용자만
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     os.chmod(tmp, 0o600)
@@ -154,6 +155,30 @@ def allowed_ip(ip: str) -> bool:
     if getattr(a, "ipv4_mapped", None):
         a = a.ipv4_mapped
     return any(a in n for n in PRIVATE_NETS)
+
+
+def allowed_host(host: str) -> bool:
+    """Host 머리글 검사 — DNS 리바인딩 막기. 남의 도메인(evil.example)이 이 맥 주소로 바뀌어 들어와도
+    브라우저가 보내는 Host 는 그 도메인이라 여기서 거절된다. 허용: 사설 IP 숫자 주소 · localhost · 이 맥 이름(.local) ·
+    Tailscale 이름(*.ts.net) · RAPPO_SERVER_HOSTS 에 적은 이름."""
+    h = (host or "").strip().lower()
+    if not h:
+        return False
+    if h.startswith("["):
+        name = h[1:h.find("]")] if "]" in h else ""
+    else:
+        name = h.rsplit(":", 1)[0] if h.count(":") == 1 else h
+    if not name or len(name) > 253:
+        return False
+    try:
+        ipaddress.ip_address(name.split("%")[0])
+        return allowed_ip(name)              # 숫자 주소면 사설망 주소만
+    except ValueError:
+        pass
+    me = socket.gethostname().lower()
+    extra = {x.strip().lower() for x in os.environ.get("RAPPO_SERVER_HOSTS", "").split(",") if x.strip()}
+    return (name in ("localhost", me, me.split(".")[0], me.split(".")[0] + ".local") or name in extra
+            or name.endswith(".ts.net") or (name.endswith(".local") and re.fullmatch(r"[a-z0-9-]+\.local", name) is not None))
 
 
 def locked(ip: str) -> bool:
@@ -1938,6 +1963,7 @@ def ai_ask(q: str, history: list) -> dict:
 class H(BaseHTTPRequestHandler):
     server_version = "Rappo"
     sys_version = ""
+    timeout = 20                          # 느리게 붙잡고 있는 연결(slowloris)은 20초에 끊기
 
     def log_message(self, fmt, *a):      # 요청 내용(검색어 등)은 남기지 않는다
         pass
@@ -1951,7 +1977,11 @@ class H(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                                                    "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -1961,10 +1991,18 @@ class H(BaseHTTPRequestHandler):
         self.send(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8", extra)
 
     def body(self) -> dict:
-        n = int(self.headers.get("Content-Length") or 0)
-        if n > 64_000:
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ValueError("bad length")
+        if n < 0 or n > 1_000_000:          # 노트 본문(20만 자)까지 — 그보다 크면 거절
             raise ValueError("too large")
-        return json.loads(self.rfile.read(n) or b"{}") if n else {}
+        if n and "application/json" not in (self.headers.get("Content-Type") or ""):
+            raise ValueError("json only")
+        d = json.loads(self.rfile.read(n) or b"{}") if n else {}
+        if not isinstance(d, dict):
+            raise ValueError("bad body")
+        return d
 
     # --- 인증 ---
     def sid(self) -> str:
@@ -1995,7 +2033,18 @@ class H(BaseHTTPRequestHandler):
         if not allowed_ip(ip):
             self.send(403, "같은 네트워크(또는 Tailscale)에서만 접속할 수 있어요.".encode(), "text/plain; charset=utf-8")
             return False
+        if not allowed_host(self.headers.get("Host", "")):
+            self.send(421, "이 주소로는 열 수 없어요. 메인 맥의 IP 주소(예: http://192.168.0.10:8790)로 열어 주세요.".encode(), "text/plain; charset=utf-8")
+            return False
         return True
+
+    def do_HEAD(self):
+        self.send(405, b"", "text/plain")
+
+    def do_PUT(self):
+        self.send(405, b"", "text/plain")
+
+    do_DELETE = do_PATCH = do_OPTIONS = do_PUT
 
     # --- 라우팅 ---
     def do_GET(self):
@@ -2063,6 +2112,8 @@ class H(BaseHTTPRequestHandler):
             return
         u = urlparse(self.path)
         ip = self.client_address[0]
+        if u.path.startswith("/api/") and not self.same_origin():
+            return self.json({"error": "forbidden"}, 403)        # 다른 사이트가 몰래 보내는 요청(로그인 위조 포함)
         try:
             if u.path == "/api/setup":
                 # 첫 계정은 메인 맥 앞에서만 (다른 기기가 먼저 계정을 만들어 가로채지 못하게)
@@ -2074,15 +2125,17 @@ class H(BaseHTTPRequestHandler):
                 set_password(str(d.get("id", "")).strip(), str(d.get("pw", "")), admin=True)
                 return self.login_ok(str(d["id"]).strip())
             if u.path == "/api/login":
-                if locked(ip):
-                    return self.json({"error": "여러 번 틀려서 잠시 막았어요. 10분 뒤에 다시 해 주세요."}, 429)
                 d = self.body()
-                uid, pw = str(d.get("id", "")).strip(), str(d.get("pw", ""))
+                uid, pw = str(d.get("id", "")).strip()[:64], str(d.get("pw", ""))[:256]
+                if locked(ip) or locked("id:" + uid.lower()):     # 주소마다 · 아이디마다 (여러 기기로 나눠 시도해도 막히게)
+                    return self.json({"error": "여러 번 틀려서 잠시 막았어요. 10분 뒤에 다시 해 주세요."}, 429)
                 if not verify(uid, pw):
                     FAILS.setdefault(ip, []).append(time.time())
+                    FAILS.setdefault("id:" + uid.lower(), []).append(time.time())
                     time.sleep(0.6)
                     return self.json({"error": "아이디 또는 비밀번호가 맞지 않아요"}, 401)
                 FAILS.pop(ip, None)
+                FAILS.pop("id:" + uid.lower(), None)
                 return self.login_ok(uid)
             if u.path == "/api/logout":
                 end_sessions(self.sid())
@@ -2180,10 +2233,11 @@ class H(BaseHTTPRequestHandler):
 
     def static(self, name: str):
         p = (WEB / name).resolve()
-        if WEB.resolve() not in p.parents or not p.is_file():
+        if WEB.resolve() not in p.parents or not p.is_file() or p.name.startswith(".") or p.suffix not in (".html", ".js", ".css", ".svg", ".png", ".json", ".webmanifest"):
             return self.send(404, b"not found", "text/plain")
-        ct = {".html": "text/html", ".js": "application/javascript", ".css": "text/css", ".svg": "image/svg+xml"}.get(p.suffix, "application/octet-stream")
-        self.send(200, p.read_bytes(), ct + "; charset=utf-8")
+        ct = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml",
+              ".png": "image/png", ".json": "application/json", ".webmanifest": "application/manifest+json"}[p.suffix]
+        self.send(200, p.read_bytes(), ct)
 
 
 def addresses() -> list[str]:
@@ -2204,15 +2258,34 @@ def addresses() -> list[str]:
 
 
 def cli(args: list[str]):
-    """계정 관리:  python3 server.py adduser 아이디 | passwd 아이디 | deluser 아이디 | users"""
+    """계정 관리:  python3 server.py adduser 아이디 | passwd 아이디 | deluser 아이디 | logout 아이디 | users [--json]
+    --stdin: 비밀번호를 표준 입력 한 줄로 받기 (메뉴바 앱이 씀 — 명령줄 인자에는 비밀번호를 절대 넣지 않음)."""
     import getpass
-    cmd, uid = args[0], (args[1] if len(args) > 1 else "")
+    flags = {a for a in args if a.startswith("--")}
+    args = [a for a in args if not a.startswith("--")]
+    cmd, uid = (args[0] if args else ""), (args[1] if len(args) > 1 else "")
     if cmd == "users":
-        for k, v in users().items():
-            print(f"{k}{'  (관리자)' if v.get('admin') else ''}  만든 날 {v.get('created', '')[:10]}")
+        now = time.time()
+        live: dict[str, int] = {}
+        for v in _rw("server-sessions.json").values():
+            if v.get("exp", 0) > now:
+                live[v.get("user", "")] = live.get(v.get("user", ""), 0) + 1
+        rows = [{"id": k, "admin": bool(v.get("admin")), "created": v.get("created", "")[:10], "sessions": live.get(k, 0)} for k, v in users().items()]
+        if "--json" in flags:
+            print(json.dumps({"users": rows}, ensure_ascii=False))
+        else:
+            for r in rows:
+                print(f"{r['id']}{'  (관리자)' if r['admin'] else ''}  만든 날 {r['created']}  로그인 {r['sessions']}곳")
         return
-    if not uid:
-        sys.exit("아이디를 적어 주세요")
+    if cmd not in ("adduser", "passwd", "deluser", "logout"):
+        sys.exit("adduser · passwd · deluser · logout · users 중 하나를 적어 주세요")
+    if not ID_RE.fullmatch(uid):
+        sys.exit("아이디는 영문·숫자·._- 로 2~32자예요")
+    exists = uid in users()
+    if cmd in ("passwd", "deluser", "logout") and not exists:
+        sys.exit(f"그런 아이디가 없어요: {uid}")
+    if cmd == "adduser" and exists:
+        sys.exit(f"이미 있는 아이디예요: {uid}")
     if cmd == "deluser":
         with ACC_LOCK:
             d = _rw("server-users.json")
@@ -2221,10 +2294,20 @@ def cli(args: list[str]):
         end_sessions(user=uid)
         print(f"지웠어요: {uid}")
         return
-    pw = getpass.getpass("비밀번호: ")
-    if pw != getpass.getpass("한 번 더: "):
-        sys.exit("두 비밀번호가 달라요")
-    set_password(uid, pw, admin=(not users()) if cmd == "adduser" else None)
+    if cmd == "logout":
+        end_sessions(user=uid)
+        print(f"모든 기기에서 로그아웃했어요: {uid}")
+        return
+    if "--stdin" in flags:
+        pw = sys.stdin.readline().rstrip("\r\n")
+    else:
+        pw = getpass.getpass("비밀번호: ")
+        if pw != getpass.getpass("한 번 더: "):
+            sys.exit("두 비밀번호가 달라요")
+    try:
+        set_password(uid, pw, admin=(not users()) if cmd == "adduser" else None)
+    except ValueError as e:
+        sys.exit(str(e))
     if cmd == "passwd":
         end_sessions(user=uid)
     print(f"저장했어요: {uid}")

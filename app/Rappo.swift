@@ -177,11 +177,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var dayItems: [NSMenuItem] = []
 
     var setupWC: SetupWindow?
+    var accountsWC: AccountsWindow?
 
     // MARK: 서버 모드 — 이 맥이 볼트를 들고, 다른 기기는 브라우저로 접속 (server.sh → server.py)
     let serverItem = NSMenuItem(title: "다른 기기에서 접속 허용", action: #selector(toggleServer), keyEquivalent: "")
     let serverAddrItem = NSMenuItem(title: "", action: #selector(copyServerAddress), keyEquivalent: "")
     let serverOpenItem = NSMenuItem(title: "브라우저에서 라포 웹 열기", action: #selector(openServerPage), keyEquivalent: "")
+    let serverAccItem = NSMenuItem(title: "접속 계정 관리…", action: #selector(openAccounts), keyEquivalent: "")
     var server: Process?
     var serverTail = ""
     var serverStopping = false
@@ -377,6 +379,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         serverOpenItem.target = self
         serverOpenItem.isHidden = true
         menu.addItem(serverOpenItem)
+        serverAccItem.target = self
+        menu.addItem(serverAccItem)
         menu.addItem(.separator())
         add("설정…", #selector(openSettings), ",")
         add("Rappo 종료", #selector(quit), "q")
@@ -897,10 +901,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             UserDefaults.standard.set(true, forKey: "serverOn")
             startServer()
-            // 처음이면(계정 없음) 이 맥 브라우저에서 계정 만들기 화면을 연다
+            // 처음이면(계정 없음) 계정 관리 창을 열어 첫 계정부터 만들게
             let users = codeDir + "/state/server-users.json"
             if !FileManager.default.fileExists(atPath: users) {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.openServerPage() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                    self?.openAccounts()
+                    self?.accountsWC?.addUser()
+                }
             }
         }
         refreshServerMenu()
@@ -963,6 +970,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notify("주소를 복사했어요", "\(a) — 다른 기기 브라우저에 붙여 넣으세요", header: "Rappo 서버")
     }
 
+    @objc func openAccounts() {
+        if accountsWC == nil {
+            accountsWC = AccountsWindow(codeDir: codeDir, env: s.env) { [weak self] in
+                guard let self = self, self.server?.isRunning == true else { return nil }
+                return AppDelegate.lanAddresses().first.map { "http://\($0):\(self.serverPort)" } ?? "http://127.0.0.1:\(self.serverPort)"
+            }
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        accountsWC?.reload()
+        accountsWC?.showWindow(nil)
+        accountsWC?.window?.center()
+    }
+
     @objc func openServerPage() {
         NSWorkspace.shared.open(URL(string: "http://127.0.0.1:\(serverPort)/")!)
     }
@@ -1003,6 +1023,213 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 }
 
 // MARK: - 설정 창
+
+// MARK: - 계정 관리 창 (라포 웹에 로그인할 아이디 · 비밀번호) — server.sh 의 계정 명령을 부른다
+// 비밀번호는 명령줄 인자가 아니라 표준 입력으로만 넘긴다 (ps 로 보이지 않게). 저장은 server.py 가 PBKDF2 해시로만.
+final class AccountsWindow: NSWindowController, NSTableViewDataSource, NSTableViewDelegate {
+    struct Row { let id: String; let admin: Bool; let created: String; let sessions: Int }
+    let codeDir: String
+    let env: [String: String]
+    let address: () -> String?
+    var rows: [Row] = []
+    let table = NSTableView()
+    let info = NSTextField(wrappingLabelWithString: "")
+    let addr = NSTextField(labelWithString: "")
+    var pwBtn = NSButton(), outBtn = NSButton(), delBtn = NSButton()
+
+    init(codeDir: String, env: [String: String], address: @escaping () -> String?) {
+        self.codeDir = codeDir
+        self.env = env
+        self.address = address
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 400), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        w.title = "라포 웹 접속 계정"
+        w.isReleasedWhenClosed = false
+        super.init(window: w)
+        build()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func build() {
+        guard let v = window?.contentView else { return }
+        info.stringValue = "다른 PC·폰에서 라포 웹(http://이 맥 주소:8790)에 로그인할 아이디예요. 비밀번호는 이 맥에 해시로만 저장되고, 같은 Wi-Fi·Tailscale 에서만 접속돼요."
+        info.font = .systemFont(ofSize: 12)
+        info.textColor = .secondaryLabelColor
+        addr.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        addr.isSelectable = true
+
+        for (id, title, wd) in [("id", "아이디", 170.0), ("role", "권한", 80.0), ("created", "만든 날", 110.0), ("sessions", "로그인한 기기", 120.0)] {
+            let c = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
+            c.title = title
+            c.width = CGFloat(wd)
+            table.addTableColumn(c)
+        }
+        table.dataSource = self
+        table.delegate = self
+        table.usesAlternatingRowBackgroundColors = true
+        table.rowHeight = 24
+        table.target = self
+        table.doubleAction = #selector(changePassword)
+        let scroll = NSScrollView()
+        scroll.documentView = table
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+
+        let addBtn = NSButton(title: "계정 추가…", target: self, action: #selector(addUser))
+        addBtn.bezelColor = .controlAccentColor
+        addBtn.keyEquivalent = "\r"
+        pwBtn = NSButton(title: "비밀번호 바꾸기…", target: self, action: #selector(changePassword))
+        outBtn = NSButton(title: "모든 기기 로그아웃", target: self, action: #selector(logoutAll))
+        delBtn = NSButton(title: "지우기", target: self, action: #selector(deleteUser))
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let bar = NSStackView(views: [addBtn, pwBtn, outBtn, spacer, delBtn])
+        bar.spacing = 8
+
+        for x in [info, addr, scroll, bar] as [NSView] {
+            x.translatesAutoresizingMaskIntoConstraints = false
+            v.addSubview(x)
+        }
+        NSLayoutConstraint.activate([
+            info.topAnchor.constraint(equalTo: v.topAnchor, constant: 18),
+            info.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 20),
+            info.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -20),
+            addr.topAnchor.constraint(equalTo: info.bottomAnchor, constant: 10),
+            addr.leadingAnchor.constraint(equalTo: info.leadingAnchor),
+            addr.trailingAnchor.constraint(equalTo: info.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: addr.bottomAnchor, constant: 12),
+            scroll.leadingAnchor.constraint(equalTo: info.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: info.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: bar.topAnchor, constant: -14),
+            bar.leadingAnchor.constraint(equalTo: info.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: info.trailingAnchor),
+            bar.bottomAnchor.constraint(equalTo: v.bottomAnchor, constant: -18),
+        ])
+    }
+
+    func reload() {
+        if let a = address() { addr.stringValue = "접속 주소  \(a)" ; addr.textColor = .labelColor }
+        else { addr.stringValue = "서버가 꺼져 있어요 — 메뉴바 Rappo › '다른 기기에서 접속 허용'을 켜세요"; addr.textColor = .systemOrange }
+        let (code, out) = run(["users", "--json"])
+        rows = []
+        if code == 0, let d = out.data(using: .utf8),
+           let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let us = j["users"] as? [[String: Any]] {
+            rows = us.map { Row(id: $0["id"] as? String ?? "", admin: $0["admin"] as? Bool ?? false,
+                                created: $0["created"] as? String ?? "", sessions: $0["sessions"] as? Int ?? 0) }
+        }
+        table.reloadData()
+        selectionChanged()
+    }
+
+    // server.sh <명령> … — 비밀번호는 stdin 으로만
+    @discardableResult
+    func run(_ args: [String], stdin: String? = nil) -> (Int32, String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.arguments = [codeDir + "/server.sh"] + args
+        p.currentDirectoryURL = URL(fileURLWithPath: codeDir)
+        p.environment = ProcessInfo.processInfo.environment.merging(env) { $1 }
+        let out = Pipe(), inp = Pipe()
+        p.standardOutput = out
+        p.standardError = out
+        p.standardInput = inp
+        do { try p.run() } catch { return (1, error.localizedDescription) }
+        if let s = stdin { inp.fileHandleForWriting.write((s + "\n").data(using: .utf8)!) }
+        try? inp.fileHandleForWriting.close()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (p.terminationStatus, String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+    }
+
+    var selected: Row? { table.selectedRow >= 0 && table.selectedRow < rows.count ? rows[table.selectedRow] : nil }
+    func selectionChanged() { let on = selected != nil; pwBtn.isEnabled = on; outBtn.isEnabled = on; delBtn.isEnabled = on }
+    func tableViewSelectionDidChange(_ n: Notification) { selectionChanged() }
+    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+    func tableView(_ tv: NSTableView, viewFor col: NSTableColumn?, row: Int) -> NSView? {
+        let r = rows[row]
+        let t: String
+        switch col?.identifier.rawValue {
+        case "id": t = r.id
+        case "role": t = r.admin ? "관리자" : "사용자"
+        case "created": t = r.created
+        default: t = r.sessions == 0 ? "없음" : "\(r.sessions)곳"
+        }
+        let f = NSTextField(labelWithString: t)
+        if col?.identifier.rawValue == "id" { f.font = .systemFont(ofSize: 13, weight: .medium) }
+        if col?.identifier.rawValue != "id" { f.textColor = .secondaryLabelColor }
+        return f
+    }
+
+    // 아이디(새로 만들 때만) + 비밀번호 두 번
+    func askPassword(title: String, text: String, newId: Bool) -> (String, String)? {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        a.addButton(withTitle: "저장")
+        a.addButton(withTitle: "취소")
+        let idF = NSTextField(frame: NSRect(x: 0, y: 64, width: 280, height: 24))
+        idF.placeholderString = "아이디 (영문·숫자·._- 2~32자)"
+        let p1 = NSSecureTextField(frame: NSRect(x: 0, y: newId ? 32 : 32, width: 280, height: 24))
+        p1.placeholderString = "비밀번호 (8자 이상)"
+        let p2 = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        p2.placeholderString = "비밀번호 한 번 더"
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: newId ? 88 : 56))
+        if newId { box.addSubview(idF) }
+        box.addSubview(p1)
+        box.addSubview(p2)
+        a.accessoryView = box
+        a.window.initialFirstResponder = newId ? idF : p1
+        while true {
+            guard a.runModal() == .alertFirstButtonReturn else { return nil }
+            let id = idF.stringValue.trimmingCharacters(in: .whitespaces)
+            if newId && id.range(of: "^[A-Za-z0-9._-]{2,32}$", options: .regularExpression) == nil { a.informativeText = "아이디는 영문·숫자·._- 로 2~32자예요."; continue }
+            if p1.stringValue.count < 8 { a.informativeText = "비밀번호는 8자 이상으로 해 주세요."; continue }
+            if p1.stringValue != p2.stringValue { a.informativeText = "두 비밀번호가 달라요."; p2.stringValue = ""; continue }
+            if p1.stringValue.contains("\n") { a.informativeText = "비밀번호에 줄바꿈은 넣을 수 없어요."; continue }
+            return (id, p1.stringValue)
+        }
+    }
+
+    func report(_ r: (Int32, String), ok: String) {
+        if r.0 != 0 { tell("저장하지 못했어요", r.1.isEmpty ? "알 수 없는 오류 (\(r.0))" : r.1) }
+        else { tell(ok, "") }
+        reload()
+    }
+    func tell(_ title: String, _ text: String) {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        a.beginSheetModal(for: window!)
+    }
+
+    @objc func addUser() {
+        guard let (id, pw) = askPassword(title: "계정 추가", text: "다른 PC·폰에서 이 아이디와 비밀번호로 로그인해요." + (rows.isEmpty ? " 첫 계정은 관리자가 돼요." : ""), newId: true) else { return }
+        report(run(["adduser", id, "--stdin"], stdin: pw), ok: "\(id) 계정을 만들었어요")
+    }
+
+    @objc func changePassword() {
+        guard let r = selected, let (_, pw) = askPassword(title: "\(r.id) 비밀번호 바꾸기", text: "바꾸면 이 계정으로 로그인한 다른 기기는 모두 로그아웃돼요.", newId: false) else { return }
+        report(run(["passwd", r.id, "--stdin"], stdin: pw), ok: "\(r.id) 비밀번호를 바꿨어요")
+    }
+
+    @objc func logoutAll() {
+        guard let r = selected else { return }
+        report(run(["logout", r.id]), ok: "\(r.id) — 모든 기기에서 로그아웃했어요")
+    }
+
+    @objc func deleteUser() {
+        guard let r = selected else { return }
+        let a = NSAlert()
+        a.messageText = "\(r.id) 계정을 지울까요?"
+        a.informativeText = rows.count == 1 ? "마지막 계정이에요. 지우면 아무도 로그인할 수 없고, 이 맥 브라우저에서 첫 계정을 다시 만들어야 해요." : "이 계정으로 로그인한 기기는 모두 바로 끊겨요. 되돌릴 수 없어요."
+        a.alertStyle = .warning
+        a.addButton(withTitle: "지우기").hasDestructiveAction = true
+        a.addButton(withTitle: "취소")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        report(run(["deluser", r.id]), ok: "\(r.id) 계정을 지웠어요")
+    }
+}
+// END 계정 관리 창
 
 final class SettingsWindow: NSWindowController {
     let s: Settings
