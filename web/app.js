@@ -279,7 +279,7 @@ function whoInput(value) {
   const box = h('div', { cls: 'suggest' });
   const wrap = h('div', { cls: 'who-wrap' }, inp, box);
   let sel = 0, items = [];
-  const close = () => { box.classList.remove('open'); };
+  const close = () => { box.classList.remove('open'); if (!inp.isConnected) box.remove(); };
   const pickIt = (it) => { if (it.add) return addPerson(it.name); inp.value = it.name; close(); };
   const addPerson = (name) => {
     close();
@@ -302,10 +302,14 @@ function whoInput(value) {
       it.add ? h('span', { cls: 'ic c-accent', style: 'width:20px;height:20px' }, icon('plus', 11)) : avatar(it.name, 'sm'),
       h('span', { cls: 't' }, it.add ? `새 사람 추가: ${it.name}` : it.name), it.add ? null : h('span', { cls: 'm' }, it.sub || ''))));
     box.classList.toggle('open', items.length > 0);
+    // 창(폼) 안에서도 잘리지 않게: 목록은 페이지 맨 위층(body)에 두고 화면 기준으로 띄우기
+    if (box.parentElement !== document.body) document.body.append(box);
+    const r = inp.getBoundingClientRect();
+    Object.assign(box.style, { position: 'fixed', left: r.left + 'px', top: (r.bottom + 4) + 'px', width: Math.max(r.width, 240) + 'px', right: 'auto' });
   };
   inp.addEventListener('input', () => { sel = 0; draw(); });
   inp.addEventListener('focus', () => { peopleList(); if (inp.value) draw(); });
-  inp.addEventListener('blur', () => setTimeout(close, 120));
+  inp.addEventListener('blur', () => setTimeout(() => { close(); if (box.parentElement === document.body && !box.classList.contains('open')) box.remove(); }, 150));
   inp.addEventListener('keydown', (e) => {
     if (!box.classList.contains('open')) return;
     if (e.key === 'ArrowDown') { e.preventDefault(); sel = (sel + 1) % items.length; draw(); }
@@ -504,11 +508,12 @@ function spendPop(anchor, r, after) {
 const shopName = (r) => (r.shopMemo ? `${r.merchant}(${r.shopMemo})` : r.merchant) || '결제';
 
 // ---------- 창 (폼) ----------
-function formModal(title, body, buttons) {
+function formModal(title, body, buttons, headActs) {
   const close = () => { bg.remove(); document.removeEventListener('keydown', esc); };
   const esc = (e) => { if (e.key === 'Escape') close(); };
   const bg = h('div', { cls: 'pal-bg', onclick: (e) => { if (e.target === bg) close(); } },
-    h('div', { cls: 'pal form' }, h('div', { cls: 'pal-title' }, title, h('button', { cls: 'icon-btn', style: 'margin-left:auto', onclick: () => close(), 'aria-label': '닫기' }, icon('x', 14))),
+    h('div', { cls: 'pal form' }, h('div', { cls: 'pal-title' }, title, h('span', { style: 'margin-left:auto' }), ...(headActs ? headActs(() => close()) : []),
+      h('button', { cls: 'icon-btn', onclick: () => close(), 'aria-label': '닫기' }, icon('x', 14))),
       h('div', { cls: 'form-body' }, body), h('div', { cls: 'form-foot' }, ...buttons(close))));
   document.addEventListener('keydown', esc);
   document.body.append(bg);
@@ -552,12 +557,14 @@ async function newItemModal(kind, status, pre) {
   const end = kind !== 'area' ? h('input', { type: 'date' }) : null;
   const body = h('textarea', { rows: 6, placeholder: '내용 (마크다운, 비워 둬도 돼요)' });
   body.value = pre.body || '';
+  const whoBox = kind !== 'area' ? whoInput((pre.with || []).join(', ')) : null;
   const err = h('div', { cls: 'err' });
   const nowName = () => { const d = new Date(); return `새 노트 ${today()} ${pad(d.getHours())}${pad(d.getMinutes())}`; };
   const create = async () => {
     const nm = name.value.trim() || (kind === 'note' ? nowName() : '');
     return api('/api/note/new', { method: 'POST', body: { kind, name: nm, status: st ? st.value : '', end: end ? end.value : '',
-      area: area ? area.value.split(',').map((x) => x.trim()).filter(Boolean) : [], project: proj && proj.value.trim() ? [proj.value.trim()] : [], body: body.value } });
+      area: area ? area.value.split(',').map((x) => x.trim()).filter(Boolean) : [], project: proj && proj.value.trim() ? [proj.value.trim()] : [], body: body.value,
+      with: whoBox ? whoBox.input.value.split(',').map((x) => x.trim()).filter(Boolean) : [] } });
   };
   // 버튼은 '만들기' 하나(빠르게 만들고 그대로). 길게 쓰려면 아래 '편집기로 열기 · 새 창으로 열기'
   let closeRef = () => {};
@@ -574,17 +581,54 @@ async function newItemModal(kind, status, pre) {
       else { toast('메인 맥 볼트에 만들었어요'); render(); }
     } catch (x) { if (w) w.close(); err.textContent = x.message; }
   };
-  const bigWrite = h('div', { cls: 'bigwrite' }, h('span', { cls: 'm' }, '길게 쓰고 싶으면'),
-    h('a', { onclick: () => run('open') }, icon('pen', 12), '편집기로 열기'), h('span', { cls: 'm' }, '·'),
-    h('a', { onclick: () => run('window') }, icon('external', 12), '새 창으로 열기'));
   closeRef = formModal(LABEL[kind], [name, h('div', { cls: 'fld-row' }, st ? field('상태', st) : null, end ? field('마감', end) : null),
-    area ? field('영역', area) : null, proj ? field('프로젝트', proj) : null, kind === 'note' ? field('내용', body) : null, err,
+    area || proj ? h('div', { cls: 'fld-row' }, area ? field('영역', area) : null, proj ? field('프로젝트', proj) : null) : null,
+    whoBox ? field('누구와', whoBox.el) : null, kind === 'note' ? field('내용', body) : null, err,
     dl('dl-areas', names.areas), dl('dl-projects', names.projects),
     h('div', { cls: 'm' }, kind === 'note' ? '0. Inbox 에 만들어요 — 영역·프로젝트를 정하면 PARA Auto Mover 가 옮겨 줘요.' : `${kind === 'project' ? '1. Projects' : '2. Areas'}/이름/ 에 만들어요.`),
-    bigWrite],
-  (close) => [h('button', { cls: 'btn', onclick: close }, '취소'), h('button', { cls: 'btn pri', onclick: () => run('stay') }, '만들기', h('kbd', {}, '⌘↵'))]);
+  ],
+  (close) => [h('button', { cls: 'btn', onclick: close }, '취소'), h('button', { cls: 'btn pri', onclick: () => run('stay') }, '만들기', h('kbd', {}, '⌘↵'))],
+  () => headOpenBtns(run));
   // ⌘↵ 로 만들기
   setTimeout(() => document.querySelector('.pal.form')?.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); run('stay'); } }), 0);
+}
+
+// 새로 만들기 창 오른쪽 위: 편집 열기 · 새창 열기 (만들고 바로 노션식 편집기로)
+const headOpenBtns = (run) => [
+  h('button', { cls: 'btn sm', title: '만들고 이 창에서 편집기로', onclick: () => run('open') }, icon('pen', 12), '편집 열기'),
+  h('button', { cls: 'btn sm', title: '만들고 새 창에서 편집기로', onclick: () => run('window') }, icon('external', 12), '새창 열기')];
+
+// 새 할 일 (라포 홈 + 할 일 · N) — 새 노트와 같은 형식, 할 일 노트도 함께 만들어짐
+async function newTaskModal(pre) {
+  pre = pre || {};
+  const text = h('input', { placeholder: '할 일 (예: 견적서 수정본 메일로 보내기)', value: pre.text || '' });
+  const prio = h('select', {}, ['높음', '보통', '낮음'].map((p) => h('option', { value: p, selected: p === '보통' }, p)));
+  const due = h('input', { type: 'date', value: pre.due || '' });
+  const whoBox = whoInput(pre.who || '');
+  const ctx = h('input', { placeholder: '메모 (무슨 일 때문인지 한 줄)', value: pre.ctx || '' });
+  const err = h('div', { cls: 'err' });
+  let closeRef = () => {};
+  const run = async (mode) => {
+    err.textContent = '';
+    if (!text.value.trim()) { err.textContent = '할 일을 적어 주세요'; text.focus(); return; }
+    const w = mode === 'window' ? window.open('about:blank', '_blank') : null;
+    try {
+      const t = await api('/api/tasks', { method: 'POST', body: { text: text.value, prio: prio.value, due: due.value, who: whoBox.input.value, ctx: ctx.value } });
+      closeRef();
+      if (mode === 'stay') { toast('할 일을 더했어요'); render(); return; }
+      const r = await api(`/api/tasks/${t.key}/note`, { method: 'POST', body: {} });
+      if (mode === 'window') { const url = `${location.origin}/#note=${encodeURIComponent(r.path)}&new=1`; if (w) { w.location.href = url; toast('만들었어요 — 새 창에서 이어 써요'); } else { cache.focusEnd = true; openNote(r.path); } }
+      else { cache.focusEnd = true; openNote(r.path); }
+    } catch (x) { if (w) w.close(); err.textContent = x.message; }
+  };
+  closeRef = formModal('새 할 일', [text, h('div', { cls: 'fld-row' }, field('우선순위', prio), field('마감', due)), field('누구와', whoBox.el), field('메모', ctx), err,
+      h('div', { cls: 'm' }, '할 일 목록(할 일.md)에 넣고, 0. Inbox 에 할 일 노트도 함께 만들어요.')],
+    (close) => [h('button', { cls: 'btn', onclick: close }, '취소'), h('button', { cls: 'btn pri', onclick: () => run('stay') }, '만들기', h('kbd', {}, '⌘↵'))],
+    () => headOpenBtns(run));
+  setTimeout(() => {
+    document.querySelector('.pal.form')?.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); run('stay'); } });
+    text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && !e.metaKey) { e.preventDefault(); run('stay'); } });
+  }, 0);
 }
 
 // 목록 창 (숫자 칸 · 전체 보기)
@@ -998,7 +1042,7 @@ async function accountPage() {
 // ---------- 그리기 ----------
 
 // ---------- ⌘K 명령 창: 화면 이동 · 할 일 · 사람 · 노트 검색 · AI 에게 묻기 · 할 일 더하기 ----------
-function newTask() { page = 'tasks'; render().then(() => document.querySelector('.addbar input')?.focus()); }
+function newTask() { newTaskModal(); }
 let palOpen = false;
 async function palette(initial) {
   if (palOpen) return;

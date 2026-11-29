@@ -672,7 +672,7 @@ def read_note(rel: str) -> dict:
             if k in ("type", "status", "area", "project", "end", "name", "datetime", "duration", "phone", "with", "memo")}
     raw = p.read_text(encoding="utf-8")
     edit = {"type": str(fm.get("type") or ""), "status": str(fm.get("status") or ""), "end": str(fm.get("end") or "")[:10],
-            "area": link_names(fm.get("area")), "project": link_names(fm.get("project"))}
+            "area": link_names(fm.get("area")), "project": link_names(fm.get("project")), "with": link_names(fm.get("with"), alias=True)}
     return {"path": rel, "title": unicodedata.normalize("NFC", p.stem), "props": keep, "hash": text_hash(raw), "fm": edit,
             "vault": base == VAULT, "vpath": unicodedata.normalize("NFC", p.relative_to(VAULT.resolve()).as_posix()), "body": re.sub(r"^---\n[\s\S]*?\n---\n?", "", raw)[:200000],
             "text": re.sub(r"^---\n[\s\S]*?\n---\n?", "", p.read_text(encoding="utf-8"))[:60000]}
@@ -1056,6 +1056,9 @@ def new_item(d: dict) -> dict:
         up["status"] = st
     if kind != "area" and d.get("area"):
         up["area"] = wiki(d["area"] if isinstance(d["area"], list) else [d["area"]])
+    if kind in ("note", "project") and d.get("with"):
+        ws = d["with"] if isinstance(d["with"], list) else [d["with"]]
+        up["with"] = [contact_link(safe_name(w)) or f"[[{safe_name(w)}]]" for w in ws if safe_name(w)]
     if kind == "note" and d.get("project"):
         up["project"] = wiki(d["project"] if isinstance(d["project"], list) else [d["project"]])
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(d.get("end") or "")):
