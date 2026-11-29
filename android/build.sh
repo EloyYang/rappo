@@ -9,7 +9,11 @@ SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
 PLAT="$SDK/platforms/android-35/android.jar"
 BT="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
 [ -f "$PLAT" ] || { echo "Android SDK platforms/android-35 가 없어요 ($SDK)"; exit 1; }
-command -v javac >/dev/null || { echo "JDK(javac) 가 없어요 — JDK 17 이상을 설치해 주세요"; exit 1; }
+# Homebrew 의 openjdk@17 은 PATH 에 안 걸려 있을 수 있어서 직접 찾는다
+for j in "${JAVA_HOME:-}/bin" /opt/homebrew/opt/openjdk@17/bin /opt/homebrew/opt/openjdk/bin /usr/local/opt/openjdk@17/bin; do
+  [ -x "$j/javac" ] && { export PATH="$j:$PATH"; break; }
+done
+javac -version >/dev/null 2>&1 || { echo "JDK(javac) 가 없어요 — brew install openjdk@17"; exit 1; }
 OUT="$HERE/build"; DIST="$HERE/dist"
 rm -rf "$OUT"; mkdir -p "$OUT/res" "$OUT/gen" "$OUT/classes" "$OUT/dex" "$DIST"
 
@@ -32,9 +36,9 @@ cp "$OUT/base.apk" "$OUT/unsigned.apk"
 echo "· 서명"
 KS="$HERE/.keystore"
 if [ ! -f "$KS" ]; then
-  PASS="$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24)"
+  PASS="$(openssl rand -hex 16)"
   keytool -genkeypair -keystore "$KS" -storepass "$PASS" -keypass "$PASS" -alias rappo -keyalg RSA -keysize 3072 \
-    -validity 10000 -dname "CN=Rappo" >/dev/null 2>&1
+    -validity 10000 -dname "CN=Rappo" >/dev/null
   printf '%s' "$PASS" >"$KS.pass"; chmod 600 "$KS" "$KS.pass"
 fi
 "$BT/apksigner" sign --ks "$KS" --ks-key-alias rappo --ks-pass "file:$KS.pass" --out "$DIST/rappo.apk" "$OUT/aligned.apk"

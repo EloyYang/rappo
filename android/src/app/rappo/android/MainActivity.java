@@ -130,12 +130,12 @@ public class MainActivity extends Activity {
         box.setPadding(dp(28), dp(48), dp(28), dp(28));
 
         TextView logo = text("라포", 30, FG, true);
-        TextView sub = text("메인 맥에서 켠 라포 웹에 연결해요.\n메뉴바 Rappo › 다른 기기에서 접속 허용 을 켜면 나오는 주소를 넣어 주세요.", 14, MUTED, false);
+        TextView sub = text("메인 맥에서 켠 라포 웹에 연결해요.\n메뉴바 Rappo › 다른 기기에서 접속 허용 을 켜면 나오는 주소를 넣어 주세요.\n\n와이파이 밖(LTE·5G)에서도 쓰려면 폰에 Tailscale 을 켜고, 메뉴의 '밖에서 http://100.x.x.x:8790' 주소를 넣으세요. 집에서도 그대로 돼요.", 14, MUTED, false);
         sub.setPadding(0, dp(8), 0, dp(28));
         TextView label = text("메인 맥 주소", 13, MUTED, true);
         EditText in = new EditText(this);
         in.setSingleLine(true);
-        in.setHint("예: 192.168.0.10:8790");
+        in.setHint("예: 100.101.102.103:8790");
         in.setHintTextColor(Color.rgb(95, 95, 110));
         in.setTextColor(FG);
         in.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
@@ -153,7 +153,7 @@ public class MainActivity extends Activity {
         go.setTextColor(Color.WHITE);
         go.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         go.setBackground(round(ACCENT, ACCENT, 10));
-        TextView note = text("같은 Wi-Fi(또는 Tailscale)에서만 열려요. 아이디·비밀번호는 메인 맥의 Rappo › 접속 계정 관리 에서 만들어요.", 12, MUTED, false);
+        TextView note = text("같은 와이파이나 Tailscale 로만 열려요 (공유기 포트를 열지 않아요). 아이디·비밀번호는 메인 맥의 Rappo › 접속 계정 관리 에서 만들어요.", 12, MUTED, false);
         note.setPadding(0, dp(18), 0, 0);
 
         Runnable submit = () -> {
@@ -264,7 +264,7 @@ public class MainActivity extends Activity {
         box.setPadding(dp(28), dp(28), dp(28), dp(28));
         box.setClickable(true);
         box.addView(text(title, 20, FG, true));
-        TextView t = text(server + "\n\n· 메인 맥이 켜져 있고 메뉴바 Rappo › 다른 기기에서 접속 허용 이 켜져 있는지\n· 폰이 같은 Wi-Fi(또는 Tailscale)에 있는지 확인해 주세요."
+        TextView t = text(server + "\n\n· 메인 맥이 켜져 있고 메뉴바 Rappo › 다른 기기에서 접속 허용 이 켜져 있는지\n· 집 주소(192.168…)면 폰이 같은 와이파이에 있는지\n· 밖에서는 폰의 Tailscale 이 켜져 있는지 확인해 주세요."
                 + (detail.isEmpty() ? "" : "\n\n(" + detail + ")"), 14, MUTED, false);
         t.setPadding(0, dp(10), 0, dp(24));
         box.addView(t);

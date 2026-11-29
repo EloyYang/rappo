@@ -184,6 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let serverAddrItem = NSMenuItem(title: "", action: #selector(copyServerAddress), keyEquivalent: "")
     let serverOpenItem = NSMenuItem(title: "브라우저에서 라포 웹 열기", action: #selector(openServerPage), keyEquivalent: "")
     let serverAccItem = NSMenuItem(title: "접속 계정 관리…", action: #selector(openAccounts), keyEquivalent: "")
+    let serverRemoteItem = NSMenuItem(title: "", action: #selector(remoteAccess), keyEquivalent: "")
     var server: Process?
     var serverTail = ""
     var serverStopping = false
@@ -379,6 +380,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         serverOpenItem.target = self
         serverOpenItem.isHidden = true
         menu.addItem(serverOpenItem)
+        serverRemoteItem.target = self
+        serverRemoteItem.isHidden = true
+        menu.addItem(serverRemoteItem)
         serverAccItem.target = self
         menu.addItem(serverAccItem)
         menu.addItem(.separator())
@@ -886,8 +890,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         serverItem.state = on ? .on : .off
         serverAddrItem.isHidden = !on
         serverOpenItem.isHidden = !on
+        serverRemoteItem.isHidden = !on
         if on {
-            let addr = AppDelegate.lanAddresses().first.map { "http://\($0):\(serverPort)" } ?? "http://127.0.0.1:\(serverPort)"
+            // 밖에서(와이파이 밖, LTE·5G·다른 곳 와이파이): Tailscale 주소. 없으면 설정 안내
+            if let ts = AppDelegate.tailscaleAddress() {
+                serverRemoteItem.title = "    밖에서  http://\(ts):\(serverPort)  — Tailscale · 눌러서 복사"
+                serverRemoteItem.toolTip = "폰·다른 PC 에도 Tailscale 을 켜 두면 와이파이 밖(LTE·5G·다른 곳)에서도 이 주소로 접속해요. 집에서도 그대로 돼요."
+                serverRemoteItem.representedObject = "http://\(ts):\(serverPort)"
+            } else {
+                serverRemoteItem.title = "    와이파이 밖에서도 쓰기 (Tailscale 설정)…"
+                serverRemoteItem.toolTip = "공유기 포트를 열지 않고, 내 기기끼리만 암호화로 이어 주는 Tailscale 을 씁니다."
+                serverRemoteItem.representedObject = nil
+            }
+            let addr = AppDelegate.lanAddresses().first(where: { !$0.hasPrefix("100.") }).map { "http://\($0):\(serverPort)" } ?? "http://127.0.0.1:\(serverPort)"
             serverAddrItem.title = "    \(addr)  — 눌러서 주소 복사"
             serverAddrItem.toolTip = "같은 Wi-Fi(또는 Tailscale)의 다른 맥·아이패드·폰 브라우저에서 이 주소를 열고, 아이디·비밀번호로 로그인해요."
             serverAddrItem.representedObject = addr
@@ -970,11 +985,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notify("주소를 복사했어요", "\(a) — 다른 기기 브라우저에 붙여 넣으세요", header: "Rappo 서버")
     }
 
+    // Tailscale(100.64.0.0/10) 주소 — 있으면 Tailscale 이 켜져 있는 것
+    static func tailscaleAddress() -> String? {
+        lanAddresses().first { a in
+            let o = a.split(separator: ".").compactMap { Int($0) }
+            return o.count == 4 && o[0] == 100 && (64...127).contains(o[1])
+        }
+    }
+
+    @objc func remoteAccess() {
+        if let a = serverRemoteItem.representedObject as? String {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(a, forType: .string)
+            notify("밖에서 쓸 주소를 복사했어요", "\(a) — 폰·다른 PC 에도 Tailscale 을 켜고 이 주소로 여세요", header: "Rappo 서버")
+            return
+        }
+        let a = NSAlert()
+        a.messageText = "와이파이 밖에서도 라포 쓰기"
+        a.informativeText = """
+        Tailscale 로 메인 맥과 폰·다른 PC 를 내 기기끼리만 잇는 사설망으로 묶어요. 공유기 포트를 열지 않아서 인터넷의 다른 사람은 라포 서버를 볼 수 없어요.
+
+        1. 이 맥에 Tailscale 을 설치하고 로그인 (구글·애플·마이크로소프트 계정)
+        2. 폰(구글 플레이·앱스토어)과 다른 PC 에도 Tailscale 을 설치하고 같은 계정으로 로그인
+        3. 이 메뉴에 나오는 '밖에서 http://100.x.x.x:8790' 주소를 폰의 라포 앱이나 브라우저에 넣기
+
+        Tailscale 주소는 집 와이파이에서도 그대로 되니, 폰에는 이 주소 하나만 넣어 두면 돼요.
+        """
+        a.addButton(withTitle: "Tailscale 받으러 가기")
+        a.addButton(withTitle: "닫기")
+        NSApp.activate(ignoringOtherApps: true)
+        if a.runModal() == .alertFirstButtonReturn {
+            NSWorkspace.shared.open(URL(string: "https://tailscale.com/download/mac")!)
+        }
+    }
+
     @objc func openAccounts() {
         if accountsWC == nil {
             accountsWC = AccountsWindow(codeDir: codeDir, env: s.env) { [weak self] in
                 guard let self = self, self.server?.isRunning == true else { return nil }
-                return AppDelegate.lanAddresses().first.map { "http://\($0):\(self.serverPort)" } ?? "http://127.0.0.1:\(self.serverPort)"
+                let lan = AppDelegate.lanAddresses().first(where: { !$0.hasPrefix("100.") }).map { "http://\($0):\(self.serverPort)" } ?? "http://127.0.0.1:\(self.serverPort)"
+                return AppDelegate.tailscaleAddress().map { "\(lan)   ·   밖에서 http://\($0):\(self.serverPort)" } ?? lan
             }
         }
         NSApp.activate(ignoringOtherApps: true)
