@@ -558,30 +558,40 @@ async function newItemModal(kind, status, pre) {
     return api('/api/note/new', { method: 'POST', body: { kind, name: nm, status: st ? st.value : '', end: end ? end.value : '',
       area: area ? area.value.split(',').map((x) => x.trim()).filter(Boolean) : [], project: proj && proj.value.trim() ? [proj.value.trim()] : [], body: body.value } });
   };
-  formModal(LABEL[kind], [name, h('div', { cls: 'fld-row' }, st ? field('상태', st) : null, end ? field('마감', end) : null),
+  // 만든 뒤 어떻게 할지 하나만 고르고, 버튼은 '만들기' 하나 (고른 것은 이 브라우저가 기억)
+  const AFTER = [['here', '바로 쓰기', 'pen', '이 창에서 편집기로 열어 바로 써요'], ['window', '새 창에서 쓰기', 'external', '대시보드는 그대로 두고 새 창에서 써요'], ['stay', '만들기만', 'check', '목록에 넣기만 하고 지금 화면에 그대로 있어요']];
+  let after = 'here';
+  try { after = localStorage.getItem('rappo-new-after') || 'here'; } catch (e) { /* */ }
+  if (kind !== 'note' && after === 'window') after = 'here';
+  const goBtn = h('button', { cls: 'btn pri' });
+  const hint = h('span', { cls: 'm after-hint' });
+  const seg = h('div', { cls: 'seg after-seg' });
+  const drawAfter = () => {
+    seg.replaceChildren(...AFTER.map(([k, t, ic]) => h('button', { cls: after === k ? 'on' : '', type: 'button', onclick: () => { after = k; try { localStorage.setItem('rappo-new-after', k); } catch (e) { /* */ } drawAfter(); } }, icon(ic, 12), t)));
+    hint.textContent = (AFTER.find((x) => x[0] === after) || AFTER[0])[3];
+    goBtn.replaceChildren(after === 'stay' ? '만들기' : after === 'window' ? '만들고 새 창 열기' : '만들고 쓰기');
+  };
+  drawAfter();
+  let closeRef = () => {};
+  goBtn.onclick = async () => {
+    err.textContent = '';
+    const w = after === 'window' ? window.open('about:blank', '_blank') : null;   // 창은 누르는 순간 열어야 막히지 않음
+    try {
+      const r = await create();
+      closeRef();
+      if (after === 'window') {
+        const url = `${location.origin}/#note=${encodeURIComponent(r.path)}&new=1`;
+        if (w) { w.location.href = url; toast('만들었어요 — 새 창에서 이어 써요'); } else { cache.focusEnd = true; openNote(r.path); }
+      } else if (after === 'here') { cache.focusEnd = true; openNote(r.path); }
+      else { toast('메인 맥 볼트에 만들었어요'); render(); }
+    } catch (x) { if (w) w.close(); err.textContent = x.message; }
+  };
+  closeRef = formModal(LABEL[kind], [name, h('div', { cls: 'fld-row' }, st ? field('상태', st) : null, end ? field('마감', end) : null),
     area ? field('영역', area) : null, proj ? field('프로젝트', proj) : null, kind === 'note' ? field('내용', body) : null, err,
     dl('dl-areas', names.areas), dl('dl-projects', names.projects),
-    h('div', { cls: 'm' }, kind === 'note' ? '0. Inbox 에 만들어요 — 영역·프로젝트를 정하면 PARA Auto Mover 가 옮겨 줘요.' : `${kind === 'project' ? '1. Projects' : '2. Areas'}/이름/ 에 만들어요.`)],
-  (close) => [h('button', { cls: 'btn', onclick: close }, '취소'),
-    // 새 창에서 쓰기: 노트를 만들고 새 브라우저 창에서 노션식 편집기로 (창을 먼저 열어야 막히지 않음)
-    h('button', { cls: 'btn', title: '노트를 만들고 새 창에서 마크다운으로 길게 쓰기', onclick: async () => {
-      err.textContent = '';
-      const w = window.open('about:blank', '_blank');
-      try {
-        const r = await create();
-        close(); toast('만들었어요 — 새 창에서 이어 써요');
-        const url = `${location.origin}/#note=${encodeURIComponent(r.path)}&new=1`;
-        if (w) w.location.href = url; else { cache.focusEnd = true; openNote(r.path); }
-      } catch (x) { if (w) w.close(); err.textContent = x.message; }
-    } }, icon('external', 13), '새 창에서 쓰기'),
-    h('button', { cls: 'btn', title: '이 창에서 바로 노션식 편집기로', onclick: async () => {
-      err.textContent = '';
-      try { const r = await create(); close(); cache.focusEnd = true; openNote(r.path); } catch (x) { err.textContent = x.message; }
-    } }, icon('pen', 13), '열어서 쓰기'),
-    h('button', { cls: 'btn pri', onclick: async () => {
-      err.textContent = '';
-      try { const r = await create(); close(); toast('메인 맥 볼트에 만들었어요'); render(); } catch (x) { err.textContent = x.message; }
-    } }, '간단히 만들기')]);
+    h('div', { cls: 'm' }, kind === 'note' ? '0. Inbox 에 만들어요 — 영역·프로젝트를 정하면 PARA Auto Mover 가 옮겨 줘요.' : `${kind === 'project' ? '1. Projects' : '2. Areas'}/이름/ 에 만들어요.`),
+    h('div', { cls: 'after-box' }, h('div', { cls: 'after-l' }, '만든 뒤'), seg, hint)],
+  (close) => [h('button', { cls: 'btn', onclick: close }, '취소'), goBtn]);
 }
 
 // 목록 창 (숫자 칸 · 전체 보기)
