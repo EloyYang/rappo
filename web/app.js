@@ -543,7 +543,7 @@ async function newItemModal(kind, status, pre) {
   const names = await api('/api/paranames').catch(() => ({ areas: [], projects: [] }));
   const LABEL = { note: '새 노트', project: '새 프로젝트', area: '새 영역' };
   const opts = kind === 'note' ? ['시작 전', '진행 중', '메모용', '완료'] : kind === 'project' ? ['시작 안 함', '진행 중'] : [];
-  const name = h('input', { placeholder: '이름' });
+  const name = h('input', { placeholder: kind === 'note' ? '이름 (비워 두면 「새 노트 날짜 시각」)' : '이름' });
   const st = opts.length ? h('select', {}, opts.map((o) => h('option', { value: o, selected: o === (status || opts[0]) }, o))) : null;
   const dl = (id, xs) => h('datalist', { id }, xs.map((x) => h('option', { value: x })));
   const area = kind !== 'area' ? h('input', { placeholder: '영역 (쉼표로 여러 개)', list: 'dl-areas', value: (pre.area || []).join(', ') }) : null;
@@ -552,18 +552,36 @@ async function newItemModal(kind, status, pre) {
   const body = h('textarea', { rows: 6, placeholder: '내용 (마크다운, 비워 둬도 돼요)' });
   body.value = pre.body || '';
   const err = h('div', { cls: 'err' });
+  const nowName = () => { const d = new Date(); return `새 노트 ${today()} ${pad(d.getHours())}${pad(d.getMinutes())}`; };
+  const create = async () => {
+    const nm = name.value.trim() || (kind === 'note' ? nowName() : '');
+    return api('/api/note/new', { method: 'POST', body: { kind, name: nm, status: st ? st.value : '', end: end ? end.value : '',
+      area: area ? area.value.split(',').map((x) => x.trim()).filter(Boolean) : [], project: proj && proj.value.trim() ? [proj.value.trim()] : [], body: body.value } });
+  };
   formModal(LABEL[kind], [name, h('div', { cls: 'fld-row' }, st ? field('상태', st) : null, end ? field('마감', end) : null),
     area ? field('영역', area) : null, proj ? field('프로젝트', proj) : null, kind === 'note' ? field('내용', body) : null, err,
     dl('dl-areas', names.areas), dl('dl-projects', names.projects),
     h('div', { cls: 'm' }, kind === 'note' ? '0. Inbox 에 만들어요 — 영역·프로젝트를 정하면 PARA Auto Mover 가 옮겨 줘요.' : `${kind === 'project' ? '1. Projects' : '2. Areas'}/이름/ 에 만들어요.`)],
-  (close) => [h('button', { cls: 'btn', onclick: close }, '취소'), h('button', { cls: 'btn pri', onclick: async () => {
-    err.textContent = '';
-    try {
-      const r = await api('/api/note/new', { method: 'POST', body: { kind, name: name.value, status: st ? st.value : '', end: end ? end.value : '',
-        area: area ? area.value.split(',').map((x) => x.trim()).filter(Boolean) : [], project: proj && proj.value.trim() ? [proj.value.trim()] : [], body: body.value } });
-      close(); toast('메인 맥 볼트에 만들었어요'); openNote(r.path);
-    } catch (x) { err.textContent = x.message; }
-  } }, '만들기')]);
+  (close) => [h('button', { cls: 'btn', onclick: close }, '취소'),
+    // 새 창에서 쓰기: 노트를 만들고 새 브라우저 창에서 노션식 편집기로 (창을 먼저 열어야 막히지 않음)
+    h('button', { cls: 'btn', title: '노트를 만들고 새 창에서 마크다운으로 길게 쓰기', onclick: async () => {
+      err.textContent = '';
+      const w = window.open('about:blank', '_blank');
+      try {
+        const r = await create();
+        close(); toast('만들었어요 — 새 창에서 이어 써요');
+        const url = `${location.origin}/#note=${encodeURIComponent(r.path)}&new=1`;
+        if (w) w.location.href = url; else { cache.focusEnd = true; openNote(r.path); }
+      } catch (x) { if (w) w.close(); err.textContent = x.message; }
+    } }, icon('external', 13), '새 창에서 쓰기'),
+    h('button', { cls: 'btn', title: '이 창에서 바로 노션식 편집기로', onclick: async () => {
+      err.textContent = '';
+      try { const r = await create(); close(); cache.focusEnd = true; openNote(r.path); } catch (x) { err.textContent = x.message; }
+    } }, icon('pen', 13), '열어서 쓰기'),
+    h('button', { cls: 'btn pri', onclick: async () => {
+      err.textContent = '';
+      try { const r = await create(); close(); toast('메인 맥 볼트에 만들었어요'); render(); } catch (x) { err.textContent = x.message; }
+    } }, '간단히 만들기')]);
 }
 
 // 목록 창 (숫자 칸 · 전체 보기)
@@ -1234,8 +1252,20 @@ async function render() {
     $root.replaceChildren(shell(content));
   } catch (e) { if (e.message !== 'login') $root.replaceChildren(shell([empty(`불러오지 못했어요: ${e.message}`)])); }
 }
+// 주소에 #note=… 가 있으면 그 노트를 바로 편집기로 (새 창에서 쓰기 · 노트 링크 공유)
+function noteFromHash() {
+  const m = /#note=([^&]+)(&new=1)?/.exec(location.hash);
+  if (!m) return null;
+  history.replaceState(null, '', location.pathname);
+  if (m[2]) cache.focusEnd = true;
+  return decodeURIComponent(m[1]);
+}
+window.addEventListener('hashchange', () => { if (!me.ok) return; const p2 = noteFromHash(); if (p2) openNote(p2); });
 async function start() {
   me = await api('/api/me').catch(() => ({}));
-  me.ok ? render() : login();
+  if (!me.ok) return login();
+  const path = noteFromHash();
+  if (path) { await render(); return openNote(path); }
+  render();
 }
 start();

@@ -462,5 +462,14 @@ function openEditor(n, back) {
     h('div', { cls: 'card ed-card' }, root),
     h('div', { cls: 'ed-help m' }, "'/' 블록 넣기 · # 제목 · - 목록 · [] 할 일 · > 인용 · ``` 코드 · --- 구분선 · ⌘B 굵게 · ⌘I 기울임 · ⌘E 코드 · ⌘K 링크 · 표는 노션·엑셀에서 복사해 붙여 넣어도 돼요")]));
   window.scrollTo(0, 0);
-  if (!big) setTimeout(() => { const first = blocks.find((x) => TEXT_TYPES.has(x.type)); if (first && blocks.length === 1 && !first.text) focusBlock(first, 0); }, 50);
+  if (!big) setTimeout(() => {
+    // 새로 만든 노트: 끝에 빈 줄을 하나 두고 거기서 바로 쓰기
+    if (cache.focusEnd) {
+      cache.focusEnd = false;
+      let last = blocks[blocks.length - 1];
+      if (!last || !TEXT_TYPES.has(last.type) || last.text) last = insertAfter(last, { type: 'p', text: '' });
+      focusBlock(last, 0); return;
+    }
+    const first = blocks.find((x) => TEXT_TYPES.has(x.type)); if (first && blocks.length === 1 && !first.text) focusBlock(first, 0);
+  }, 50);
 }
