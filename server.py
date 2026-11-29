@@ -933,7 +933,10 @@ def person(name: str) -> dict:
     m = mails()
     ml = [x for x in m["items"] + m["recent"] if name and (name in x["name"] or x["name"] in (name,))]
     uniq = list({x["id"]: x for x in ml}.values())
-    return {"name": name, "info": info, "calls": calls[:40], "talks": talks[:24], "tasks": tasks_,
+    cf = _contact_file(name) or (_contact_file(info["file"]) if info else None)
+    notes_txt = _memo_section(cf.read_text(encoding="utf-8")) if cf else ""
+    memo1 = str(frontmatter(cf)[0].get("memo") or "") if cf else ""
+    return {"name": name, "info": info, "calls": calls[:40], "talks": talks[:24], "tasks": tasks_, "memo": memo1, "notes": notes_txt, "hasContact": bool(cf),
             "mails": sorted(uniq, key=lambda x: x["when"], reverse=True)[:20]}
 
 
@@ -1674,6 +1677,75 @@ def base_view(path: str, src: str) -> dict:
     return {"views": out}
 
 
+# ---------- 사람 메모 (연락처 노트: 속성 memo 한 줄 + '## 메모' 칸) ----------
+def _contact_file(name: str) -> Path | None:
+    cdir = root() / "연락처"
+    for p in (cdir.glob("*.md") if cdir.exists() else []):
+        fm, _ = frontmatter(p)
+        if unicodedata.normalize("NFC", p.stem) == name or str(fm.get("name") or "") == name or str(fm.get("phone") or "") == name:
+            return p
+    return None
+
+
+def _memo_section(text: str) -> str:
+    m = re.search(r"^## 메모[ \t]*\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+    return m.group(1).strip("\n") if m else ""
+
+
+def person_memo(d: dict) -> dict:
+    name = unicodedata.normalize("NFC", str(d.get("name") or "").strip())
+    p = _contact_file(name)
+    if not p:
+        new_person({"name": name})
+        p = _contact_file(safe_name(name))
+    if not p:
+        raise KeyError(name)
+    with WRITE_LOCK:
+        t = p.read_text(encoding="utf-8")
+        if "memo" in d:
+            t = fm_set(t, {"memo": re.sub(r"[\r\n\"]+", " ", str(d["memo"] or "")).strip()[:120]})
+        if "notes" in d:
+            body = str(d["notes"] or "").replace("\r", "").strip("\n")[:20000]
+            block = "## 메모\n" + (body + "\n" if body else "") + "\n"
+            if re.search(r"^## 메모[ \t]*$", t, re.M):
+                t = re.sub(r"^## 메모[ \t]*\n.*?(?=^## |\Z)", lambda _: block, t, count=1, flags=re.S | re.M)
+            elif re.search(r"^## 통화 기록", t, re.M):
+                t = re.sub(r"^## 통화 기록", lambda _: block + "## 통화 기록", t, count=1, flags=re.M)
+            else:
+                t = t.rstrip("\n") + "\n\n" + block
+        p.write_text(t, encoding="utf-8")
+    return {"ok": True}
+
+
+# ---------- ⭐ 즐겨찾기 (계정마다, 서버에 저장 — 어느 기기에서나 같게) ----------
+def favorites(user: str) -> list[dict]:
+    favs = _rw("favorites.json").get(user, [])
+    out = []
+    for path in favs:
+        try:
+            p = vault_file(path)
+        except Exception:
+            continue
+        rel = unicodedata.normalize("NFC", p.resolve().relative_to(VAULT.resolve()).as_posix())
+        fm, _ = frontmatter(p)
+        out.append({"path": "vault:" + rel, "name": unicodedata.normalize("NFC", p.stem), "type": str(fm.get("type") or "")})
+    return out
+
+
+def set_favorite(user: str, d: dict) -> dict:
+    path = str(d.get("path") or "")
+    p = vault_file(path)
+    key = "vault:" + unicodedata.normalize("NFC", p.resolve().relative_to(VAULT.resolve()).as_posix())
+    with ACC_LOCK:
+        allf = _rw("favorites.json")
+        lst = [x for x in allf.get(user, []) if x != key]
+        if d.get("on", True):
+            lst.append(key)
+        allf[user] = lst[:50]
+        _rw("favorites.json", allf)
+    return {"items": favorites(user)}
+
+
 def home() -> dict:
     td = date.today().isoformat()
     ts = load_tasks()
@@ -1878,6 +1950,8 @@ class H(BaseHTTPRequestHandler):
                 if not x:
                     raise KeyError(mid)
                 return self.json(x)
+            if u.path == "/api/favorites":
+                return self.json({"items": favorites(self.user())})
             if u.path == "/api/people/names":
                 return self.json({"items": people_names()})
             if u.path == "/api/spend":
@@ -1953,6 +2027,13 @@ class H(BaseHTTPRequestHandler):
                     return self.json(base_view(str(d.get("path", "")), str(d.get("src", ""))[:20000]))
                 except PermissionError:
                     return self.json({"error": "이 위치는 읽을 수 없어요"}, 403)
+            if u.path == "/api/person/memo":
+                return self.json(person_memo(self.body()))
+            if u.path == "/api/favorites":
+                try:
+                    return self.json(set_favorite(self.user(), self.body()))
+                except PermissionError:
+                    return self.json({"error": "이 노트는 즐겨찾기할 수 없어요"}, 403)
             if u.path == "/api/convsum":
                 try:
                     return self.json(conv_summary(str(self.body().get("path", ""))))

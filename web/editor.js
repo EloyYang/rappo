@@ -449,9 +449,11 @@ function openEditor(n, back) {
   const stSel = isPara ? h('select', { cls: 'st-sel', onchange: async (e) => { await flush(); await api('/api/note/props', { method: 'POST', body: { path: 'vault:' + n.vpath, status: e.target.value } }); toast(`상태 → ${e.target.value}`); const m2 = await api('/api/note?path=' + encodeURIComponent('vault:' + n.vpath)); base = m2.hash; } },
     (n.fm.type === 'project' ? ['시작 안 함', '진행 중', '완료', '중단'] : ['메모용', '시작 전', '진행 중', '완료', '중단']).map((o) => h('option', { value: o, selected: o === n.fm.status }, o))) : null;
   const leave = async (fn) => { await flush(); fn(); };
+  cache.curNote = 'vault:' + n.vpath;
   $root.replaceChildren(shell([
     h('div', { cls: 'head ed-head' }, h('div', {}, h('h1', {}, n.title), h('div', { cls: 'sub' }, n.vpath)),
       h('div', { cls: 'acts' }, status,
+        (() => { const on = (cache.favs || []).some((f) => f.path === 'vault:' + n.vpath); const b = h('button', { cls: 'btn star' + (on ? ' on' : ''), title: on ? '즐겨찾기에서 빼기' : '즐겨찾기', 'aria-label': '즐겨찾기', onclick: async () => { const now = !b.classList.contains('on'); await toggleFav('vault:' + n.vpath, now); b.classList.toggle('on', now); b.textContent = now ? '★' : '☆'; } }, on ? '★' : '☆'); return b; })(),
         h('button', { cls: 'btn', onclick: () => leave(() => { page = back; render(); }) }, icon('back', 14), '돌아가기'))),
     isPara ? h('div', { cls: 'ed-props' }, stSel, propChips(it, n.fm.type === 'project' ? 'project' : 'note',
       async (set) => { await flush(); await api('/api/note/props', { method: 'POST', body: { path: 'vault:' + n.vpath, set } }); },

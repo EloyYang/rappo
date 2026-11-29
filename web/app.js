@@ -124,21 +124,35 @@ function head(title, sub, ...acts) {
 // ---------- 틀: 사이드바 + 본문 ----------
 const NAV = [
   ['home', 'home', '라포 홈', 'c-accent'], ['para', 'layers', 'PARA', 'c-blue'], ['people', 'users', '연락', 'c-violet'], ['spend', 'card', '소비', 'c-green'],
-  ['search', 'search', '검색', 'c-gray'],
 ];
-function shell(content) {
+function sideNav() {
   const b = cache.badges || {};
-  const side = h('nav', { cls: 'side' },
+  const favs = cache.favs || [];
+  const FAV_IC = { project: 'flag', area: 'layers', resource: 'book', note: 'pen' };
+  return h('nav', { cls: 'side' },
     h('div', { cls: 'brand' }, h('div', { cls: 'logo' }, 'R'), 'Rappo'),
     NAV.map(([k, ic, t, col], i) => [
-      i === 1 ? h('div', { cls: 'side-group' }, '노트') : i === 4 ? h('div', { cls: 'side-group' }, '도구') : null,
+      i === 1 ? h('div', { cls: 'side-group' }, '노트') : null,
       h('button', { cls: 'nav' + (page === k || (k === 'people' && page === 'person') || (k === 'home' && page === 'tasks') ? ' on' : ''), onclick: go(k), title: `${t} (${i + 1})` },
         tile(ic, col), h('span', {}, t), b[k] ? h('span', { cls: 'badge' }, b[k]) : null, h('kbd', { cls: 'key' }, String(i + 1)))]),
+    h('div', { cls: 'side-group fav-h' }, '즐겨찾기'),
+    favs.length ? favs.map((f) => h('button', { cls: 'nav fav' + (cache.curNote === f.path ? ' on' : ''), onclick: () => openNote(f.path), title: f.name },
+        h('span', { cls: 'fav-ic' }, icon(FAV_IC[f.type] || 'file', 12)), h('span', { cls: 'fav-t' }, f.name)))
+      : h('div', { cls: 'fav-empty' }, '노트를 열고 ☆ 를 누르면 여기에 모여요'),
     h('div', { cls: 'side-foot' },
       h('div', { cls: 'host' }, `${cache.host || '메인 맥'} 에 연결됨`),
       h('div', { cls: 'me' }, avatar(me.user || '?'), h('span', { cls: 'who' }, me.user || ''),
         h('button', { cls: 'icon-btn', title: '내 계정', 'aria-label': '내 계정', onclick: go('account') }, icon('gear', 14)),
         h('button', { cls: 'icon-btn', title: '로그아웃', 'aria-label': '로그아웃', onclick: async () => { await api('/api/logout', { method: 'POST' }); await start(); } }, icon('logout', 14)))));
+}
+async function toggleFav(path, on) {
+  const r = await api('/api/favorites', { method: 'POST', body: { path, on } });
+  cache.favs = r.items;
+  document.querySelector('.side')?.replaceWith(sideNav());
+  toast(on ? '즐겨찾기에 넣었어요' : '즐겨찾기에서 뺐어요');
+}
+function shell(content) {
+  const side = sideNav();
   const top = h('div', { cls: 'topbar' }, h('button', { cls: 'cmdk', onclick: () => palette() },
     icon('search', 15), h('span', { cls: 'q' }, '검색하거나 AI 에게 묻기…'), h('kbd', {}, '⌘'), h('kbd', {}, 'K')),
     h('button', { cls: 'ai-toggle' + (aiOpen ? ' on' : ''), title: 'AI 패널 (⌘J)', onclick: () => toggleAI() }, icon('spark', 15), 'AI', h('kbd', {}, '⌘J')));
@@ -751,10 +765,21 @@ async function personPage() {
   const log = h('div', { cls: 'card' }, h('div', { cls: 'card-h' }, h('span', { cls: 'card-t' }, '소통 기록'), h('span', { cls: 'cnt' }, items.length),
       h('div', { cls: 'seg', style: 'margin-left:auto' }, [['all', '전체'], ['call', '통화'], ['kakao', '카톡'], ['mail', '메일']].map(([k, t]) => h('button', { cls: personTab === k ? 'on' : '', onclick: () => { personTab = k; render(); } }, `${t} ${cnt(k)}`)))),
     h('div', { cls: 'list' }, shown.length ? shown.map((x) => x.el) : [empty('기록이 없어요')]));
+  // 메모: 한 줄 메모(목록에 보임) + 자세한 메모 — 연락처 노트에 저장 (멈추면 저장)
+  const memoSt = h('span', { cls: 'm' }, P.hasContact ? '' : '연락처 노트가 없어요 — 적으면 새로 만들어요');
+  let mt = null;
+  const saveMemo = (body) => { memoSt.textContent = '고치는 중…'; clearTimeout(mt); mt = setTimeout(async () => {
+    try { await api('/api/person/memo', { method: 'POST', body: { name: P.name, ...body } }); memoSt.textContent = '저장됨'; } catch (x) { memoSt.textContent = x.message; } }, 900); };
+  const m1 = h('input', { cls: 'memo1', value: P.memo || '', placeholder: '한 줄 메모 (예: 거래처 대표 · 커피 좋아함)', oninput: (e) => saveMemo({ memo: e.target.value }) });
+  const m2 = h('textarea', { cls: 'memo2', rows: 4, placeholder: '자세한 메모 — 만난 이야기, 챙길 것, 선물 아이디어…', oninput: (e) => { e.target.style.height = 'auto'; e.target.style.height = e.target.scrollHeight + 'px'; saveMemo({ notes: e.target.value }); } });
+  m2.value = P.notes || '';
+  setTimeout(() => { m2.style.height = 'auto'; m2.style.height = Math.max(96, m2.scrollHeight) + 'px'; }, 0);
+  const memoCard = h('div', { cls: 'card memo-card' }, h('div', { cls: 'card-h' }, tile('pen', 'c-violet'), h('span', { cls: 'card-t' }, '메모'), h('span', { style: 'margin-left:auto' }, memoSt)), m1, m2);
   return [h('div', { cls: 'head' }, h('div', { style: 'display:flex;gap:14px;align-items:center' }, avatar(P.name, 'lg'),
       h('div', {}, h('h1', {}, P.name), h('div', { cls: 'sub' }, [i.last ? `마지막 연락 ${ago(i.last)}` : '', i.calls ? `통화 ${i.calls}번` : '', i.memo || ''].filter(Boolean).join(' · ') || '연락처 노트가 없는 대화방'))),
     h('div', { cls: 'acts' }, h('button', { cls: 'btn', onclick: go('people') }, icon('back', 14), '연락'), i.path ? h('button', { cls: 'btn', onclick: () => openNote(i.path) }, '연락처 노트') : null)),
-    h('div', { cls: 'grid g2' }, todo, done),
+    memoCard,
+    h('div', { cls: 'grid g2 mt' }, todo, done),
     h('div', { cls: 'mt' }), log];
 }
 
@@ -1020,7 +1045,7 @@ document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') { e.preventDefault(); toggleAI(); return; }
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') || !!document.activeElement?.isContentEditable;
   if (typing || palOpen || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (/^[1-5]$/.test(e.key)) { page = NAV[Number(e.key) - 1][0]; render(); }
+  if (/^[1-4]$/.test(e.key)) { page = NAV[Number(e.key) - 1][0]; render(); }
   else if (e.key === 'n') { e.preventDefault(); newTask(); }
   else if (e.key === '/') { e.preventDefault(); palette(); }
 });
@@ -1121,6 +1146,26 @@ async function calendarPage() {
   return [head('캘린더', '맥 캘린더 · 구글 캘린더 — 메인 맥의 Rappo 가 가져오고, 여기서 고치면 다시 넣어요'), await calendarCard(true)];
 }
 
+// 도넛 차트 (분류별) — 누르면 그 분류만
+function donut(cats, total) {
+  const NS = 'http://www.w3.org/2000/svg', R = 54, C = 2 * Math.PI * R, sum = cats.reduce((a, x) => a + x[1], 0) || 1;
+  const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('viewBox', '0 0 140 140'); svg.setAttribute('class', 'donut');
+  const bg = document.createElementNS(NS, 'circle'); bg.setAttribute('cx', 70); bg.setAttribute('cy', 70); bg.setAttribute('r', R); bg.setAttribute('class', 'donut-bg'); svg.append(bg);
+  let off = 0;
+  for (const [c, v] of cats) {
+    const len = v / sum * C, seg = document.createElementNS(NS, 'circle');
+    seg.setAttribute('cx', 70); seg.setAttribute('cy', 70); seg.setAttribute('r', R);
+    seg.setAttribute('stroke', CAT_COL[c] || '#8a8a93'); seg.setAttribute('class', 'donut-seg' + (spendCat && spendCat !== c ? ' dim' : ''));
+    seg.setAttribute('stroke-dasharray', `${Math.max(0, len - 1.5)} ${C}`); seg.setAttribute('stroke-dashoffset', String(-off));
+    const t = document.createElementNS(NS, 'title'); t.textContent = `${c} ${won(v)} (${Math.round(v / sum * 100)}%)`; seg.append(t);
+    seg.addEventListener('click', () => { spendCat = spendCat === c ? '' : c; render(); });
+    svg.append(seg); off += len;
+  }
+  const tx = (y, txt, cls) => { const e = document.createElementNS(NS, 'text'); e.setAttribute('x', 70); e.setAttribute('y', y); e.setAttribute('class', cls); e.textContent = txt; svg.append(e); };
+  const sel = spendCat && cats.find((x) => x[0] === spendCat);
+  tx(64, sel ? spendCat : '이번 달', 'donut-l'); tx(84, won(sel ? sel[1] : total), 'donut-v');
+  return svg;
+}
 // ---------- 💳 소비 대시보드 (현대카드 승인 문자·이용내역 — Rappo 가 소비/YYYY-MM.md 로) ----------
 let spendMonth = '', spendCat = '';
 const CAT_NAME = { 생활: '생활', 의료: '의료', 사치: '사치', 여가: '여가', 사교: '사교', 기타: '기타' };
@@ -1147,9 +1192,9 @@ async function spendPage() {
   }));
   const byDay = card('날짜별', null, null, chart);
   const cmax = Math.max(1, ...d.cats.map((c) => c[1]));
-  const byCat = card('분류별', d.cats.length, null, d.cats.length ? h('div', { cls: 'list' }, d.cats.map(([c, v]) => h('div', { cls: 'sp-cat' + (spendCat === c ? ' on' : ''), onclick: () => { spendCat = spendCat === c ? '' : c; render(); } },
-    h('div', { cls: 'sp-cat-top' }, h('span', { cls: 'dot', style: `background:${CAT_COL[c] || '#8a8a93'}` }), h('span', { cls: 't' }, CAT_NAME[c] || c), h('b', {}, won(v)), h('span', { cls: 'm' }, `${Math.round(v / Math.max(1, d.total) * 100)}%`)),
-    h('div', { cls: 'bar' }, h('i', { style: `width:${v / cmax * 100}%;background:${CAT_COL[c] || 'var(--ac)'}` }))))) : empty('이 달 결제가 없어요'));
+  const byCat = card('분류별', d.cats.length, null, d.cats.length ? h('div', { cls: 'donut-wrap' }, donut(d.cats, d.total),
+    h('div', { cls: 'list donut-legend' }, d.cats.map(([c, v]) => h('div', { cls: 'sp-cat' + (spendCat === c ? ' on' : ''), onclick: () => { spendCat = spendCat === c ? '' : c; render(); } },
+      h('div', { cls: 'sp-cat-top' }, h('span', { cls: 'dot', style: `background:${CAT_COL[c] || '#8a8a93'}` }), h('span', { cls: 't' }, CAT_NAME[c] || c), h('b', {}, won(v)), h('span', { cls: 'm' }, `${Math.round(v / Math.max(1, d.cats.reduce((a, x) => a + x[1], 0)) * 100)}%`)))))) : empty('이 달 결제가 없어요'));
   const shops = card('많이 쓴 곳', d.shops.length, null, d.shops.length ? h('div', { cls: 'list' }, d.shops.map(([nm, v, n], i) => h('div', { cls: 'row' },
     h('span', { cls: 'rank' }, String(i + 1)), h('span', { cls: 't' }, nm), h('span', { cls: 'm' }, `${n}건`), h('b', {}, won(v))))) : empty('이 달 결제가 없어요'));
   const lst = d.list.filter((p) => !spendCat || p.cat === spendCat);
@@ -1183,6 +1228,8 @@ async function render() {
       cache.host = d.host;
       cache.badges = { home: d.tasks.open || '', people: d.mailCount || '' };
     }
+    if (!cache.favs) cache.favs = (await api('/api/favorites').catch(() => ({ items: [] }))).items;
+    cache.curNote = '';
     const content = await PAGES[page]();
     $root.replaceChildren(shell(content));
   } catch (e) { if (e.message !== 'login') $root.replaceChildren(shell([empty(`불러오지 못했어요: ${e.message}`)])); }
