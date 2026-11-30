@@ -1237,7 +1237,7 @@ class TodoView {
     if (lk) { const a = meta.createEl('a', { text: `🔗 ${lk[2] || lk[1]}`, cls: 'ks-daylink' }); a.onclick = () => this.app.workspace.openLinkText(lk[1], this.plugin.tasks.path, false); }
     const act = row.createDiv({ cls: 'ks-todo-act' });
     if (t.status === ' ') {
-      const inCal = this.calIds.has(`task:${t.id}`), asked = !!(this.plugin.data.calTasks || {})[t.id] || (this.plugin.data.autoCalTasks !== false && !!t.due && /통화|카톡|회의/.test(t.link || ''));
+      const inCal = this.calIds.has(`task:${t.id}`), asked = !!(this.plugin.data.calTasks || {})[t.id] || (this.plugin.data.autoCalTasks !== false && !!t.due && /통화|카톡|회의|메일/.test(t.link || ''));
       const cal = act.createEl('a', { text: inCal ? '📅✓' : asked ? '📅…' : '📅', attr: { 'aria-label': inCal ? '캘린더에 들어감' : asked ? '캘린더에 넣는 중 (Rappo 앱)' : '캘린더에 넣기' } });
       if (!inCal && !asked) cal.onclick = () => this.toCalendar(t);
       const nl = /\[\[([^\]|]+)/.exec(t.note || '');
@@ -1591,7 +1591,7 @@ class Days {
       // 통화·카톡·회의에서 찾은 할 일은 마감이 있으면 자동으로 캘린더에 (끌 수 있음: data.autoCalTasks=false)
       const autoT = this.plugin.data.autoCalTasks !== false;
       for (const t of this.plugin.tasks.cache || []) {
-        const fromTalk = /통화|카톡|회의/.test(t.link || '');
+        const fromTalk = /통화|카톡|회의|메일/.test(t.link || '');
         if (!(ct[t.id] || (autoT && fromTalk)) || !t.due || t.status === '-') continue;
         // 캘린더 메모 = 할 일 노트 내용 (노트를 고치면 메모도 바뀜)
         let body = '';
