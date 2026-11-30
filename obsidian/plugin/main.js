@@ -1588,7 +1588,7 @@ class Days {
           notes: `${p.src === 'call' ? '통화' : '카톡'} ${p.room} (${p.said})\n${p.who ? p.who + ': ' : ''}${clean(p.text)}` });
       }
       const ct = this.plugin.data.calTasks || {};
-      // 통화·카톡·회의에서 찾은 할 일은 마감이 있으면 자동으로 캘린더에 (끌 수 있음: data.autoCalTasks=false)
+      // 통화·카톡·회의·메일에서 찾은 할 일은 마감이 있으면 자동으로 캘린더에 (끌 수 있음: data.autoCalTasks=false)
       const autoT = this.plugin.data.autoCalTasks !== false;
       for (const t of this.plugin.tasks.cache || []) {
         const fromTalk = /통화|카톡|회의|메일/.test(t.link || '');
