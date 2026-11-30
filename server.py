@@ -769,6 +769,34 @@ def vault_notes():
         yield p, rel
 
 
+_STAMP = {"t": 0.0, "v": ""}
+
+
+def data_stamp() -> str:
+    """바로 반영용 표시: 볼트 노트(개수·가장 늦은 수정 시각)와 Rappo 앱·플러그인이 쓰는 JSON 의 수정 시각.
+    화면이 30초마다 물어보고, 바뀌었으면 다시 그린다. 5초 동안은 같은 값을 돌려준다(여러 기기가 물어도 가볍게)."""
+    now = time.time()
+    if now - _STAMP["t"] < 5:
+        return _STAMP["v"]
+    n, latest = 0, 0.0
+    for p, _ in vault_notes():
+        try:
+            m = p.stat().st_mtime
+        except OSError:
+            continue
+        n += 1
+        latest = max(latest, m)
+    js = []
+    for name in ("mail-inbox.json", "calendar-events.json", "calendar-done.json", "data.json"):
+        try:
+            js.append(str(int((plugin_dir() / name).stat().st_mtime)))
+        except OSError:
+            js.append("-")
+    v = hashlib.sha1(f"{n}:{latest:.3f}:{'/'.join(js)}".encode()).hexdigest()[:12]
+    _STAMP.update(t=now, v=v)
+    return v
+
+
 PARA_KIND = {"project": "project", "area": "area", "resource": "resource", "note": "pnote", "archive": "archive"}
 
 
@@ -2125,6 +2153,8 @@ class H(BaseHTTPRequestHandler):
         try:
             if u.path == "/api/home":
                 return self.json(home())
+            if u.path == "/api/stamp":
+                return self.json({"v": data_stamp()})
             if u.path == "/api/tasks":
                 return self.json({"items": tasks_with_notes()})
             if u.path == "/api/mail":

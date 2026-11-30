@@ -1274,12 +1274,12 @@ class TodoView {
 
 class TodoChild extends MarkdownRenderChild {
   constructor(plugin, el) { super(el); this.plugin = plugin; }
-  onload() { new TodoView(this.plugin, this.containerEl).render(); }
+  onload() { liveView(this, new TodoView(this.plugin, this.containerEl)).render(); }
 }
 
 class RecentChild extends MarkdownRenderChild {
   constructor(plugin, el) { super(el); this.plugin = plugin; }
-  onload() { new RecentView(this.plugin, this.containerEl).render(); }
+  onload() { liveView(this, new RecentView(this.plugin, this.containerEl)).render(); }
 }
 
 class BlockChild extends MarkdownRenderChild {
@@ -2379,10 +2379,39 @@ class EventModal extends Modal {
   onClose() { this.contentEl.empty(); }
 }
 
+// ---------- 바로 반영: 열려 있는 Rappo 칸을 데이터가 바뀌면 다시 그린다 ----------
+// 블록(MarkdownRenderChild)이 살아 있는 동안 plugin.live 에 등록 → plugin.refreshLive() 가 1.5초 모아서 다시 그림.
+// 스크롤 위치는 지키고(그리는 동안 높이를 붙잡아 둠), 그 칸에서 글자를 치는 중이면 끝날 때까지 미룬다.
+function liveView(child, view) {
+  const P = child.plugin, root = child.containerEl;
+  const entry = {
+    root,
+    async refresh() {
+      if (!root.isConnected) return;
+      const a = document.activeElement;
+      const later = () => { entry.dirty = true; clearTimeout(entry.retry); entry.retry = setTimeout(() => P.refreshLive(), 3000); };
+      if (a && root.contains(a) && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)) return later();
+      if (document.querySelector('.modal-container')) return later();   // 창(편집·할 일 등)이 열려 있으면 닫힌 뒤에
+      entry.dirty = false;
+      const sc = root.closest('.markdown-preview-view, .cm-scroller, .modal-content');
+      const top = sc ? sc.scrollTop : 0;
+      root.style.minHeight = root.offsetHeight + 'px';
+      try { await view.render(); } finally {
+        root.style.minHeight = '';
+        if (sc) sc.scrollTop = top;
+      }
+    },
+  };
+  P.live.add(entry);
+  child.register(() => { P.live.delete(entry); clearTimeout(entry.retry); });
+  child.registerDomEvent(root, 'focusout', () => { if (entry.dirty) setTimeout(() => P.refreshLive(), 300); });
+  return view;
+}
+
 class ContactDashChild extends MarkdownRenderChild {
   constructor(plugin, el) { super(el); this.plugin = plugin; }
   onload() {
-    this.view = new ContactDash(this.plugin, this.containerEl);
+    this.view = liveView(this, new ContactDash(this.plugin, this.containerEl));
     this.view.render();
   }
 }
@@ -2548,9 +2577,8 @@ class PersonChild extends MarkdownRenderChild {
     const nm = String(fm.name || '').trim();
     const name = this.name || (nm && nm !== '정보 없음' ? nm : String(fm.phone || (f ? f.basename : '')));
     this.containerEl.addClass('rd-person-inline');
-    this.view = new PersonView(this.plugin, this.containerEl, name);
+    this.view = liveView(this, new PersonView(this.plugin, this.containerEl, name));
     this.view.render();
-    this.registerEvent(app.metadataCache.on('changed', (cf) => { if (cf.path === this.plugin.tasks.path) this.view.render(); }));
   }
 }
 
@@ -2986,7 +3014,7 @@ class SpendView {
 }
 class SpendChild extends MarkdownRenderChild {
   constructor(plugin, el) { super(el); this.plugin = plugin; }
-  onload() { new SpendView(this.plugin, this.containerEl).render(); }
+  onload() { liveView(this, new SpendView(this.plugin, this.containerEl)).render(); }
 }
 
 // ---------- 👥 연락처: 사람·단체방을 카드로 (```연락처```) ----------
@@ -3085,7 +3113,7 @@ class PeopleView {
 }
 class PeopleChild extends MarkdownRenderChild {
   constructor(plugin, el) { super(el); this.plugin = plugin; }
-  onload() { new PeopleView(this.plugin, this.containerEl).render(); }
+  onload() { liveView(this, new PeopleView(this.plugin, this.containerEl)).render(); }
 }
 
 // 할 일(왼쪽) · 챙길 날(오른쪽)을 한 화면에 — 좁으면 위아래로
@@ -3095,14 +3123,15 @@ class BoardChild extends MarkdownRenderChild {
     const g = this.containerEl.createDiv({ cls: 'ks-board' });
     const col = (title) => { const c = g.createDiv({ cls: 'ks-board-col' }); c.createDiv({ cls: 'ks-board-title', text: title }); return c.createDiv(); };
     const left = col('✅ 할 일'), right = col('🎂 챙길 날');
-    new TodoView(this.plugin, left).render();
-    new DaysView(this.plugin, right).render();
+    const tv = new TodoView(this.plugin, left), dv = new DaysView(this.plugin, right);
+    liveView(this, { render: async () => { await Promise.all([tv.render(), dv.render()]); } });
+    tv.render(); dv.render();
   }
 }
 
 class DaysChild extends MarkdownRenderChild {
   constructor(plugin, el) { super(el); this.plugin = plugin; }
-  onload() { new DaysView(this.plugin, this.containerEl).render(); }
+  onload() { liveView(this, new DaysView(this.plugin, this.containerEl)).render(); }
 }
 
 // ───────────────── Rappo AI: 로컬 모델(MLX)로 내 노트에게 묻기 · 노트 쓰기 ─────────────────
@@ -3893,6 +3922,7 @@ module.exports = class RappoSearch extends Plugin {
     const base = String(data.base || '2. Areas/통화기록').replace(/\/+$/, '');
     BASE = base; CONTACTS = base + '/연락처'; KAKAO = base + '/카톡'; CALLS = base + '/통화';
     this.index = new Index(this.app);
+    this.setupLive();
     this.days = new Days(this);
     this.tasks = new Tasks(this);
     this.spend = new Spend(this);
@@ -4015,6 +4045,53 @@ module.exports = class RappoSearch extends Plugin {
     this.registerEvent(this.app.vault.on('rename', (f, old) => this.index.files.delete(old)));
   }
   onunload() { if (this.recorder && this.recorder.on) this.recorder.stop(); if (this.ai) this.ai.stop(); }
+  // ---------- 바로 반영 ----------
+  setupLive() {
+    this.live = new Set();
+    // 1.5초 모아서 한 번 (연달아 바뀌면 마지막 뒤 1.5초)
+    this.refreshLive = debounce(() => { for (const v of [...this.live]) v.refresh().catch((e) => console.warn('Rappo 다시 그리기', e)); }, 1500, true);
+    const relevant = (f) => f && f.path && !f.path.startsWith('_') && !f.path.startsWith('.') && (f.extension === 'md' || f.children);
+    const on = (f) => { if (relevant(f)) this.refreshLive(); };
+    // 할 일.md · 통화·카톡·메일 노트 · Inbox · PARA · 연락처: 만들기 · 지우기 · 이름 바꾸기 · 내용/속성 바뀜(메타데이터 다시 읽은 뒤)
+    this.registerEvent(this.app.vault.on('create', (f) => { if (this.app.workspace.layoutReady) on(f); }));
+    this.registerEvent(this.app.vault.on('delete', on));
+    this.registerEvent(this.app.vault.on('rename', on));
+    this.registerEvent(this.app.metadataCache.on('changed', on));
+    this.registerEvent(this.app.workspace.on('rappo:data-changed', () => this.refreshLive()));   // data.json (웹에서 분류·메모를 바꿨을 때)
+    // 플러그인 폴더의 JSON (Rappo 앱이 씀 — 볼트 이벤트가 오지 않음): 30초마다 바뀐 시각 확인
+    const dir = this.manifest.dir, adapter = this.app.vault.adapter;
+    // calendar.json · upcoming.json 은 이 플러그인이 쓰는 파일이라 빼고, Rappo 앱이 쓰는 것만
+    const watched = ['mail-inbox.json', 'calendar-events.json', 'calendar-done.json'];
+    const code = ['main.js', 'styles.css'];
+    const seen = {};
+    const stamp = async (n) => { try { const st = await adapter.stat(`${dir}/${n}`); return st ? `${st.mtime}:${st.size}` : ''; } catch (e) { return ''; } };
+    const tick = async () => {
+      let changed = false;
+      for (const n of watched) { const s2 = await stamp(n); if (seen[n] !== undefined && seen[n] !== s2) changed = true; seen[n] = s2; }
+      if (changed) this.refreshLive();
+    };
+    this.app.workspace.onLayoutReady(() => { tick(); this.registerInterval(window.setInterval(tick, 30000)); this.registerInterval(window.setInterval(() => this.codeTick && this.codeTick(), 10000)); });
+    // 플러그인 코드(main.js·styles.css)가 바뀌면 스스로 다시 불러오기 — 10초마다 확인,
+    // 두 번 연달아 같은 값일 때(복사가 끝난 뒤)만, 회의 녹음 중이면 끝날 때까지 미룸
+    this.codeTick = async () => {
+      let codeNow = '';
+      for (const n of code) codeNow += (await stamp(n)) + '|';
+      if (this.codeStamp === undefined) { this.codeStamp = codeNow; return; }
+      if (codeNow === this.codeStamp) { this.codePending = undefined; return; }
+      if (this.codePending === codeNow && !(this.recorder && this.recorder.on)) this.reloadSelf();
+      else this.codePending = codeNow;
+    };
+  }
+  reloadSelf() {
+    if (this.reloading) return;
+    this.reloading = true;
+    const plugins = this.app.plugins, id = this.manifest.id;
+    if (!plugins || !plugins.disablePlugin || !plugins.enablePlugin) return;
+    setTimeout(async () => {
+      try { await plugins.disablePlugin(id); await plugins.enablePlugin(id); new Notice('Rappo 플러그인을 새 버전으로 다시 불러왔어요'); }
+      catch (e) { console.error('Rappo 다시 불러오기', e); new Notice('Rappo 플러그인을 다시 불러오지 못했어요 — 설정 › 커뮤니티 플러그인에서 껐다 켜 주세요'); }
+    }, 200);
+  }
   // 다른 플러그인(PARA 대시보드 등)에서 부르는 회의 버튼: 녹음 중이면 끝내고, 아니면 새 회의
   openMeeting(target) { if (this.recorder.on) this.recorder.stop(); else new MeetingModal(this, target || null).open(); }
   async dayNotice() {

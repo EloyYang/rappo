@@ -1421,6 +1421,30 @@ async function render() {
     $root.replaceChildren(shell(content));
   } catch (e) { if (e.message !== 'login') $root.replaceChildren(shell([empty(`불러오지 못했어요: ${e.message}`)])); }
 }
+// ---------- 바로 반영: 30초마다 메인 맥의 데이터가 바뀌었는지 보고, 바뀌었으면 지금 화면을 다시 그린다 ----------
+// 노트 편집 중이거나 창·작은 창이 열려 있거나 글자를 치는 중이면 다음 차례로 미룸. 스크롤 위치는 그대로.
+let liveStamp = '';
+const LIVE_PAGES = new Set(['home', 'para', 'people', 'person', 'spend', 'tasks', 'calendar']);
+async function liveTick() {
+  if (document.visibilityState !== 'visible' || !me || !me.ok) return;
+  let v = '';
+  try { v = (await api('/api/stamp')).v; } catch (e) { return; }
+  if (!liveStamp) { liveStamp = v; return; }
+  if (v === liveStamp) return;
+  const a = document.activeElement;
+  const busy = cache.curNote || !LIVE_PAGES.has(page) || document.querySelector('.pal-bg, .pop, .suggest:not(:empty)')
+    || (a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable));
+  if (busy) return;                   // liveStamp 를 그대로 둬서 다음 차례에 다시 시도
+  liveStamp = v;
+  const sc = document.scrollingElement, main = document.querySelector('.main'), y = sc.scrollTop, my = main ? main.scrollTop : 0;
+  cache.host = null;                  // 배지(남은 할 일 · 메일 수)도 새로
+  await render();
+  sc.scrollTop = y;
+  const m2 = document.querySelector('.main'); if (m2) m2.scrollTop = my;
+}
+setInterval(liveTick, 30000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') liveTick(); });
+
 // 주소에 #note=… 가 있으면 그 노트를 바로 편집기로 (새 창에서 쓰기 · 노트 링크 공유)
 function noteFromHash() {
   const m = /#note=([^&]+)(&new=1)?/.exec(location.hash);
