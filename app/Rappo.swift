@@ -7,6 +7,61 @@ import Cocoa
 import ServiceManagement
 import UniformTypeIdentifiers
 import EventKit
+import IOKit
+
+// MARK: - 컴퓨터가 바쁜지 (게임 등) — 10초마다 재서 최근 1분 평균으로 본다
+final class LoadMonitor {
+    static let cpuMax = 50.0, gpuMax = 40.0     // %: 이보다 높으면 바쁨 (게임·영상 작업 등)
+    private var prev: (busy: UInt64, total: UInt64)?
+    private var cpu: [Double] = [], gpu: [Double] = []
+    private(set) var pressure = 1               // 메모리 압박: 1 정상 · 2 경고 · 4 위험
+    private var timer: Timer?
+
+    func start() {
+        sample()
+        timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.sample() }
+    }
+    private func push(_ a: inout [Double], _ v: Double) { a.append(v); if a.count > 6 { a.removeFirst() } }
+    private func sample() {
+        var info = host_cpu_load_info_data_t()
+        var n = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let r = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, $0, &n) }
+        }
+        if r == KERN_SUCCESS {
+            let t = info.cpu_ticks
+            let busy = UInt64(t.0) + UInt64(t.1) + UInt64(t.3), total = busy + UInt64(t.2)   // user+system+nice / +idle
+            if let p = prev, total > p.total { push(&cpu, Double(busy - p.busy) / Double(total - p.total) * 100) }
+            prev = (busy, total)
+        }
+        if let g = LoadMonitor.gpuNow() { push(&gpu, g) }
+        var lvl: Int32 = 1; var sz = MemoryLayout<Int32>.size
+        if sysctlbyname("kern.memorystatus_vm_pressure_level", &lvl, &sz, nil, 0) == 0 { pressure = Int(lvl) }
+    }
+    static func gpuNow() -> Double? {
+        var it: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &it) == KERN_SUCCESS else { return nil }
+        defer { IOObjectRelease(it) }
+        var best: Double? = nil
+        while case let e = IOIteratorNext(it), e != 0 {
+            defer { IOObjectRelease(e) }
+            if let d = IORegistryEntryCreateCFProperty(e, "PerformanceStatistics" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? [String: Any],
+               let u = d["Device Utilization %"] as? NSNumber {
+                best = max(best ?? 0, u.doubleValue)
+            }
+        }
+        return best
+    }
+    private func avg(_ a: [Double]) -> Double { a.isEmpty ? 0 : a.reduce(0, +) / Double(a.count) }
+    /// 바쁘면 이유 한 줄 (예: "CPU 72%"), 아니면 nil
+    func busyReason() -> String? {
+        let c = avg(cpu), g = avg(gpu)
+        if pressure >= 2 { return "메모리 부족" }
+        if cpu.count >= 3 && c > LoadMonitor.cpuMax { return "CPU \(Int(c))%" }
+        if gpu.count >= 3 && g > LoadMonitor.gpuMax { return "GPU \(Int(g))%" }
+        return nil
+    }
+}
 
 let kakaoDBDir = NSHomeDirectory() + "/Library/Containers/com.kakao.KakaoTalkMac/Data/Library/Application Support/com.kakao.KakaoTalkMac"
 
@@ -168,6 +223,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     var running: Process?
     var pendingArgs: [String]? = nil
+    let load = LoadMonitor()
+    var busyArgs: [String]? = nil     // 컴퓨터가 바빠서 미뤄 둔 정리
+    var busyTimer: Timer?
+    var busyNow: String? = nil
     var lastKakaoRun = Date.distantPast
 
     var timer: Timer?
@@ -284,6 +343,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         applySettings()
+        load.start()
         // 시작 직후 한 번 (동기화가 붙을 시간을 조금 준다)
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.request(["--kakao-db"]) }
         // 챙길 날 알림: 시작 30초 뒤, 그다음 1시간마다 (7·3·1일 전과 당일, 한 번씩)
@@ -412,6 +472,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if s.runMode != 0 && running == nil {
             t += s.inWindow() ? " (몰아서 정리하는 시간)" : (deferredWork ? " · \(s.winStart)시에 몰아서 정리 예정" : "")
         }
+        if running == nil, let why = busyNow, busyArgs != nil { t = "● 컴퓨터가 바빠서 정리를 미뤘어요 (\(why))" }
         if !lastRun.isEmpty { t += " · 마지막 정리 " + lastRun + (lastError ? " (문제 있음)" : "") }
         statusLine.title = t
     }
@@ -519,6 +580,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if !s.summary && !args.contains("--resummarize") && !args.contains("--no-summary") { args.append("--no-summary") }
         if !s.kakaoOn { args.removeAll { $0 == "--kakao-db" } }
+        // 게임 등으로 컴퓨터가 바쁘면 (CPU·GPU·메모리) 미뤘다가 2분마다 다시 본다. 직접 누른 '지금 정리하기'·설정 작업은 바로.
+        if !manual && !args.contains("--setup-obsidian") && !args.contains("--enroll"), let why = load.busyReason() {
+            if busyArgs == nil || args.contains("--kakao-db") { busyArgs = args }
+            busyNow = why
+            updateStatus()
+            if busyTimer == nil {
+                busyTimer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in
+                    guard let self = self, let next = self.busyArgs else { return }
+                    if let why = self.load.busyReason() { self.busyNow = why; self.updateStatus(); return }
+                    self.busyTimer?.invalidate(); self.busyTimer = nil
+                    self.busyArgs = nil; self.busyNow = nil
+                    self.request(next)
+                }
+            }
+            return
+        }
         if running != nil {
             if pendingArgs == nil || args.contains("--kakao-db") { pendingArgs = args }
             return
