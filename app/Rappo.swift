@@ -15,8 +15,11 @@ enum KakaoMode: Int { case change = 0, interval = 1, both = 2 }
 enum RecordMode: Int { case auto = 0, change = 1, poll = 2, both = 3 }
 
 func isNetworkVolume(_ path: String) -> Bool {
-    let v = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeIsLocalKey])
-    return v?.volumeIsLocal == false
+    // 로그인 직후엔 나스가 아직 안 붙어 있어 값을 못 읽는다. 그때 '로컬'로 보면 주기 확인이 꺼진 채로 남으니,
+    // 모르면 네트워크로 보고 주기 확인을 켠다 (폴더가 없으면 확인만 조용히 건너뜀)
+    guard let v = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeIsLocalKey]),
+          let local = v.volumeIsLocal else { return true }
+    return !local
 }
 
 // MARK: - 설정 (UserDefaults, 비어 있으면 config.sh 값)
