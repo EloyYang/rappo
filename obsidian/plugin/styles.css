@@ -489,3 +489,9 @@ div.ks-section-head { cursor: default; }
 .rd-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
 .rd-root > .rd-section { margin-bottom: 18px; }
 .rd-root > .rd-row { margin-bottom: 18px; }
+
+/* '/' 입력 메뉴 */
+.rappo-slash-item { display: flex; align-items: center; gap: 10px; }
+.rappo-slash-ic { flex: none; width: 26px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; background: var(--background-modifier-hover); font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.rappo-slash-label { font-weight: 500; }
+.rappo-slash-desc { margin-left: auto; padding-left: 12px; color: var(--text-faint); font-size: var(--font-ui-smaller); }
