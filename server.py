@@ -57,7 +57,8 @@ PRIVATE_NETS = [ipaddress.ip_network(n) for n in (
 FAILS: dict[str, list[float]] = {}
 FAIL_MAX, FAIL_WINDOW = 8, 600              # 10분에 8번 틀리면 그 주소는 10분 쉼
 COOKIE = "rappo_session"
-SESSION_DAYS = 30
+SESSION_DAYS = 365           # '로그인 상태 유지': 1년, 쓸 때마다 다시 1년 (사실상 다시 로그인할 일 없음)
+SHORT_HOURS = 12             # 유지 안 함: 브라우저를 닫거나 12시간이면 끝
 PBKDF2_ITER = 300_000
 ID_RE = re.compile(r"[A-Za-z0-9._-]{2,32}")
 ACC_LOCK = threading.Lock()
@@ -122,24 +123,42 @@ def _sid_key(sid: str) -> str:
     return hashlib.sha256(sid.encode()).hexdigest()
 
 
-def new_session(uid: str) -> str:
+def new_session(uid: str, keep: bool = True) -> str:
     sid = secrets.token_urlsafe(32)
     with ACC_LOCK:
         ss = _rw("server-sessions.json")
         now = time.time()
         ss = {k: v for k, v in ss.items() if v.get("exp", 0) > now}
-        ss[_sid_key(sid)] = {"user": uid, "exp": now + SESSION_DAYS * 86400}
+        ss[_sid_key(sid)] = {"user": uid, "keep": keep, "exp": now + (SESSION_DAYS * 86400 if keep else SHORT_HOURS * 3600)}
         _rw("server-sessions.json", ss)
     return sid
 
 
-def session_user(sid: str) -> str:
+def session_info(sid: str) -> dict:
     if not sid:
-        return ""
+        return {}
     v = _rw("server-sessions.json").get(_sid_key(sid))
     if not v or v.get("exp", 0) < time.time() or v.get("user") not in users():
-        return ""
-    return v["user"]
+        return {}
+    return v
+
+
+def session_user(sid: str) -> str:
+    return session_info(sid).get("user", "")
+
+
+def renew_session(sid: str) -> bool:
+    """'로그인 상태 유지'면 쓸 때마다 만료를 다시 1년 뒤로 (파일은 하루에 한 번만 고침)."""
+    now = time.time()
+    with ACC_LOCK:
+        ss = _rw("server-sessions.json")
+        v = ss.get(_sid_key(sid))
+        if not v or not v.get("keep", True) or v.get("exp", 0) < now:
+            return False
+        if v["exp"] - now < SESSION_DAYS * 86400 - 86400:
+            v["exp"] = now + SESSION_DAYS * 86400
+            _rw("server-sessions.json", ss)
+    return True
 
 
 def end_sessions(sid: str = "", user: str = ""):
@@ -775,7 +794,7 @@ def vault_notes():
 # server.py 는 앱 설정(UserDefaults)을 직접 건드리지 않고, 셸 명령도 돌리지 않는다. 허용된 명령을 파일로 두면 앱이 확인하고 한다.
 MAC_INT = {"recordMode": (0, 3), "pollMin": (1, 120), "intervalMin": (5, 1440), "kakaoMode": (0, 2), "runMode": (0, 2),
            "winStart": (0, 23), "winEnd": (0, 23), "busyCpu": (10, 100), "busyGpu": (10, 100)}
-MAC_BOOL = {"kakaoOn", "summary", "busyCheck"}
+MAC_BOOL = {"kakaoOn", "summary", "busyCheck", "hotkeyOn"}
 
 
 def is_admin(uid: str) -> bool:
@@ -2210,7 +2229,11 @@ class H(BaseHTTPRequestHandler):
             return self.send(404, b"not found", "text/plain")
         if u.path == "/api/me":
             uid = self.user()
-            return self.json({"ok": bool(uid), "user": uid, "setup": not users(), "local": self.local(), "admin": is_admin(uid) if uid else False})
+            extra = None
+            # 앱을 열 때마다: 유지하는 로그인이면 서버 만료와 쿠키를 다시 1년으로 (자동 로그인)
+            if uid and not self.headers.get("Authorization", "").startswith("Bearer ") and renew_session(self.sid()):
+                extra = {"Set-Cookie": f"{COOKIE}={self.sid()}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_DAYS * 86400}"}
+            return self.json({"ok": bool(uid), "user": uid, "setup": not users(), "local": self.local(), "admin": is_admin(uid) if uid else False}, extra=extra)
         if not self.authed():
             return self.json({"error": "login"}, 401)
         q = parse_qs(u.query)
@@ -2293,7 +2316,7 @@ class H(BaseHTTPRequestHandler):
                     return self.json({"error": "아이디 또는 비밀번호가 맞지 않아요"}, 401)
                 FAILS.pop(ip, None)
                 FAILS.pop("id:" + uid.lower(), None)
-                return self.login_ok(uid)
+                return self.login_ok(uid, keep=d.get("keep") is not False)
             if u.path == "/api/logout":
                 end_sessions(self.sid())
                 return self.json({"ok": True}, extra={"Set-Cookie": f"{COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"})
@@ -2390,9 +2413,10 @@ class H(BaseHTTPRequestHandler):
             return self.json({"error": str(e)}, 400)
         self.json({"error": "not found"}, 404)
 
-    def login_ok(self, uid: str):
-        sid = new_session(uid)
-        ck = f"{COOKIE}={sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_DAYS * 86400}"
+    def login_ok(self, uid: str, keep: bool = True):
+        sid = new_session(uid, keep)
+        # 유지: 1년짜리 쿠키 / 유지 안 함: 브라우저를 닫으면 사라지는 쿠키 (서버에서도 12시간)
+        ck = f"{COOKIE}={sid}; HttpOnly; SameSite=Strict; Path=/" + (f"; Max-Age={SESSION_DAYS * 86400}" if keep else "")
         return self.json({"ok": True, "user": uid}, extra={"Set-Cookie": ck})
 
     def static(self, name: str):

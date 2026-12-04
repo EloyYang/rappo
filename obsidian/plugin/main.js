@@ -2,7 +2,7 @@
 // 노트 폴더는 이 플러그인 폴더의 data.json {"base": "..."} (Rappo 설치 프로그램이 적음). 없으면 '2. Areas/통화기록'.
 // - ```대화검색``` (또는 ```카톡검색```) 코드블록 → 노트 안에 검색 화면
 // - 명령 "대화·통화 검색" / 리본 아이콘 → 어디서나 창으로
-const { Plugin, Modal, MarkdownRenderChild, MarkdownView, TFile, Notice, debounce, ItemView, MarkdownRenderer, requestUrl } = require('obsidian');
+const { Plugin, Modal, MarkdownRenderChild, MarkdownView, TFile, Notice, debounce, ItemView, MarkdownRenderer, requestUrl, EditorSuggest, PluginSettingTab, Setting } = require('obsidian');
 
 let BASE = '2. Areas/통화기록';
 let CONTACTS = BASE + '/연락처';
@@ -3909,6 +3909,188 @@ class AIView extends ItemView {
   }
 }
 
+// ---------- '/' 입력 메뉴 (노션처럼) ----------
+// 줄 처음이나 띄어쓰기 뒤에 / 를 치면 표·목차·제목 등을 고르는 메뉴. 한글은 자모로 풀어서 비교 → 'ㅍ', '모', '젬' 처럼 치는 중에도 메뉴가 닫히지 않는다.
+const JUNG = 'ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ', JONG = ' ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ';
+const jamo = (t) => [...String(t).toLowerCase()].map((c) => {
+  const n = c.charCodeAt(0) - 0xAC00;
+  if (n < 0 || n > 11171) return c;
+  return CHO[Math.floor(n / 588)] + JUNG[Math.floor((n % 588) / 28)] + (n % 28 ? JONG[n % 28] : '');
+}).join('').replace(/\s+/g, '');
+const slashCho = (t) => [...String(t)].map((c) => { const n = c.charCodeAt(0) - 0xAC00; return n >= 0 && n <= 11171 ? CHO[Math.floor(n / 588)] : c.toLowerCase(); }).join('').replace(/\s+/g, '');
+const TOC_START = '%% 목차 %%', TOC_END = '%% /목차 %%';
+
+// 코드 블록·머리 속성(---) 안인지: 커서 위 줄들을 훑어서 판단
+function inCodeOrMeta(ed, line) {
+  let fence = null, meta = false;
+  for (let i = 0; i < line; i++) {
+    const t = ed.getLine(i);
+    if (i === 0 && t.trim() === '---') { meta = true; continue; }
+    if (meta) { if (t.trim() === '---' || t.trim() === '...') meta = false; continue; }
+    const m = t.match(/^\s*(`{3,}|~{3,})/);
+    if (m) { if (!fence) fence = m[1][0]; else if (m[1][0] === fence) fence = null; }
+  }
+  return meta || !!fence;
+}
+// 노트의 제목들 (코드 블록·머리 속성·목차 칸 안은 빼고)
+function noteHeadings(text) {
+  const out = [], lines = text.split('\n');
+  let fence = null, meta = false, toc = false;
+  lines.forEach((t, i) => {
+    if (i === 0 && t.trim() === '---') { meta = true; return; }
+    if (meta) { if (t.trim() === '---' || t.trim() === '...') meta = false; return; }
+    const f = t.match(/^\s*(`{3,}|~{3,})/);
+    if (f) { if (!fence) fence = f[1][0]; else if (f[1][0] === fence) fence = null; return; }
+    if (fence) return;
+    if (t.trim() === TOC_START) { toc = true; return; }
+    if (t.trim() === TOC_END) { toc = false; return; }
+    if (toc) return;
+    const h = t.match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
+    if (!h) return;
+    const name = h[2].replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, '$1').replace(/[#|^:\[\]]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (name) out.push({ level: h[1].length, name });
+  });
+  return out;
+}
+function tocText(text) {
+  const hs = noteHeadings(text);
+  if (!hs.length) return `${TOC_START}\n- _아직 제목이 없어요 — 제목(#)을 쓰고 다시 /목차_\n${TOC_END}`;
+  const top = Math.min(...hs.map((h) => h.level));
+  return [TOC_START, ...hs.map((h) => '  '.repeat(h.level - top) + `- [[#${h.name}]]`), TOC_END].join('\n');
+}
+// 노트에 이미 있는 목차 칸을 새로 만든 것으로 바꾼다. 바꿨으면 true
+function refreshToc(ed) {
+  const n = ed.lineCount();
+  let a = -1, b = -1;
+  for (let i = 0; i < n; i++) {
+    const t = ed.getLine(i).trim();
+    if (a < 0 && t === TOC_START) a = i;
+    else if (a >= 0 && t === TOC_END) { b = i; break; }
+  }
+  if (a < 0 || b < 0) return false;
+  ed.replaceRange(tocText(ed.getValue()), { line: a, ch: 0 }, { line: b, ch: ed.getLine(b).length });
+  return true;
+}
+// '/…' 자리에 블록(여러 줄)을 넣는다. sel: 넣은 글 안에서 선택할 [시작, 끝] (글자 위치)
+function putBlock(ed, start, end, text, sel) {
+  const line = ed.getLine(start.line);
+  const before = line.slice(0, start.ch), after = line.slice(end.ch);
+  let pre = '';
+  if (before.trim()) pre = '\n\n';
+  else if (start.line > 0 && ed.getLine(start.line - 1).trim()) pre = '\n';   // 표·구분선은 위에 빈 줄이 있어야 제대로 보인다
+  const post = after.trim() ? '\n' : '';
+  const base = ed.posToOffset(start) + pre.length;
+  ed.replaceRange(pre + text + post, start, end);
+  const [s, e] = sel || [text.length, text.length];
+  ed.setSelection(ed.offsetToPos(base + s), ed.offsetToPos(base + e));
+}
+// 지금 줄 앞에 표시(# , - [ ] , > …)를 붙인다 — 이미 다른 표시가 있으면 바꿔 끼움
+function putPrefix(ed, start, end, mark, keepIndent = true) {
+  ed.replaceRange('', start, end);
+  const ln = start.line, line = ed.getLine(ln);
+  const m = line.match(/^(\s*)(?:#{1,6}\s+|[-*+]\s+\[.\]\s+|[-*+]\s+|\d+[.)]\s+|>\s?)?/);
+  const head = (keepIndent ? m[1] : '') + mark;
+  ed.setLine(ln, head + line.slice(m[0].length));
+  ed.setCursor({ line: ln, ch: Math.max(head.length, start.ch - m[0].length + head.length) });
+}
+function putInline(ed, start, end, text, back = 0) {
+  ed.replaceRange(text, start, end);
+  const off = ed.posToOffset(start) + text.length - back;
+  ed.setCursor(ed.offsetToPos(off));
+}
+const pad2 = (n) => String(n).padStart(2, '0');
+const callout = (kind, title) => (ed, s, e) => { const t = `> [!${kind}] ${title}\n> `; putBlock(ed, s, e, t, [t.length, t.length]); };
+const SLASH_ITEMS = [
+  { icon: '▦', label: '표', desc: '3×3 표', keys: ['table', 'grid'], run: (ed, s, e) => {
+    const t = '| 열 1 | 열 2 | 열 3 |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n|  |  |  |';
+    putBlock(ed, s, e, t, [2, 5]);
+  } },
+  { icon: '☰', label: '목차', desc: '이 노트의 제목으로 목차 (다시 /목차 하면 새로 고침)', keys: ['toc', 'contents', 'index'], run: (ed, s, e, plugin) => {
+    ed.replaceRange('', s, e);
+    if (refreshToc(ed)) { new Notice('목차를 새로 고쳤어요'); return; }
+    const t = tocText(ed.getValue());
+    putBlock(ed, s, s, t);
+  } },
+  { icon: 'H1', label: '제목 1', desc: '큰 제목', keys: ['h1', 'heading1', '제목1'], run: (ed, s, e) => putPrefix(ed, s, e, '# ', false) },
+  { icon: 'H2', label: '제목 2', desc: '중간 제목', keys: ['h2', 'heading2', '제목2'], run: (ed, s, e) => putPrefix(ed, s, e, '## ', false) },
+  { icon: 'H3', label: '제목 3', desc: '작은 제목', keys: ['h3', 'heading3', '제목3'], run: (ed, s, e) => putPrefix(ed, s, e, '### ', false) },
+  { icon: '☑', label: '체크리스트', desc: '할 일 상자', keys: ['todo', 'check', 'task', '할일', '체크'], run: (ed, s, e) => putPrefix(ed, s, e, '- [ ] ') },
+  { icon: '•', label: '글머리 목록', desc: '- 목록', keys: ['bullet', 'list', 'ul', '목록'], run: (ed, s, e) => putPrefix(ed, s, e, '- ') },
+  { icon: '1.', label: '번호 목록', desc: '1. 목록', keys: ['number', 'numbered', 'ol', '숫자'], run: (ed, s, e) => putPrefix(ed, s, e, '1. ') },
+  { icon: '❝', label: '인용', desc: '> 인용문', keys: ['quote', 'blockquote'], run: (ed, s, e) => putPrefix(ed, s, e, '> ') },
+  { icon: 'ℹ️', label: '콜아웃 정보', desc: '[!info] 상자', keys: ['callout', 'info', '안내', '정보'], run: callout('info', '참고') },
+  { icon: '💡', label: '콜아웃 팁', desc: '[!tip] 상자', keys: ['callout', 'tip', 'hint', '팁'], run: callout('tip', '팁') },
+  { icon: '⚠️', label: '콜아웃 주의', desc: '[!warning] 상자', keys: ['callout', 'warning', 'caution', '경고', '주의'], run: callout('warning', '주의') },
+  { icon: '▸', label: '접기 토글', desc: '눌러서 펼치는 칸', keys: ['toggle', 'fold', 'collapse', 'details', '토글', '접기'], run: (ed, s, e) => {
+    const t = '> [!note]- 제목\n> 내용'; putBlock(ed, s, e, t, [11, 13]);
+  } },
+  { icon: '―', label: '구분선', desc: '가로 줄', keys: ['divider', 'hr', 'line', 'separator', '선'], run: (ed, s, e) => putBlock(ed, s, e, '---\n') },
+  { icon: '</>', label: '코드 블록', desc: '``` 코드', keys: ['code', 'codeblock', '코드'], run: (ed, s, e) => putBlock(ed, s, e, '```\n\n```', [4, 4]) },
+  { icon: '📅', label: '오늘 날짜', desc: '', keys: ['date', 'today', '날짜', '오늘'], run: (ed, s, e) => putInline(ed, s, e, today()) },
+  { icon: '🕒', label: '현재 시각', desc: '', keys: ['time', 'now', '시간', '시각', '지금'], run: (ed, s, e) => { const d = new Date(); putInline(ed, s, e, `${pad2(d.getHours())}:${pad2(d.getMinutes())}`); } },
+  { icon: '🔗', label: '링크 걸기', desc: '[[노트]] 링크', keys: ['link', 'wikilink', '링크'], run: (ed, s, e) => putInline(ed, s, e, '[[]]', 2) },
+];
+SLASH_ITEMS.forEach((it) => {
+  it.names = [it.label, ...it.keys];
+  it.j = it.names.map(jamo);
+  it.c = it.names.map(slashCho);
+});
+class SlashSuggest extends EditorSuggest {
+  constructor(plugin) { super(plugin.app); this.plugin = plugin; this.limit = 30; }
+  onTrigger(cursor, editor) {
+    if (this.plugin.data.slashMenu === false) return null;
+    const before = editor.getLine(cursor.line).slice(0, cursor.ch);
+    const m = before.match(/(^|\s)\/([^\s\/]{0,12})$/);
+    if (!m) return null;
+    if ((before.match(/`/g) || []).length % 2) return null;   // `인라인 코드` 안
+    if (inCodeOrMeta(editor, cursor.line)) return null;
+    return { start: { line: cursor.line, ch: cursor.ch - m[2].length - 1 }, end: cursor, query: m[2] };
+  }
+  getSuggestions(ctx) {
+    const q = ctx.query.trim();
+    if (!q) return SLASH_ITEMS;
+    const qj = jamo(q), ql = q.toLowerCase();
+    const scored = [];
+    for (const it of SLASH_ITEMS) {
+      let best = 0;
+      it.names.forEach((n, i) => {
+        if (n.toLowerCase() === ql) best = Math.max(best, 4);
+        else if (it.j[i].startsWith(qj)) best = Math.max(best, i === 0 ? 3 : 2);
+        else if (it.c[i].startsWith(ql)) best = Math.max(best, 2);
+        else if (n.toLowerCase().includes(ql)) best = Math.max(best, 1);
+      });
+      if (best) scored.push([best, it]);
+    }
+    return scored.sort((a, b) => b[0] - a[0]).map((x) => x[1]);
+  }
+  renderSuggestion(it, el) {
+    el.addClass('rappo-slash-item');
+    el.createSpan({ cls: 'rappo-slash-ic', text: it.icon });
+    el.createSpan({ cls: 'rappo-slash-label', text: it.label });
+    if (it.desc) el.createSpan({ cls: 'rappo-slash-desc', text: it.label === '오늘 날짜' ? today() : it.desc });
+  }
+  selectSuggestion(it) {
+    const c = this.context;
+    if (!c) return;
+    this.close();
+    try { it.run(c.editor, c.start, c.end, this.plugin); } catch (e) { console.error('Rappo / 메뉴', e); }
+  }
+}
+class RappoSettingTab extends PluginSettingTab {
+  constructor(plugin) { super(plugin.app, plugin); this.plugin = plugin; }
+  display() {
+    const el = this.containerEl, P = this.plugin;
+    el.empty();
+    el.createEl('h3', { text: '노트 입력' });
+    new Setting(el)
+      .setName("'/' 입력 메뉴")
+      .setDesc('노트를 쓰다가 줄 처음이나 띄어쓰기 뒤에 / 를 치면 표·목차·제목·체크리스트 같은 것을 골라 넣을 수 있어요. 예: /표, /목차, /table')
+      .addToggle((t) => t.setValue(P.data.slashMenu !== false).onChange(async (v) => { P.data.slashMenu = v; await P.saveData(P.data); }));
+    const core = this.app.internalPlugins && this.app.internalPlugins.getPluginById && this.app.internalPlugins.getPluginById('slash-command');
+    if (core && core.enabled) el.createEl('p', { cls: 'setting-item-description', text: "옵시디언 기본 플러그인 '슬래시 명령'이 켜져 있어요. 둘 다 / 로 열려서 기본 플러그인 메뉴가 먼저 떠요 — 라포 메뉴를 쓰려면 설정 › 코어 플러그인에서 '슬래시 명령'을 꺼 주세요." });
+  }
+}
+
 module.exports = class RappoSearch extends Plugin {
   // 다른 곳(Rappo 서버 웹)에서 data.json 을 고치면 다시 읽기 — 결제 메모·분류가 덮어써지지 않게
   async onExternalSettingsChange() {
@@ -3926,6 +4108,12 @@ module.exports = class RappoSearch extends Plugin {
     this.days = new Days(this);
     this.tasks = new Tasks(this);
     this.spend = new Spend(this);
+    // '/' 입력 메뉴 (노션처럼) + 설정 탭
+    this.registerEditorSuggest(new SlashSuggest(this));
+    this.addSettingTab(new RappoSettingTab(this));
+    this.addCommand({ id: 'toc-refresh', name: 'Rappo 목차 새로 고치기', editorCallback: (ed) => {
+      if (refreshToc(ed)) new Notice('목차를 새로 고쳤어요'); else new Notice('이 노트에 목차가 없어요 — /목차 로 넣어 주세요');
+    } });
     const handler = (src, el, ctx) => ctx.addChild(new BlockChild(this, el));
     for (const name of ['대화검색', '카톡검색', 'kakao-search']) this.registerMarkdownCodeBlockProcessor(name, handler);
     this.registerMarkdownCodeBlockProcessor('최근연락', (src, el, ctx) => ctx.addChild(new RecentChild(this, el)));
