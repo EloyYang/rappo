@@ -1237,7 +1237,7 @@ class TodoView {
     if (lk) { const a = meta.createEl('a', { text: `🔗 ${lk[2] || lk[1]}`, cls: 'ks-daylink' }); a.onclick = () => this.app.workspace.openLinkText(lk[1], this.plugin.tasks.path, false); }
     const act = row.createDiv({ cls: 'ks-todo-act' });
     if (t.status === ' ') {
-      const inCal = this.calIds.has(`task:${t.id}`), asked = !!(this.plugin.data.calTasks || {})[t.id] || (this.plugin.data.autoCalTasks !== false && !!t.due && /통화|카톡|회의/.test(t.link || ''));
+      const inCal = this.calIds.has(`task:${t.id}`), asked = !!(this.plugin.data.calTasks || {})[t.id] || (this.plugin.data.autoCalTasks !== false && !!t.due && /통화|카톡|회의|메일/.test(t.link || ''));
       const cal = act.createEl('a', { text: inCal ? '📅✓' : asked ? '📅…' : '📅', attr: { 'aria-label': inCal ? '캘린더에 들어감' : asked ? '캘린더에 넣는 중 (Rappo 앱)' : '캘린더에 넣기' } });
       if (!inCal && !asked) cal.onclick = () => this.toCalendar(t);
       const nl = /\[\[([^\]|]+)/.exec(t.note || '');
@@ -1274,12 +1274,12 @@ class TodoView {
 
 class TodoChild extends MarkdownRenderChild {
   constructor(plugin, el) { super(el); this.plugin = plugin; }
-  onload() { new TodoView(this.plugin, this.containerEl).render(); }
+  onload() { liveView(this, new TodoView(this.plugin, this.containerEl)).render(); }
 }
 
 class RecentChild extends MarkdownRenderChild {
   constructor(plugin, el) { super(el); this.plugin = plugin; }
-  onload() { new RecentView(this.plugin, this.containerEl).render(); }
+  onload() { liveView(this, new RecentView(this.plugin, this.containerEl)).render(); }
 }
 
 class BlockChild extends MarkdownRenderChild {
@@ -1588,10 +1588,10 @@ class Days {
           notes: `${p.src === 'call' ? '통화' : '카톡'} ${p.room} (${p.said})\n${p.who ? p.who + ': ' : ''}${clean(p.text)}` });
       }
       const ct = this.plugin.data.calTasks || {};
-      // 통화·카톡·회의에서 찾은 할 일은 마감이 있으면 자동으로 캘린더에 (끌 수 있음: data.autoCalTasks=false)
+      // 통화·카톡·회의·메일에서 찾은 할 일은 마감이 있으면 자동으로 캘린더에 (끌 수 있음: data.autoCalTasks=false)
       const autoT = this.plugin.data.autoCalTasks !== false;
       for (const t of this.plugin.tasks.cache || []) {
-        const fromTalk = /통화|카톡|회의/.test(t.link || '');
+        const fromTalk = /통화|카톡|회의|메일/.test(t.link || '');
         if (!(ct[t.id] || (autoT && fromTalk)) || !t.due || t.status === '-') continue;
         // 캘린더 메모 = 할 일 노트 내용 (노트를 고치면 메모도 바뀜)
         let body = '';
@@ -1768,54 +1768,98 @@ function careList(recent) {
     .sort((a, b) => b.gap / (b.every || 1) - a.gap / (a.every || 1));
 }
 // ---------- 📧 확인할 메일: 안 읽은 메일 중 로컬 AI 가 '내가 확인해야 한다'고 본 것 (Rappo 가 mail-inbox.json 으로) ----------
-async function mailInbox(P) {
+async function mailData(P) {
   try {
     const d = JSON.parse(await P.app.vault.adapter.read(`${P.manifest.dir}/mail-inbox.json`));
     const done = new Set(P.data.mailDone || []);
-    return (d.items || []).filter((m) => !done.has(m.id));
-  } catch (e) { return []; }   // 메일 연결 전
+    return { items: (d.items || []).filter((m) => !done.has(m.id)), recent: d.recent || [], updated: d.updated || '' };
+  } catch (e) { return { items: [], recent: [], updated: '' }; }   // 메일 연결 전
+}
+async function mailInbox(P) { return (await mailData(P)).items; }
+// 메일 한 통 → 할 일 초안 (로컬 AI). 못 하면 제목으로.
+async function mailTaskDraft(P, m) {
+  if (m.task) return { task: m.task, due: m.due || '' };
+  try {
+    const out = await P.ai.chat([{ role: 'user', content:
+      `다음 메일을 보고 '내'가 해야 할 일을 하나로 정리해. 기준 날짜: ${m.when.slice(0, 10)}.\n` +
+      'task: 동사로 끝나게 짧게 (예: "계약서 검토 의견 회신하기"), due: 마감 YYYY-MM-DD (없으면 빈 문자열).\n' +
+      `설명 없이 JSON 하나만: {"task": "", "due": ""}\n\n보낸 사람: ${m.from}\n제목: ${m.subject}\n\n${m.snippet || ''}` }],
+      { max: 200, temp: 0 });
+    const j = JSON.parse((/\{[\s\S]*\}/.exec(out) || ['{}'])[0]);
+    const due = /^\d{4}-\d{2}-\d{2}$/.test(j.due || '') ? j.due : '';
+    if (j.task) return { task: String(j.task).slice(0, 60), due };
+  } catch (e) { console.warn('Rappo: 메일 할 일 초안', e); }
+  return { task: m.subject.replace(/^((re|fw|fwd|회신|전달)\s*:\s*)+/i, ''), due: '' };
 }
 class MailView {
-  constructor(plugin, root) { this.plugin = plugin; this.app = plugin.app; this.root = root; }
+  constructor(plugin, root) { this.plugin = plugin; this.app = plugin.app; this.root = root; this.showBulk = false; }
   async render() {
     const r = this.root, P = this.plugin;
     r.empty(); r.addClass('ks-root');
-    const list = await mailInbox(P);
-    const bar = r.createDiv({ cls: 'ks-recent-bar' });
-    bar.createSpan({ cls: 'ks-hint', text: '메일 앱에서 아직 안 읽은 메일 중, 로컬 AI 가 직접 확인·답장해야 한다고 본 것만 모았어요.' });
-    helpTip(bar, '메일 앱에서 읽으면 다음 정리 때 여기서 빠져요. 확인함 을 누르면 바로 숨기고, 할 일 추가 로 할 일에 넣을 수 있어요.');
-    if (!list.length) { r.createDiv({ cls: 'rd-empty', text: '확인할 메일이 없어요.' }); return; }
-    for (const m of list) {
-      const row = r.createDiv({ cls: 'rd-list-row rd-mail' });
-      const main = row.createDiv({ cls: 'rd-mail-main' });
+    const { items: list, recent, updated } = await mailData(P);
+    const tasked = new Set(P.data.mailTasked || []);
+    const open = (m) => { try { require('electron').shell.openExternal(m.link); } catch (e) { window.open(m.link); } };
+    const addTask = async (m, btn, after) => {
+      btn.disabled = true; const t0 = btn.getText(); btn.setText('AI 정리 중…');
+      const d = await mailTaskDraft(P, m);
+      btn.disabled = false; btn.setText(t0);
+      const near = d.due && -daysSince(d.due) <= 3;
+      new TaskModal(P, { fresh: true, text: d.task, due: d.due, who: m.from, ctx: `메일: ${m.subject}`.slice(0, 80), prio: near ? '높음' : '보통' }, async (v) => {
+        const md = m.when.slice(5, 10).split('-').map(Number);
+        await P.tasks.add({ ...v, link: m.link ? `[메일 ${md[0]}/${md[1]}](${m.link})` : `메일 ${md[0]}/${md[1]}` });
+        P.data.mailTasked = [...new Set([...(P.data.mailTasked || []), m.id])].slice(-500);
+        await P.saveData(P.data);
+        new Notice(`✅ 할 일에 넣었어요: ${v.text}`);
+        after ? await after() : this.render();
+      }).open();
+    };
+    const row = (box, m, opts) => {
+      const el = box.createDiv({ cls: 'rd-list-row rd-mail' + (m.bulk ? ' is-bulk' : '') });
+      const main = el.createDiv({ cls: 'rd-mail-main' });
       const top = main.createDiv({ cls: 'rd-mail-top' });
       top.createSpan({ cls: 'rd-mail-from', text: m.from });
       top.createSpan({ cls: 'rd-mail-when', text: m.when.slice(5, 10).replace('-', '/') + ' ' + m.when.slice(11) });
+      if (opts.tags) {
+        if (!m.read) top.createSpan({ cls: 'rd-mail-tag unread', text: '안 읽음' });
+        if (m.replied) top.createSpan({ cls: 'rd-mail-tag', text: '답장함' });
+        if (tasked.has(m.id)) top.createSpan({ cls: 'rd-mail-tag done', text: '할 일 넣음' });
+      }
       main.createDiv({ cls: 'rd-mail-subj', text: m.subject || '(제목 없음)' });
       if (m.why) main.createDiv({ cls: 'rd-mail-why', text: `👉 ${m.why}` });
-      const act = row.createDiv({ cls: 'rd-mail-act' });
-      if (m.link) {
-        const o = act.createEl('button', { text: '메일 열기' });
-        o.onclick = () => { try { require('electron').shell.openExternal(m.link); } catch (e) { window.open(m.link); } };
-      }
+      else if (m.snippet) main.createDiv({ cls: 'rd-mail-snip', text: m.snippet });
+      const act = el.createDiv({ cls: 'rd-mail-act' });
+      if (m.link) act.createEl('button', { text: '메일 열기' }).onclick = () => open(m);
+      const mk = act.createEl('button', { text: '할 일 추가', cls: opts.cta ? 'mod-cta' : '' });
+      mk.onclick = () => addTask(m, mk, opts.after);
+      if (opts.hide) act.createEl('button', { text: '확인함' }).onclick = opts.hide;
+    };
+
+    // 확인할 메일 (로컬 AI 가 고른 것)
+    const h1 = r.createDiv({ cls: 'rd-mail-head' });
+    h1.createSpan({ cls: 'rd-mail-h', text: `확인할 메일 ${list.length}` });
+    helpTip(h1, '메일 앱에서 아직 안 읽은 메일 중, 로컬 AI 가 직접 확인·답장해야 한다고 본 것이에요. 메일 앱에서 읽거나 답장하면 다음 정리 때 빠져요.');
+    if (!list.length) r.createDiv({ cls: 'rd-empty', text: '지금은 챙길 메일이 없어요. 아래 최근 메일에서 골라 할 일로 만들 수 있어요.' });
+    for (const m of list) {
       const hide = async () => {
         P.data.mailDone = [...new Set([...(P.data.mailDone || []), m.id])].slice(-500);
         await P.saveData(P.data);
         this.render();
       };
-      // 할 일 추가: 로컬 AI 가 정리한 할 일·마감을 채워 둔 창 — 고쳐서 저장하면 할 일에 넣고 이 메일은 목록에서 숨김
-      const mk = act.createEl('button', { text: '할 일 추가', cls: 'mod-cta' });
-      mk.onclick = () => {
-        const near = m.due && -daysSince(m.due) <= 3;
-        new TaskModal(P, { fresh: true, text: m.task || m.why || m.subject, due: m.due || '', who: m.from, ctx: `메일: ${m.subject}`.slice(0, 80), prio: near ? '높음' : '보통' }, async (v) => {
-          const md = m.when.slice(5, 10).split('-').map(Number);
-          await P.tasks.add({ ...v, link: m.link ? `[메일 ${md[0]}/${md[1]}](${m.link})` : `메일 ${md[0]}/${md[1]}` });
-          new Notice(`✅ 할 일에 넣었어요: ${v.text}`);
-          await hide();
-        }).open();
-      };
-      act.createEl('button', { text: '확인함' }).onclick = hide;
+      row(r, m, { cta: true, hide, after: hide });
     }
+
+    // 최근 받은 메일 (7일)
+    const shown = recent.filter((m) => this.showBulk || !m.bulk);
+    const h2 = r.createDiv({ cls: 'rd-mail-head' });
+    h2.createSpan({ cls: 'rd-mail-h', text: `최근 받은 메일 ${shown.length}` });
+    if (updated) h2.createSpan({ cls: 'rd-mail-when', text: `${updated.slice(5, 10).replace('-', '/')} ${updated.slice(11)} 정리` });
+    const lab = h2.createEl('label', { cls: 'ks-check' });
+    const cb = lab.createEl('input', { type: 'checkbox' });
+    cb.checked = this.showBulk;
+    lab.appendText(` 광고·알림도 (${recent.filter((m) => m.bulk).length})`);
+    cb.onchange = () => { this.showBulk = cb.checked; this.render(); };
+    if (!recent.length) { r.createDiv({ cls: 'rd-empty', text: '아직 메일 목록이 없어요. Rappo 정리가 한 번 돌면 최근 7일 메일이 여기 보여요.' }); return; }
+    for (const m of shown) row(r, m, { tags: true });
   }
 }
 class ViewModal extends Modal {
@@ -1874,7 +1918,8 @@ class ContactDash {
     const head = r.createDiv({ cls: 'rd-header' });
     const ht = head.createDiv();
     const now = new Date();
-    ht.createDiv({ cls: 'rd-date', text: '🏠 라포 홈' });
+    const hr = now.getHours();
+    ht.createDiv({ cls: 'rd-date', text: hr < 6 ? '늦은 밤이에요' : hr < 12 ? '좋은 아침이에요' : hr < 18 ? '좋은 오후예요' : '좋은 저녁이에요' });
     ht.createDiv({ cls: 'rd-sub', text: `${now.getMonth() + 1}월 ${now.getDate()}일 ${WEEK[now.getDay()]}요일 · 연락 · 할 일 · 챙길 날 · 소비` });
     const act = head.createDiv({ cls: 'rd-actions' });
     act.createEl('button', { text: '＋ 할 일', cls: 'mod-cta' }).onclick = () => new TaskModal(P, null, async (v) => { await P.tasks.add(v); this.render(); }).open();
@@ -1908,12 +1953,11 @@ class ContactDash {
     };
     tile('남은 할 일', open.length, late.length ? 'over' : soon.length ? 'todo' : '', `마감 지남 ${late.length} · 3일 내 ${soon.length}`, modal('✅ 할 일', TodoView));
     tile('오늘 일정', todayItems.length, todayItems.length ? 'todo' : '', todayItems[0] ? `${todayItems[0].time ? todayItems[0].time + ' ' : ''}${todayItems[0].text}` : '오늘은 정해진 일정이 없어요', modal('🎂 챙길 날 · 일정', DaysView));
+    tile('확인할 메일', mails.length, mails.length ? 'care' : '', mails[0] ? `${mails[0].from} · ${mails[0].why || mails[0].subject}` : '안 읽은 메일 중 챙길 게 없어요', modal('📧 확인할 메일', MailView));
     const diffM = lastSame ? Math.round((spent - lastSame) / Math.abs(lastSame) * 100) : null;
     tile('이번 달 지출', won(spent), budget && spent > budget ? 'over' : 'doing',
       [budget ? `예산 ${Math.round(spent / budget * 100)}%` : '', diffM === null ? '' : `지난달보다 ${diffM >= 0 ? diffM + '% 더' : -diffM + '% 덜'}`].filter(Boolean).join(' · ') || '현대카드 결제',
       () => this.openSpend());
-    tile('확인할 메일', mails.length, mails.length ? 'todo' : '', mails[0] ? `${mails[0].from} · ${mails[0].why || mails[0].subject}` : '안 읽은 메일 중 챙길 게 없어요', modal('📧 확인할 메일', MailView));
-    tile('오늘 연락', todayC.length, '', `📞 ${todayC.filter((e) => e.call && e.call.date === td).length} · 💬 ${todayC.filter((e) => e.talk && e.talk.date === td).length}`, modal('🕘 최근 연락', RecentView));
 
     const section = (parent, title, count, more) => {
       const s = parent.createDiv({ cls: 'rd-section' });
@@ -1933,74 +1977,99 @@ class ContactDash {
     // 📆 캘린더 (맥 캘린더·구글 캘린더 — Rappo 앱이 14일치를 calendar-events.json 으로)
     await this.calendarCard(r);
 
-    // 1행: 할 일 | 챙길 날 + 일정 | 이번 달 소비
-    const row1 = r.createDiv({ cls: 'rd-row rd-row-3' });
-    const tb = section(row1.createDiv({ cls: 'rd-col' }), '✅ 할 일', open.length, modal('✅ 할 일', TodoView));
-    const sorted = [...open].sort((a, b) => (PRIO_RANK[a.prio] - PRIO_RANK[b.prio]) || (a.due || '9999').localeCompare(b.due || '9999'));
-    const calIds = new Set((await P.days.calDone())?.ids || []);
-    const leftover = tasks.filter((t) => t.status === '-' && calIds.has(`task:${t.id}`) && !(P.data.calRemove || {})[`task:${t.id}`]);
-    if (leftover.length) {
-      const a = tb.createEl('a', { cls: 'rd-hint sp-check-link', text: `📅 지운 할 일 ${leftover.length}개가 캘린더에 남아 있어요 — 확인 ›` });
-      a.onclick = () => { const m = new ViewModal(P, '✅ 할 일', TodoView); m.onOpen = function () { this.modalEl.addClass('ks-modal'); this.titleEl.setText('🗑 지운 할 일'); const v = new TodoView(P, this.contentEl); v.view = 'del'; v.render(); }; m.open(); };
-    }
-    if (!sorted.length) empty(tb, '남은 할 일이 없어요');
-    for (const t of sorted.slice(0, 8)) {
-      const x = rowEl(tb);
+    // ---- 웹 라포 홈과 같은 구성 ----
+    // 지금 할 것 | 진행 중 프로젝트 → 영역 → 리소스 → 최근 연락 | 확인할 메일 | 이번 달 소비(분류별 도넛)
+    const para = this.paraItems();
+    const row1 = r.createDiv({ cls: 'rd-row' });
+    const taskNotes = new Set(open.map((t) => (/\[\[([^\]|]+)/.exec(t.note || '') || [])[1]).filter(Boolean));
+    const nowItems = [
+      ...open.map((t) => ({ kind: 'task', t, end: t.due || '', rank: PRIO_RANK[t.prio || ''] ?? 1 })),
+      ...para.notes.filter((n) => !taskNotes.has(n.f.basename)).map((n) => ({ kind: 'note', n, end: n.end, rank: n.st === '진행 중' ? 0.5 : 1.5 })),
+    ].sort((a, b) => (a.end || '9999').localeCompare(b.end || '9999') || a.rank - b.rank);
+    const nb = section(row1.createDiv({ cls: 'rd-col' }), '지금 할 것', nowItems.length, modal('✅ 할 일', TodoView));
+    if (!nowItems.length) empty(nb, '남은 할 일과 진행 중 노트가 없어요');
+    for (const it of nowItems.slice(0, 14)) {
+      if (it.kind === 'note') { this.paraLine(nb, it.n, '노트'); continue; }
+      const t = it.t, x = rowEl(nb);
       const c = x.createEl('input', { type: 'checkbox' });
       c.onchange = async () => { await P.tasks.setDone(t, true); this.render(); };
       x.createSpan({ cls: `ks-prio is-${{ 높음: 'high', 보통: 'mid', 낮음: 'low' }[t.prio || '보통']}`, text: t.prio || '보통' });
       const tx = x.createEl('a', { cls: 'rd-text rd-link', text: t.text }); tx.onclick = (e) => P.tasks.open(t, e);
-      if (t.noteStatus === '진행 중') x.createSpan({ cls: 'pa-pill is-doing', text: '진행 중' });
       if (t.who) x.createSpan({ cls: 'rd-muted', text: t.who });
       if (t.due) dd(x, t.due);
+      x.createSpan({ cls: 'pa-kind', text: '할 일' });
     }
-    const db = section(row1.createDiv({ cls: 'rd-col' }), '🎂 챙길 날 · 📅 일정', ev.filter((e) => !e.guess && e.dday <= 90).length + plans.length, modal('🎂 챙길 날', DaysView));
-    const items = [
-      ...plans.slice(0, 4).map((p) => ({ d: p.date, icon: '📅', text: `${p.room} · ${clean(p.text).slice(0, 30)}`, sub: p.time })),
-      ...ev.filter((e) => e.guess ? e.dday <= 30 : e.dday <= 90).slice(0, 8).map((e) => ({ d: e.date, icon: e.kind === 'birth' ? '🎂' : e.kind === 'anniv' ? '💐' : '🗓', text: e.title + (e.guess ? ' (추정)' : ''), sub: '', guess: e.guess })),
-    ].sort((a, b) => a.d.localeCompare(b.d)).slice(0, 8);
-    if (!items.length) empty(db, '가까운 챙길 날이 없어요');
-    for (const it of items) {
-      const x = rowEl(db);
-      dd(x, it.d);
-      x.createSpan({ cls: 'rd-text' + (it.guess ? ' rd-guess' : ''), text: `${it.icon} ${it.text}` });
-      x.createSpan({ cls: 'rd-muted', text: `${it.d.slice(5).replace('-', '/')} (${weekday(it.d)})${it.sub ? ' ' + it.sub : ''}` });
-    }
-    const guessN = ev.filter((e) => e.guess).length;
-    if (guessN) { const a = db.createEl('a', { cls: 'rd-hint', text: `🔎 카톡에서 찾은 생일 후보 ${guessN}명 확인하기 ›` }); a.onclick = modal('🎂 챙길 날', DaysView); }
-    // 💳 이번 달 소비 (작게) — 자세히는 소비 대시보드
-    const sp = row1.createDiv({ cls: 'rd-col' }).createDiv({ cls: 'rd-section' });
-    const sh = sp.createDiv({ cls: 'rd-section-head' });
-    sh.createSpan({ cls: 'rd-section-title', text: '💳 이번 달 소비' });
-    const so = sh.createEl('a', { cls: 'rd-more', text: '월·년 보기 ›' }); so.onclick = () => this.openSpend();
-    const sbd = sp.createDiv({ cls: 'rd-body' });
-    if (!mon.length) sbd.createDiv({ cls: 'rd-empty', text: '이번 달 결제가 아직 없어요' });
-    else {
-      const top = sbd.createDiv({ cls: 'hm-mini' });
-      const pct = budget ? Math.min(100, Math.round(spent / budget * 100)) : null;
-      if (pct !== null) { const ring = top.createDiv({ cls: 'hm-ring' + (spent > budget ? ' over' : '') }); ring.style.setProperty('--p', `${pct}%`); ring.createEl('b', { text: `${pct}%` }); }
-      const tx = top.createDiv();
-      tx.createDiv({ cls: 'hm-big', text: budget ? `${won(spent)} / 예산 ${won(budget)}` : won(spent) });
-      tx.createDiv({ cls: 'rd-muted', text: (budget ? `남은 돈 ${won(budget - spent)} · ` : '') + `하루 평균 ${won(spent / Math.max(1, dayN))}` });
-      const byc = [...mon.reduce((m2, p) => m2.set(p.cat, (m2.get(p.cat) || 0) + p.amount), new Map())].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 3);
-      const cm = Math.max(1, ...byc.map(([, v]) => v));
-      for (const [c, v] of byc) {
-        const xx = sbd.createDiv({ cls: 'sp-cat' });
-        const tt = xx.createDiv({ cls: 'sp-cat-top' }); tt.createSpan({ text: catLabel(c) }); tt.createSpan({ cls: 'rd-muted', text: `${won(v)} · ${Math.round(v / Math.max(1, spent) * 100)}%` });
-        xx.createDiv({ cls: 'sp-bar' }).createDiv({ cls: 'sp-fill' }).style.width = (v / cm * 100) + '%';
-      }
-      for (const p of mon.slice(0, 2)) {
-        const xx = rowEl(sbd);
-        xx.createSpan({ cls: 'rd-muted rd-when', text: `${p.date.slice(5).replace('-', '/')} ${p.time}` });
-        xx.createSpan({ cls: 'rd-text', text: shopLabel(P, p.merchant) + (payMemoOf(P, p) ? ` · 📝 ${payMemoOf(P, p)}` : '') });
-        xx.createSpan({ cls: 'sp-amt', text: won(p.amount) });
-      }
-      const nCheck = mon.filter((p) => p.check).length;
-      if (nCheck) { const a2 = sbd.createEl('a', { cls: 'rd-hint sp-check-link', text: `🔎 분류 확인할 결제 ${nCheck}건 ›` }); a2.onclick = () => this.openSpend(); }
-    }
+    if (nowItems.length > 14) nb.createDiv({ cls: 'rd-empty', text: `+ ${nowItems.length - 14}개 더 (전체 보기)` });
+    const pb = section(row1.createDiv({ cls: 'rd-col' }), '진행 중 프로젝트', para.projects.filter((x) => x.st === '진행 중').length, this.paraOpen());
+    if (!para.projects.length) empty(pb, '진행 중·시작 전 프로젝트가 없어요');
+    for (const it of para.projects.slice(0, 10)) this.paraLine(pb, it);
+    if (para.projects.length > 10) pb.createDiv({ cls: 'rd-empty', text: `+ ${para.projects.length - 10}개 더 (PARA 대시보드에서)` });
 
-    // 📋 PARA 할 일 보드: 시작 전·진행 중 노트와 진행 중 프로젝트
-    this.paraBoard(r);
+    // 영역 · 리소스: 타일 (눌러서 열기 · ✎ 편집)
+    this.tiles(r, '🗂 영역', para.areas, 'area');
+    this.tiles(r, '📚 리소스', para.resources, 'resource');
+
+    // 마지막 줄: 최근 연락 | 확인할 메일(있을 때) | 이번 달 소비 · 분류별
+    const row3 = r.createDiv({ cls: 'rd-row' + (mails.length ? ' rd-row-3' : '') });
+    const rb = section(row3.createDiv({ cls: 'rd-col' }), '최근 연락', null, modal('🕘 최근 연락', RecentView));
+    const rec = recent.filter((e) => !e.group).slice(0, 10);
+    if (!rec.length) empty(rb, '최근 연락이 없어요');
+    for (const e of rec) {
+      const latest = (e.call?.key || '') > (e.talk?.key || '') ? 'call' : 'talk', v = latest === 'call' ? e.call : e.talk;
+      const x = rowEl(rb);
+      x.addClass('rd-recent');
+      x.createSpan({ cls: 'rd-ic', text: latest === 'call' ? '📞' : '💬' });
+      const body = x.createDiv({ cls: 'rd-text rd-stack' });
+      const nm = body.createEl('a', { cls: 'rd-link', text: e.name }); nm.onclick = () => new SearchModal(P, { room: e.name }).open();
+      if (v?.text) body.createDiv({ cls: 'rd-gist', text: clean(v.text) });
+      const w = x.createEl('a', { cls: 'rd-muted rd-link', text: when(...e.last.split(' ')) });
+      if (v?.file) w.onclick = () => app.workspace.getLeaf(false).openFile(v.file, { eState: { line: Math.max(0, v.line || 0) } });
+    }
+    if (mails.length) {
+      const mb = section(row3.createDiv({ cls: 'rd-col' }), '확인할 메일', mails.length, modal('📧 확인할 메일', MailView));
+      for (const m of mails.slice(0, 8)) {
+        const x = rowEl(mb);
+        x.addClass('rd-recent');
+        x.createSpan({ cls: 'rd-ic', text: '✉️' });
+        const body = x.createDiv({ cls: 'rd-text rd-stack' });
+        const a = body.createEl('a', { cls: 'rd-link', text: m.from });
+        if (m.link) a.onclick = () => { try { require('electron').shell.openExternal(m.link); } catch (e) { window.open(m.link); } };
+        body.createDiv({ cls: 'rd-gist', text: m.why || m.subject });
+        x.createSpan({ cls: 'rd-muted', text: m.when ? m.when.slice(5, 10).replace('-', '/') : '' });
+      }
+    }
+    const sb2 = section(row3.createDiv({ cls: 'rd-col' }), '이번 달 소비 · 분류별', mon.length, () => this.openSpend());
+    const byc = [...mon.reduce((m2, p) => m2.set(p.cat, (m2.get(p.cat) || 0) + p.amount), new Map())].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+    if (!byc.length) empty(sb2, '이번 달 결제가 아직 없어요');
+    else this.donut(sb2, byc, spent);
+  }
+  // 분류별 도넛 (웹 라포 홈과 같은 색) — 누르면 소비 대시보드
+  donut(box, byc, total) {
+    const COL = { 생활: '#5ea2ff', 의료: '#4cd387', 사치: '#b78cff', 여가: '#ffb340', 사교: '#ff7eb6', 기타: '#8a8a93', 업무: '#3fd1c7' };
+    const wrap = box.createDiv({ cls: 'rd-donut-wrap' });
+    const NS = 'http://www.w3.org/2000/svg', R = 54, C = 2 * Math.PI * R, sum = byc.reduce((a, x) => a + x[1], 0) || 1;
+    const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('viewBox', '0 0 140 140'); svg.setAttribute('class', 'rd-donut');
+    const circ = (cls, color, dash, off) => { const c = document.createElementNS(NS, 'circle'); c.setAttribute('cx', 70); c.setAttribute('cy', 70); c.setAttribute('r', R); c.setAttribute('class', cls); if (color) c.setAttribute('stroke', color); if (dash) { c.setAttribute('stroke-dasharray', dash); c.setAttribute('stroke-dashoffset', off); } svg.append(c); return c; };
+    circ('rd-donut-bg');
+    let off = 0;
+    for (const [c, v] of byc) {
+      const len = v / sum * C, seg = circ('rd-donut-seg', COL[c] || '#8a8a93', `${Math.max(0, len - 1.5)} ${C}`, String(-off));
+      const t = document.createElementNS(NS, 'title'); t.textContent = `${catLabel(c)} ${won(v)} (${Math.round(v / sum * 100)}%)`; seg.append(t);
+      seg.addEventListener('click', () => this.openSpend());
+      off += len;
+    }
+    const tx = (y, txt, cls) => { const e = document.createElementNS(NS, 'text'); e.setAttribute('x', 70); e.setAttribute('y', y); e.setAttribute('class', cls); e.textContent = txt; svg.append(e); };
+    tx(64, '이번 달', 'rd-donut-l'); tx(84, won(total), 'rd-donut-v');
+    wrap.appendChild(svg);
+    const leg = wrap.createDiv({ cls: 'rd-donut-legend' });
+    for (const [c, v] of byc) {
+      const x = leg.createDiv({ cls: 'sp-cat rd-donut-row' });
+      x.onclick = () => this.openSpend();
+      const dot = x.createSpan({ cls: 'rd-dot' }); dot.style.background = COL[c] || '#8a8a93';
+      x.createSpan({ cls: 'rd-text', text: catLabel(c) });
+      x.createSpan({ cls: 'sp-amt', text: won(v) });
+      x.createSpan({ cls: 'rd-muted', text: `${Math.round(v / sum * 100)}%` });
+    }
   }
   async calendarCard(r, before) {
     const P = this.plugin, app = this.app;
@@ -2090,56 +2159,82 @@ class ContactDash {
     }
   }
 
-  paraBoard(r) {
-    const app = this.app, td = today();
-    const items = [];
-    for (const f of app.vault.getMarkdownFiles()) {
-      if (f.path.startsWith('4. Archive/') || f.path.startsWith('_')) continue;
-      const fm = app.metadataCache.getFileCache(f)?.frontmatter;
+  // PARA 노트 · 프로젝트 · 영역 · 리소스 (옵시디언 메타데이터에서)
+  paraItems() {
+    const app = this.app;
+    const link = (v) => [].concat(v || []).map((x) => String(x).replace(/^\[\[|\]\]$/g, '').split('|')[0].split('/').pop()).filter(Boolean);
+    const notes = [], projects = [], areas = [], resources = [];
+    const files = app.vault.getMarkdownFiles().filter((f) => !f.path.startsWith('_'));
+    const fmOf = (f) => app.metadataCache.getFileCache(f)?.frontmatter;
+    for (const f of files) {
+      if (f.path.startsWith('4. Archive/')) continue;
+      const fm = fmOf(f);
       if (!fm || !fm.type) continue;
-      const ty = String(fm.type), st = String(fm.status || '');
-      const link = (v) => [].concat(v || []).map((x) => String(x).replace(/^\[\[|\]\]$/g, '').split('|')[0]).filter(Boolean);
-      const end = fm.end ? String(fm.end).slice(0, 10) : '';
-      if (ty === 'note' && (st === '시작 전' || st === '진행 중')) items.push({ f, ty, st, end, ctx: [...link(fm.project), ...link(fm.area)][0] || '' });
-      if (ty === 'project' && (st === '진행 중' || st === '시작 안 함' || st === '시작 전' || !st)) items.push({ f, ty, st: st || '시작 안 함', end, ctx: link(fm.area)[0] || '' });
+      const ty = String(fm.type), st = String(fm.status || ''), end = fm.end ? String(fm.end).slice(0, 10) : '';
+      if (ty === 'note' && (st === '시작 전' || st === '진행 중')) notes.push({ f, ty, st, end, ctx: [...link(fm.project), ...link(fm.area)][0] || '' });
+      if (ty === 'project' && (st === '진행 중' || st === '시작 안 함' || st === '시작 전' || !st)) projects.push({ f, ty, st: st || '시작 안 함', end, ctx: link(fm.area)[0] || '' });
+      if (ty === 'area' && st !== '아카이브') areas.push({ f, proj: 0, notes: 0 });
+      if (ty === 'resource' && st !== '아카이브') resources.push({ f, proj: 0, notes: 0 });
     }
+    // 영역: 걸린 진행 중 프로젝트·노트 수 / 리소스: 같은 폴더의 노트 수 + 걸린 노트 수
+    const byName = new Map([...areas, ...resources].map((a) => [a.f.basename, a]));
+    for (const f of files) {
+      const fm = fmOf(f);
+      if (!fm) continue;
+      for (const n of [...link(fm.area), ...link(fm.resource)]) { const a = byName.get(n); if (!a || a.f === f) continue; if (String(fm.type) === 'project') { if (String(fm.status || '') === '진행 중') a.proj++; } else a.notes++; }
+    }
+    for (const a of resources) if (a.f.parent && a.f.parent.name === a.f.basename) a.notes = Math.max(a.notes, a.f.parent.children.filter((x) => x instanceof TFile && x !== a.f && x.extension === 'md').length);
     const byEnd = (a, b) => (a.end || '9999').localeCompare(b.end || '9999') || b.f.stat.mtime - a.f.stat.mtime;
-    const notes = items.filter((i) => i.ty === 'note').sort((a, b) => (a.st === '진행 중' ? 0 : 1) - (b.st === '진행 중' ? 0 : 1) || byEnd(a, b));
-    const projects = items.filter((i) => i.ty === 'project').sort((a, b) => (a.st === '진행 중' ? 0 : 1) - (b.st === '진행 중' ? 0 : 1) || byEnd(a, b));
-    const row = r.createDiv({ cls: 'rd-row' });
-    const section = (title, count) => {
-      const s2 = row.createDiv({ cls: 'rd-col' }).createDiv({ cls: 'rd-section' });
-      const h = s2.createDiv({ cls: 'rd-section-head' });
-      h.createSpan({ cls: 'rd-section-title', text: title });
-      h.createSpan({ cls: 'rd-count', text: String(count) });
-      const dash = app.vault.getAbstractFileByPath('PARA 대시보드.md') || app.vault.getAbstractFileByPath('대시보드.md');
-      if (dash) { const m = h.createEl('a', { cls: 'rd-more', text: 'PARA 대시보드 ›' }); m.onclick = () => app.workspace.getLeaf(false).openFile(dash); }
-      return s2.createDiv({ cls: 'rd-body' });
-    };
-    const line = (box, it) => {
-      const x = box.createDiv({ cls: 'rd-list-row' });
-      x.createSpan({ cls: 'pa-pill ' + (it.st === '진행 중' ? 'is-doing' : 'is-todo'), text: it.st === '시작 안 함' ? '시작 전' : it.st });
-      const a = x.createEl('a', { cls: 'rd-text rd-link', text: it.f.basename });
-      a.onclick = (e) => app.workspace.getLeaf(e.metaKey || e.ctrlKey ? 'tab' : false).openFile(it.f);
-      if (it.ctx) x.createSpan({ cls: 'rd-chip', text: it.ctx });
-      if (it.end) {
-        const n = -daysSince(it.end);
-        x.createSpan({ cls: 'rd-dday' + (n < 0 ? ' over' : n <= 3 ? ' soon' : ''), text: n < 0 ? `${-n}일 지남` : n === 0 ? '오늘' : `D-${n}` });
-      }
-      // 다음 단계로: 시작 전 → 진행 중 → 완료
-      const waiting = it.st === '시작 전' || it.st === '시작 안 함';
-      const next = waiting ? '진행 중' : '완료';
-      const b = x.createEl('a', { cls: 'pa-next', text: waiting ? '▶' : '✓', attr: { 'aria-label': `${next}(으)로` } });
-      b.onclick = async () => { await app.fileManager.processFrontMatter(it.f, (fm) => { fm.status = next; }); new Notice(`${it.f.basename} → ${next}`); setTimeout(() => this.render(), 300); };
-    };
-    const nb = section('📝 할 일 노트 · 시작 전 · 진행 중', notes.length);
-    if (!notes.length) nb.createDiv({ cls: 'rd-empty', text: '시작 전·진행 중인 노트가 없어요' });
-    for (const it of notes.slice(0, 10)) line(nb, it);
-    if (notes.length > 10) nb.createDiv({ cls: 'rd-empty', text: `+ ${notes.length - 10}개 더 (PARA 대시보드에서)` });
-    const pb = section('📁 프로젝트 · 진행 중 · 시작 전', projects.length);
-    if (!projects.length) pb.createDiv({ cls: 'rd-empty', text: '진행 중·시작 전 프로젝트가 없어요' });
-    for (const it of projects.slice(0, 10)) line(pb, it);
-    if (projects.length > 10) pb.createDiv({ cls: 'rd-empty', text: `+ ${projects.length - 10}개 더 (PARA 대시보드에서)` });
+    const doingFirst = (a, b) => (a.st === '진행 중' ? 0 : 1) - (b.st === '진행 중' ? 0 : 1) || byEnd(a, b);
+    notes.sort(doingFirst); projects.sort(doingFirst);
+    const busy = (a, b) => b.proj - a.proj || b.notes - a.notes || a.f.basename.localeCompare(b.f.basename);
+    areas.sort(busy); resources.sort(busy);
+    return { notes, projects, areas, resources };
+  }
+  paraOpen() {
+    const app = this.app, dash = app.vault.getAbstractFileByPath('PARA 대시보드.md') || app.vault.getAbstractFileByPath('대시보드.md');
+    return dash ? () => app.workspace.getLeaf(false).openFile(dash) : null;
+  }
+  // 노트·프로젝트 한 줄: 상태 · 이름 · 영역/프로젝트 · 마감 · 다음 단계(▶/✓) · ✎ 편집
+  paraLine(box, it, kindTag) {
+    const app = this.app;
+    const x = box.createDiv({ cls: 'rd-list-row' });
+    x.createSpan({ cls: 'pa-pill ' + (it.st === '진행 중' ? 'is-doing' : 'is-todo'), text: it.st === '시작 안 함' ? '시작 전' : it.st });
+    const a = x.createEl('a', { cls: 'rd-text rd-link', text: it.f.basename });
+    a.onclick = (e) => app.workspace.getLeaf(e.metaKey || e.ctrlKey ? 'tab' : false).openFile(it.f);
+    if (it.ctx) x.createSpan({ cls: 'rd-chip', text: it.ctx });
+    if (it.end) {
+      const n = -daysSince(it.end);
+      x.createSpan({ cls: 'rd-dday' + (n < 0 ? ' over' : n <= 3 ? ' soon' : ''), text: n < 0 ? `${-n}일 지남` : n === 0 ? '오늘' : `D-${n}` });
+    }
+    const waiting = it.st === '시작 전' || it.st === '시작 안 함';
+    const next = waiting ? '진행 중' : '완료';
+    const b = x.createEl('a', { cls: 'pa-next', text: waiting ? '▶' : '✓', attr: { 'aria-label': `${next}(으)로` } });
+    b.onclick = async () => { await app.fileManager.processFrontMatter(it.f, (fm) => { fm.status = next; }); new Notice(`${it.f.basename} → ${next}`); setTimeout(() => this.render(), 300); };
+    const ed = x.createEl('a', { cls: 'pa-edit', text: '✎', attr: { 'aria-label': '편집 (이름 · 상태 · 속성 · 지우기)' } });
+    ed.onclick = (e) => { e.preventDefault(); new ItemEditModal(this.plugin, it.f, it.ty, () => setTimeout(() => this.render(), 400)).open(); };
+    if (kindTag) x.createSpan({ cls: 'pa-kind', text: kindTag });
+  }
+  // 영역 · 리소스 타일
+  tiles(r, title, list, kind) {
+    const app = this.app;
+    const s3 = r.createDiv({ cls: 'rd-section' });
+    const h3 = s3.createDiv({ cls: 'rd-section-head' });
+    h3.createSpan({ cls: 'rd-section-title', text: title });
+    h3.createSpan({ cls: 'rd-count', text: String(list.length) });
+    const more = this.paraOpen();
+    if (more) { const m = h3.createEl('a', { cls: 'rd-more', text: 'PARA 대시보드 ›' }); m.onclick = more; }
+    const grid = s3.createDiv({ cls: 'pa-area-grid' });
+    if (!list.length) grid.createDiv({ cls: 'rd-empty', text: kind === 'area' ? '영역이 없어요' : '리소스가 없어요' });
+    for (const a of list.slice(0, 15)) {
+      const t = grid.createDiv({ cls: 'pa-area' });
+      const top = t.createDiv({ cls: 'pa-area-top' });
+      const nm = top.createEl('a', { cls: 'rd-link pa-area-name', text: a.f.basename });
+      nm.onclick = (e) => app.workspace.getLeaf(e.metaKey || e.ctrlKey ? 'tab' : false).openFile(a.f);
+      const ed = top.createEl('a', { cls: 'pa-edit', text: '✎', attr: { 'aria-label': (kind === 'area' ? '영역' : '리소스') + ' 편집' } });
+      ed.onclick = () => new ItemEditModal(this.plugin, a.f, kind, () => setTimeout(() => this.render(), 400)).open();
+      t.createDiv({ cls: 'rd-muted', text: kind === 'area' ? `프로젝트 ${a.proj} · 노트 ${a.notes}` : `노트 ${a.notes}` });
+    }
   }
   async openSpend() {
     const app = this.app, path = `${BASE}/소비/소비 대시보드.md`;
@@ -2149,6 +2244,73 @@ class ContactDash {
     else if (!(await app.vault.read(f)).includes('```소비')) await app.vault.modify(f, body);
     await app.workspace.getLeaf(false).openFile(f);
   }
+}
+// 노트 · 프로젝트 · 영역 편집 — 이름(옵시디언 이름 바꾸기라 [[링크]]도 함께) · 상태 · 마감 · 영역 · 프로젝트 · 누구와 · 지우기
+class ItemEditModal extends Modal {
+  constructor(plugin, file, kind, done) { super(plugin.app); this.plugin = plugin; this.file = file; this.kind = kind || 'note'; this.done = done; }
+  onOpen() {
+    const app = this.app, f = this.file, kind = this.kind, c = this.contentEl;
+    const fm = app.metadataCache.getFileCache(f)?.frontmatter || {};
+    const KIND = { note: '노트', project: '프로젝트', area: '영역', resource: '리소스' };
+    const OPTS = { note: ['메모용', '시작 전', '진행 중', '완료', '중단'], project: ['시작 안 함', '진행 중', '완료', '중단'], area: ['영역', '아카이브'], resource: ['자원', '아카이브'] }[kind];
+    const flat = kind === 'area' || kind === 'resource';
+    const names = (v) => [].concat(v || []).map((x) => String(x).replace(/^\[\[|\]\]$/g, '').split('|').pop().split('/').pop().trim()).filter(Boolean);
+    this.titleEl.setText(`${KIND[kind]} 편집`);
+    this.modalEl.addClass('ks-modal', 'pa-edit-modal');
+    c.addClass('ks-task-form');
+    const row = (label, el) => { const r = c.createDiv({ cls: 'ks-form-row' }); r.createEl('label', { text: label }); r.appendChild(el); return el; };
+    const name = row('이름', createEl('input', { type: 'text', value: f.basename }));
+    const cur = String(fm.status || OPTS[0]);
+    const st = row('상태', createEl('select'));
+    for (const o of [...new Set([cur, ...OPTS])]) st.createEl('option', { text: o, value: o }).selected = o === cur;
+    const end = !flat ? row('마감', createEl('input', { type: 'date', value: fm.end ? String(fm.end).slice(0, 10) : '' })) : null;
+    const area = !flat ? row('영역', createEl('input', { type: 'text', value: names(fm.area).join(', '), attr: { placeholder: '쉼표로 여러 개' } })) : null;
+    const proj = kind === 'note' ? row('프로젝트', createEl('input', { type: 'text', value: names(fm.project).join(', '), attr: { placeholder: '쉼표로 여러 개' } })) : null;
+    const withI = !flat ? row('누구와', createEl('input', { type: 'text', value: names(fm.with).join(', '), attr: { placeholder: '쉼표로 여러 사람' } })) : null;
+    c.createDiv({ cls: 'ks-hint', text: '이름을 바꾸면 볼트 안의 [[링크]]도 옵시디언이 함께 고쳐요.' + (flat ? ' 아카이브로 바꾸면 PARA Auto Mover 가 4. Archive 로 옮겨요.' : '') });
+    const err = c.createDiv({ cls: 'ks-hint pa-err' });
+    const foot = c.createDiv({ cls: 'pa-edit-foot' });
+    const del = foot.createEl('button', { text: '🗑 지우기', cls: 'mod-warning' });
+    foot.createDiv({ cls: 'ks-spacer' });
+    const openB = foot.createEl('button', { text: '노트 열기' });
+    const save = foot.createEl('button', { text: '저장', cls: 'mod-cta' });
+    const list = (el) => el.value.split(',').map((x) => x.trim().replace(/[\[\]|#^]/g, '')).filter(Boolean);
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    openB.onclick = () => { this.close(); app.workspace.getLeaf(false).openFile(f); };
+    del.onclick = async () => {
+      if (!window.confirm(`'${f.basename}' ${KIND[kind]}을(를) 지울까요? 옵시디언 휴지통 설정대로 옮겨져요.`)) return;
+      await app.fileManager.trashFile(f); new Notice(`지웠어요: ${f.basename}`); this.close(); this.done && this.done();
+    };
+    save.onclick = async () => {
+      err.setText('');
+      const nm = name.value.trim().replace(/[\\/:*?"<>|#^\[\]]/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!nm) { err.setText('이름을 적어 주세요'); return; }
+      try {
+        // 속성 먼저 (바뀐 것만)
+        await app.fileManager.processFrontMatter(f, (m) => {
+          if (st.value !== cur) m.status = st.value;
+          if (end && end.value !== (fm.end ? String(fm.end).slice(0, 10) : '')) { if (end.value) m.end = end.value; else delete m.end; }
+          const w = (xs) => xs.map((x) => `[[${x}]]`);
+          if (area && !same(list(area), names(fm.area))) m.area = w(list(area));
+          if (proj && !same(list(proj), names(fm.project))) m.project = w(list(proj));
+          if (withI && !same(list(withI), names(fm.with))) m.with = w(list(withI));
+        });
+        // 이름: 프로젝트·영역이 「폴더/같은 이름.md」면 폴더째
+        if (nm !== f.basename) {
+          const parent = f.parent;
+          const folderNote = parent && parent.path !== '/' && parent.name === f.basename;
+          const target = folderNote ? `${parent.parent && parent.parent.path !== '/' ? parent.parent.path + '/' : ''}${nm}` : `${parent && parent.path !== '/' ? parent.path + '/' : ''}${nm}.md`;
+          if (app.vault.getAbstractFileByPath(target) || app.metadataCache.getFirstLinkpathDest(nm, '')) { err.setText(`'${nm}' 이름의 노트가 이미 있어요`); return; }
+          if (folderNote) { await app.fileManager.renameFile(parent, target); await app.fileManager.renameFile(f, `${target}/${nm}.md`); }
+          else await app.fileManager.renameFile(f, target);
+        }
+        new Notice(nm !== f.basename ? `저장했어요 — 이름을 '${nm}'(으)로 (링크도 함께)` : '저장했어요');
+        this.close(); this.done && this.done();
+      } catch (e) { err.setText(`저장하지 못했어요: ${e.message || e}`); }
+    };
+    setTimeout(() => name.focus(), 30);
+  }
+  onClose() { this.contentEl.empty(); }
 }
 // 캘린더 일정 추가·고치기·지우기 — calendar-edits.json 에 적으면 Rappo 앱이 맥 캘린더(구글 캘린더 포함)에 반영
 class EventModal extends Modal {
@@ -2217,10 +2379,39 @@ class EventModal extends Modal {
   onClose() { this.contentEl.empty(); }
 }
 
+// ---------- 바로 반영: 열려 있는 Rappo 칸을 데이터가 바뀌면 다시 그린다 ----------
+// 블록(MarkdownRenderChild)이 살아 있는 동안 plugin.live 에 등록 → plugin.refreshLive() 가 1.5초 모아서 다시 그림.
+// 스크롤 위치는 지키고(그리는 동안 높이를 붙잡아 둠), 그 칸에서 글자를 치는 중이면 끝날 때까지 미룬다.
+function liveView(child, view) {
+  const P = child.plugin, root = child.containerEl;
+  const entry = {
+    root,
+    async refresh() {
+      if (!root.isConnected) return;
+      const a = document.activeElement;
+      const later = () => { entry.dirty = true; clearTimeout(entry.retry); entry.retry = setTimeout(() => P.refreshLive(), 3000); };
+      if (a && root.contains(a) && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)) return later();
+      if (document.querySelector('.modal-container')) return later();   // 창(편집·할 일 등)이 열려 있으면 닫힌 뒤에
+      entry.dirty = false;
+      const sc = root.closest('.markdown-preview-view, .cm-scroller, .modal-content');
+      const top = sc ? sc.scrollTop : 0;
+      root.style.minHeight = root.offsetHeight + 'px';
+      try { await view.render(); } finally {
+        root.style.minHeight = '';
+        if (sc) sc.scrollTop = top;
+      }
+    },
+  };
+  P.live.add(entry);
+  child.register(() => { P.live.delete(entry); clearTimeout(entry.retry); });
+  child.registerDomEvent(root, 'focusout', () => { if (entry.dirty) setTimeout(() => P.refreshLive(), 300); });
+  return view;
+}
+
 class ContactDashChild extends MarkdownRenderChild {
   constructor(plugin, el) { super(el); this.plugin = plugin; }
   onload() {
-    this.view = new ContactDash(this.plugin, this.containerEl);
+    this.view = liveView(this, new ContactDash(this.plugin, this.containerEl));
     this.view.render();
   }
 }
@@ -2386,9 +2577,8 @@ class PersonChild extends MarkdownRenderChild {
     const nm = String(fm.name || '').trim();
     const name = this.name || (nm && nm !== '정보 없음' ? nm : String(fm.phone || (f ? f.basename : '')));
     this.containerEl.addClass('rd-person-inline');
-    this.view = new PersonView(this.plugin, this.containerEl, name);
+    this.view = liveView(this, new PersonView(this.plugin, this.containerEl, name));
     this.view.render();
-    this.registerEvent(app.metadataCache.on('changed', (cf) => { if (cf.path === this.plugin.tasks.path) this.view.render(); }));
   }
 }
 
@@ -2824,7 +3014,7 @@ class SpendView {
 }
 class SpendChild extends MarkdownRenderChild {
   constructor(plugin, el) { super(el); this.plugin = plugin; }
-  onload() { new SpendView(this.plugin, this.containerEl).render(); }
+  onload() { liveView(this, new SpendView(this.plugin, this.containerEl)).render(); }
 }
 
 // ---------- 👥 연락처: 사람·단체방을 카드로 (```연락처```) ----------
@@ -2923,7 +3113,7 @@ class PeopleView {
 }
 class PeopleChild extends MarkdownRenderChild {
   constructor(plugin, el) { super(el); this.plugin = plugin; }
-  onload() { new PeopleView(this.plugin, this.containerEl).render(); }
+  onload() { liveView(this, new PeopleView(this.plugin, this.containerEl)).render(); }
 }
 
 // 할 일(왼쪽) · 챙길 날(오른쪽)을 한 화면에 — 좁으면 위아래로
@@ -2933,14 +3123,15 @@ class BoardChild extends MarkdownRenderChild {
     const g = this.containerEl.createDiv({ cls: 'ks-board' });
     const col = (title) => { const c = g.createDiv({ cls: 'ks-board-col' }); c.createDiv({ cls: 'ks-board-title', text: title }); return c.createDiv(); };
     const left = col('✅ 할 일'), right = col('🎂 챙길 날');
-    new TodoView(this.plugin, left).render();
-    new DaysView(this.plugin, right).render();
+    const tv = new TodoView(this.plugin, left), dv = new DaysView(this.plugin, right);
+    liveView(this, { render: async () => { await Promise.all([tv.render(), dv.render()]); } });
+    tv.render(); dv.render();
   }
 }
 
 class DaysChild extends MarkdownRenderChild {
   constructor(plugin, el) { super(el); this.plugin = plugin; }
-  onload() { new DaysView(this.plugin, this.containerEl).render(); }
+  onload() { liveView(this, new DaysView(this.plugin, this.containerEl)).render(); }
 }
 
 // ───────────────── Rappo AI: 로컬 모델(MLX)로 내 노트에게 묻기 · 노트 쓰기 ─────────────────
@@ -3719,12 +3910,19 @@ class AIView extends ItemView {
 }
 
 module.exports = class RappoSearch extends Plugin {
+  // 다른 곳(Rappo 서버 웹)에서 data.json 을 고치면 다시 읽기 — 결제 메모·분류가 덮어써지지 않게
+  async onExternalSettingsChange() {
+    const d = (await this.loadData()) || {};
+    this.data = Object.assign(this.data || {}, d);
+    try { this.app.workspace.trigger('rappo:data-changed'); } catch (e) { /* 없음 */ }
+  }
   async onload() {
     const data = (await this.loadData()) || {};
     this.data = data;
     const base = String(data.base || '2. Areas/통화기록').replace(/\/+$/, '');
     BASE = base; CONTACTS = base + '/연락처'; KAKAO = base + '/카톡'; CALLS = base + '/통화';
     this.index = new Index(this.app);
+    this.setupLive();
     this.days = new Days(this);
     this.tasks = new Tasks(this);
     this.spend = new Spend(this);
@@ -3847,6 +4045,53 @@ module.exports = class RappoSearch extends Plugin {
     this.registerEvent(this.app.vault.on('rename', (f, old) => this.index.files.delete(old)));
   }
   onunload() { if (this.recorder && this.recorder.on) this.recorder.stop(); if (this.ai) this.ai.stop(); }
+  // ---------- 바로 반영 ----------
+  setupLive() {
+    this.live = new Set();
+    // 1.5초 모아서 한 번 (연달아 바뀌면 마지막 뒤 1.5초)
+    this.refreshLive = debounce(() => { for (const v of [...this.live]) v.refresh().catch((e) => console.warn('Rappo 다시 그리기', e)); }, 1500, true);
+    const relevant = (f) => f && f.path && !f.path.startsWith('_') && !f.path.startsWith('.') && (f.extension === 'md' || f.children);
+    const on = (f) => { if (relevant(f)) this.refreshLive(); };
+    // 할 일.md · 통화·카톡·메일 노트 · Inbox · PARA · 연락처: 만들기 · 지우기 · 이름 바꾸기 · 내용/속성 바뀜(메타데이터 다시 읽은 뒤)
+    this.registerEvent(this.app.vault.on('create', (f) => { if (this.app.workspace.layoutReady) on(f); }));
+    this.registerEvent(this.app.vault.on('delete', on));
+    this.registerEvent(this.app.vault.on('rename', on));
+    this.registerEvent(this.app.metadataCache.on('changed', on));
+    this.registerEvent(this.app.workspace.on('rappo:data-changed', () => this.refreshLive()));   // data.json (웹에서 분류·메모를 바꿨을 때)
+    // 플러그인 폴더의 JSON (Rappo 앱이 씀 — 볼트 이벤트가 오지 않음): 30초마다 바뀐 시각 확인
+    const dir = this.manifest.dir, adapter = this.app.vault.adapter;
+    // calendar.json · upcoming.json 은 이 플러그인이 쓰는 파일이라 빼고, Rappo 앱이 쓰는 것만
+    const watched = ['mail-inbox.json', 'calendar-events.json', 'calendar-done.json'];
+    const code = ['main.js', 'styles.css'];
+    const seen = {};
+    const stamp = async (n) => { try { const st = await adapter.stat(`${dir}/${n}`); return st ? `${st.mtime}:${st.size}` : ''; } catch (e) { return ''; } };
+    const tick = async () => {
+      let changed = false;
+      for (const n of watched) { const s2 = await stamp(n); if (seen[n] !== undefined && seen[n] !== s2) changed = true; seen[n] = s2; }
+      if (changed) this.refreshLive();
+    };
+    this.app.workspace.onLayoutReady(() => { tick(); this.registerInterval(window.setInterval(tick, 30000)); this.registerInterval(window.setInterval(() => this.codeTick && this.codeTick(), 10000)); });
+    // 플러그인 코드(main.js·styles.css)가 바뀌면 스스로 다시 불러오기 — 10초마다 확인,
+    // 두 번 연달아 같은 값일 때(복사가 끝난 뒤)만, 회의 녹음 중이면 끝날 때까지 미룸
+    this.codeTick = async () => {
+      let codeNow = '';
+      for (const n of code) codeNow += (await stamp(n)) + '|';
+      if (this.codeStamp === undefined) { this.codeStamp = codeNow; return; }
+      if (codeNow === this.codeStamp) { this.codePending = undefined; return; }
+      if (this.codePending === codeNow && !(this.recorder && this.recorder.on)) this.reloadSelf();
+      else this.codePending = codeNow;
+    };
+  }
+  reloadSelf() {
+    if (this.reloading) return;
+    this.reloading = true;
+    const plugins = this.app.plugins, id = this.manifest.id;
+    if (!plugins || !plugins.disablePlugin || !plugins.enablePlugin) return;
+    setTimeout(async () => {
+      try { await plugins.disablePlugin(id); await plugins.enablePlugin(id); new Notice('Rappo 플러그인을 새 버전으로 다시 불러왔어요'); }
+      catch (e) { console.error('Rappo 다시 불러오기', e); new Notice('Rappo 플러그인을 다시 불러오지 못했어요 — 설정 › 커뮤니티 플러그인에서 껐다 켜 주세요'); }
+    }, 200);
+  }
   // 다른 플러그인(PARA 대시보드 등)에서 부르는 회의 버튼: 녹음 중이면 끝내고, 아니면 새 회의
   openMeeting(target) { if (this.recorder.on) this.recorder.stop(); else new MeetingModal(this, target || null).open(); }
   async dayNotice() {

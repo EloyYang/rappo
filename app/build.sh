@@ -7,8 +7,8 @@ HERE="$(dirname "$APPSRC")"
 INTERVAL="${RAPPO_INTERVAL:-1800}"
 
 # 코드 폴더: 네트워크 드라이브(/Volumes)에 있으면, 같은 폴더의 Synology Drive 로컬 동기화본을 우선
-CODE="$HERE"
-case "$HERE" in /Volumes/*)
+CODE="${RAPPO_CODE_DIR:-$HERE}"      # 다른 코드 폴더를 쓰려면 RAPPO_CODE_DIR=…  (서버는 이 폴더의 server.sh)
+[ -n "${RAPPO_CODE_DIR:-}" ] || case "$HERE" in /Volumes/*)
   for base in "$HOME/Library/CloudStorage"/SynologyDrive-*; do
     [ -f "$base/1.Short/Rappo/run.sh" ] && { CODE="$base/1.Short/Rappo"; break; }
   done ;;
@@ -42,6 +42,7 @@ cat >"$APP/Contents/Info.plist" <<EOF
   <key>NSCalendarsFullAccessUsageDescription</key><string>챙길 날과 대화에서 정한 일정을 캘린더에 넣어요.</string>
   <key>NSCalendarsUsageDescription</key><string>챙길 날과 대화에서 정한 일정을 캘린더에 넣어요.</string>
   <key>CNCodeDir</key><string>$CODE</string>
+  <key>CNServerDir</key><string>$HERE</string>
   <key>CNInterval</key><string>$INTERVAL</string>
 </dict></plist>
 EOF
@@ -56,6 +57,11 @@ else
 fi
 
 # 기존 앱 종료 후 교체 (+ 예전 이름 CallNotes 정리)
+# 정상 종료로 끝내야 앱이 띄운 서버(server.py)·로컬 모델도 함께 내려간다 (pkill 만 하면 서버가 남아 새 앱이 포트를 못 씀)
+if pgrep -x Rappo >/dev/null; then
+  osascript -e 'tell application id "app.rappo.mac" to quit' >/dev/null 2>&1 || true
+  for _ in $(seq 1 20); do pgrep -x Rappo >/dev/null || break; sleep 0.5; done
+fi
 pkill -x Rappo 2>/dev/null || true
 pkill -x CallNotes 2>/dev/null || true
 rm -rf "$HOME/Applications/CallNotes.app"

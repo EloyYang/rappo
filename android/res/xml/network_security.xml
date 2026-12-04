@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 같은 Wi-Fi 의 메인 맥은 보통 http://192.168.x.x 라 평문 HTTP 를 허용해야 한다.
+     앱은 사용자가 넣은 사설망 주소(MainActivity.isPrivateHost 로 검사)만 열고, 다른 곳은 바깥 브라우저로 보낸다.
+     사용자가 직접 설치한 인증서는 믿지 않는다 (시스템 인증서만). -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

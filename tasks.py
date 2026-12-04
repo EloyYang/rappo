@@ -81,6 +81,12 @@ def _prompt(text: str, base: datetime, partner: str, what: str) -> str:
         "context=무슨 일 때문인지 한 줄, quote=근거가 되는 원문 문장을 한 글자도 바꾸지 말고 그대로.\n"
         "예시) '상대: 자료 좀 보내줄 수 있어? / 나: 네 내일까지 보내드릴게요' → 할일, doer=나, agreed=true, due=내일 날짜. "
         "'상대: 5시에 볼까? / 나: 그래 5시쯤 갈게' → 약속, doer=나, agreed=true, time=17:00. "
+        "'상대: 내일 점심이나 먹자 / 나: 좋습니다 몇 시쯤요? / 상대: 12시? / 나: 알겠습니다' → 약속 task='점심 약속', doer=함께, agreed=true, due=내일 날짜, time=12:00 "
+        "(상대가 날짜·시간을 말하고 내가 '좋아요·알겠습니다·네'로 받으면 확정된 약속). "
+        "'나: 형 필요한 거 알려줄게요' → 할일, doer=나, agreed=true. "
+        "같은 만남에서 하기로 한 일(만나서 알려주기·건네주기 등)은 따로 나누지 말고 그 약속 하나로 합치고 context 에 적어. "
+        "'상대: 언제 밥 한번 먹자 / 나: 네 좋아요' → 날짜를 정하지 않았으니 넣지 않음. "
+        "'나: 제안 주신 조건으로 입사하겠습니다 / 상대: 입사일자는 3/4(월)로 확정드리겠습니다' → 약속 task='입사 (첫 출근)', doer=나, agreed=true, due=3월 4일. "
         "'나: 서류 발급 부탁드려요 / 상대: 요청해서 보내드릴게요' → 상대가 할 일이니 넣지 않음. "
         "'상대: 12월 5일까지 기다려 주세요' → 기다리는 일이니 넣지 않음.\n\n---\n" + text
     )
@@ -131,6 +137,7 @@ def _confirm(task: str, quote: str, text: str) -> bool:
     p = (f"다음 대화에서 '나'가 '{task}' 을(를) 직접 하겠다고 말했거나 하기로 확정됐는지 판단해.\n"
          "내가 상대에게 부탁·질문만 한 것, 상대가 할 일, 상대 연락을 기다리는 것, 정하지 않은 제안이면 false.\n"
          "'나: ~하겠습니다 / ~드리겠습니다 / ~할게요 / 다음 주에 다시 연락드릴게요 / 확정되면 말씀드릴게요'처럼 내가 하겠다고 말했으면 true.\n"
+         "상대가 날짜·시간을 정한 만남·약속·일정(점심, 미팅, 입사일 등)을 내가 '네/좋아요/알겠습니다'로 받았거나 확정됐으면 true.\n"
          '설명 없이 JSON 하나만: {"ok": true 또는 false}\n\n---\n' + _around(quote, text))
     try:
         out = llm.generate(p, ctx=4096, temperature=0, timeout=300)
@@ -154,7 +161,7 @@ def _clean_time(v: str) -> str:
 
 
 # 내가 하겠다고 한 말 (발화자가 '나'인 줄) — 근거가 원문에 있으면 재확인 없이 통과
-COMMIT_RE = re.compile(r"드리겠|하겠습니다|하겠어요|할게|할께|드릴게|드릴께|보낼게|갈게|연락\s*드|말씀\s*드|알려\s*드|챙길게|해\s*놓을게|해\s*둘게")
+COMMIT_RE = re.compile(r"드리겠|하겠습니다|하겠어요|할게|할께|드릴게|드릴께|줄게|줄께|보낼게|갈게|연락\s*드|말씀\s*드|알려\s*드|챙길게|해\s*놓을게|해\s*둘게")
 
 
 def _quote_line(quote: str, text: str) -> str:
@@ -165,9 +172,44 @@ def _quote_line(quote: str, text: str) -> str:
     return max(lines, key=lambda l: difflib.SequenceMatcher(None, q, _norm(l)).ratio())
 
 
+# 상대가 정한 날짜·시간 약속을 내가 받은 말 (네·좋아요·알겠습니다 …)
+ACCEPT_RE = re.compile(r"^\s*(?:\d{1,2}:\d{2}\s+)?나\s*:\s*.*(?:네|넵|예|좋아요|좋습니다|좋아|알겠습니다|알겠어요|그래요|그럽시다|봅시다|봐요|오케이|ㅇㅋ|콜|"
+                       r"함께하고|함께하겠|함께 하겠|수락|수용|동의합니다|참석하겠|가겠습니다|갈게|입사하겠|입사를 희망|희망합니다|가능합니다|준비하겠|맞춰|진행하겠|진행 부탁|기대하겠|확인했습니다)")
+WHEN_RE = re.compile(r"\d{1,2}\s*시|\d{1,2}:\d{2}|\d{1,2}\s*[/월]\s*\d{1,2}|오늘|내일|모레|[월화수목금토일]요일|다음\s*주|이번\s*주|점심|저녁|아침")
+
+
+def _accepted(quote: str, text: str, whole: bool = False) -> bool:
+    """약속: 근거 앞뒤에 날짜·시간이 있고, 내가 받은 말(네·알겠습니다 …)이 있으면 두 번째 확인 없이 통과
+    (작은 로컬 모델이 '상대가 정하고 내가 받은 약속'을 자꾸 빼서)"""
+    win = _around(quote, text, 5)
+    mine = (text if whole else win).split("\n")   # 메일은 내 답장이 길어 멀리 있을 수 있어 대화 전체에서
+    return bool(WHEN_RE.search(win + " " + quote)) and any(ACCEPT_RE.match(l) for l in mine)
+
+
 def _mine(quote: str, text: str) -> bool:
     line = _quote_line(quote, text)
     return bool(re.match(r"^\s*(?:\d{1,2}:\d{2}\s+)?나\s*:", line) and COMMIT_RE.search(line))
+
+
+def _near_due(quote: str, text: str, base: datetime, back: int = 6) -> str:
+    """근거 문장이 '알겠습니다'처럼 짧은 대답이면, 바로 앞 줄들에서 가장 가까운 날짜 말(내일, 3/4 …)을 찾는다."""
+    lines = text.split("\n")
+    if not lines:
+        return ""
+    q = _norm(quote)
+    best = max(range(len(lines)), key=lambda i: difflib.SequenceMatcher(None, q, _norm(lines[i])).ratio())
+    for j in range(best, max(-1, best - back), -1):
+        m = re.search(r"(\d{1,2})\s*[/월.]\s*(\d{1,2})\s*일?", lines[j])
+        if m and 1 <= int(m.group(1)) <= 12 and 1 <= int(m.group(2)) <= 31:
+            y = base.year + (1 if int(m.group(1)) < base.month - 6 else 0)
+            try:
+                return datetime(y, int(m.group(1)), int(m.group(2))).date().isoformat()
+            except ValueError:
+                pass
+        d = vague_due(lines[j], base)
+        if d:
+            return d
+    return ""
 
 
 def vague_due(s: str, base: datetime) -> str:
@@ -207,7 +249,7 @@ def vague_due(s: str, base: datetime) -> str:
     return ""
 
 
-def extract(text: str, base: datetime, partner: str, what: str, context: str = "", drop=None) -> list[dict]:
+def extract(text: str, base: datetime, partner: str, what: str, context: str = "", drop=None, whole: bool = False) -> list[dict]:
     """AI 후보 → 내가 할 일·확정된 것·근거가 원문에 있는 것만.
     context: 이미 정리한 앞 대화 (흐름 이해용). 근거 문장은 새 대화(text)에 있어야만 남긴다."""
     body = text[-7000:]
@@ -217,27 +259,68 @@ def extract(text: str, base: datetime, partner: str, what: str, context: str = "
     full = (context + "\n" + text) if context else text
     res = _ask(_prompt(body, base, partner, what)) or {}
     out = []
+    dbg = os.environ.get("RAPPO_TASK_DEBUG", "1") != "0"
+    why = lambda t, r: dbg and print(f"     · 후보 '{t[:40]}' 뺌: {r}", flush=True)
     for it in res.get("items") or []:
         if not isinstance(it, dict):
             continue
         task = re.sub(r"\s+", " ", str(it.get("task", ""))).strip(" .-")
         if len(task) < 3 or it.get("doer") not in ("나", "함께") or it.get("agreed") is not True:
+            why(task, f"내 일이 아님/수락 안 함 (doer={it.get('doer')}, agreed={it.get('agreed')})")
             continue
         quote = str(it.get("quote", ""))
         if PASSIVE.search(task) or not _grounded(quote, text):
+            why(task, "기다리는 일" if PASSIVE.search(task) else "근거 문장이 원문에 없음")
             continue
         if drop and drop(_quote_line(quote, text)):     # 근거가 이미 끝낸 일(예: 메일로 '전달드립니다')
+            why(task, "이미 처리함")
             continue
-        if not _mine(quote, text) and not _confirm(task, quote, full):
+        appt = (it.get("kind") == "약속" or "확정" in quote) and _accepted(quote, text, whole)
+        if not _mine(quote, text) and not appt and not _confirm(task, quote, full):
+            why(task, "두 번째 확인에서 아님")
             continue
         # 기간만 말했으면(다음 주 등) 그 기간의 가장 빠른 날, 아니면 모델이 계산한 날짜
         vd = vague_due(f"{_quote_line(quote, text)} {quote}", base)
+        if not vd and it.get("kind") == "약속":   # '알겠습니다' 같은 대답이면 앞 줄에서 날짜를
+            vd = _near_due(quote, text, base)
         due = vd or _clean_due(str(it.get("due", "")), base)
         prio = it.get("priority") if it.get("priority") in PRIO else "보통"
         if due and (datetime.strptime(due, "%Y-%m-%d").date() - base.date()).days <= 3:
             prio = "높음"
-        out.append({"task": task, "kind": it.get("kind", "할일"), "due": due, "time": _clean_time(str(it.get("time", ""))) if due else "",
+        ql = _quote_line(quote, text)
+        out.append({"_line": _line_no(quote, text), "_dated": bool(DATED_RE.search(ql)), "task": task, "kind": it.get("kind", "할일"), "due": due, "time": _clean_time(str(it.get("time", ""))) if due else "",
                     "prio": prio, "context": re.sub(r"\s+", " ", str(it.get("context", ""))).strip()[:80]})
+    return _merge_into_appt(out)
+
+
+# 할 일 문장에 날짜를 직접 말했는지 (말했으면 약속에 합치지 않고 따로 둔다)
+DATED_RE = re.compile(r"\d{1,2}\s*[/월.]\s*\d{1,2}|\d{1,2}\s*일까지|오늘|내일|모레|[월화수목금토일]요일|까지")
+
+
+def _line_no(quote: str, text: str) -> int:
+    lines = text.split("\n")
+    q = _norm(quote)
+    return max(range(len(lines)), key=lambda i: difflib.SequenceMatcher(None, q, _norm(lines[i])).ratio()) if lines else 0
+
+
+def _merge_into_appt(items: list[dict], near: int = 10) -> list[dict]:
+    """날짜 있는 약속 근처(앞뒤 몇 줄)에서 나온 날짜 없는 할 일은 그 약속에서 할 일 → 약속 하나로 합친다.
+    (예: '형 필요한 거 알려줄게요' + '내일 12시 점심' → '점심 약속 (형 필요한 것 알려주기)' 12/1 12:00)"""
+    appts = [t for t in items if t["kind"] == "약속" and t["due"]]
+    out = []
+    for t in items:
+        if t in appts or t.get("_dated") or t["kind"] == "약속":
+            out.append(t)
+            continue
+        a = min(appts, key=lambda x: abs(x["_line"] - t["_line"]), default=None)
+        if a and abs(a["_line"] - t["_line"]) <= near and (not t["due"] or t["due"] <= a["due"]):
+            a["task"] = f"{a['task']} ({t['task']})"
+            a["context"] = (a["context"] + " · " if a["context"] else "") + t["task"]
+            continue
+        out.append(t)
+    for t in out:
+        t.pop("_line", None)
+        t.pop("_dated", None)
     return out
 
 
@@ -251,12 +334,15 @@ def _existing(p: Path) -> set[str]:
     if not p.exists():
         return set()
     keys = set()
+    due_of = lambda l: (re.search(r"📅\s*(\d{4}-\d{2}-\d{2})", l) or [None, ""])[1]
     for line in p.read_text(encoding="utf-8").splitlines():
         m = re.match(r"^\s*-\s+\[.\]\s+(.+)$", line)
         if m:
             body = re.split(r"\s(?:⏫|🔼|🔽|📅|⏰|👤|💬|🔗|📝|🆔)", " " + m.group(1))[0]
             who = re.search(r"👤\s*([^💬🔗📝🆔📅⏰⏫🔼🔽]+)", line)
             keys.add(_norm(body) + "|" + _norm(who.group(1) if who else ""))
+            if due_of(line):   # 같은 일·같은 날이면 사람 이름이 달라도 같은 할 일 (메일 대화가 둘로 나뉜 경우 등)
+                keys.add(_norm(re.sub(r"\s*\(\d+\)$", "", body.strip())) + "@" + due_of(line))
     return keys
 
 
@@ -275,7 +361,49 @@ def _line(t: dict, who: str, link: str, label: str) -> str:
     return " ".join(parts)
 
 
+CAL_STOP = {"약속", "일정", "미팅", "하기", "보내기", "확인", "회의", "만남", "나", "함께"}
+
+
+def _cal_events(root: Path) -> list[dict]:
+    """메뉴막대 앱이 적어 둔 캘린더 일정 (옵시디언 플러그인 폴더의 calendar-events.json)"""
+    vault = _vault_of(root)
+    try:
+        d = json.loads((vault / ".obsidian/plugins/rappo/calendar-events.json").read_text(encoding="utf-8"))
+        return d.get("events") or []
+    except Exception:
+        return []
+
+
+def _in_calendar(t: dict, who: str, events: list[dict]) -> str:
+    """같은 날 캘린더에 이미 같은 일정이 있으면 그 일정 제목. (시각이 같거나, 이름·핵심 낱말이 겹치면 같은 일정)"""
+    if not t.get("due"):
+        return ""
+    words = {w for w in re.findall(r"[0-9A-Za-z가-힣]{2,}", f"{t['task']} {who}") if w not in CAL_STOP}
+    for e in events:
+        st = str(e.get("start", ""))
+        if st[:10] != t["due"] or str(e.get("title", "")).startswith("✅ "):   # ✅ 는 Rappo 가 할 일로 넣은 것
+            continue
+        title = str(e.get("title", ""))
+        if t.get("time") and not e.get("allDay") and st[11:16] == t["time"]:
+            return title
+        tw = {w for w in re.findall(r"[0-9A-Za-z가-힣]{2,}", title) if w not in CAL_STOP}
+        if any(a in b or b in a for a in words for b in tw):
+            return title
+    return ""
+
+
 def add(root: Path, items: list[dict], who: str, link: str, label: str) -> int:
+    if not items:
+        return 0
+    events = _cal_events(root)
+    keep = []
+    for t in items:
+        hit = _in_calendar(t, who, events)
+        if hit:
+            print(f"     · 캘린더에 이미 있어 넣지 않음: {t['task']} ({t['due']} '{hit}')", flush=True)
+        else:
+            keep.append(t)
+    items = keep
     if not items:
         return 0
     p = note_path(root)
@@ -283,9 +411,12 @@ def add(root: Path, items: list[dict], who: str, link: str, label: str) -> int:
     new = []
     for t in items:
         k = _norm(t["task"]) + "|" + _norm(who)
-        if k in have:
+        kd = _norm(t["task"]) + "@" + t["due"] if t.get("due") else ""
+        if k in have or (kd and kd in have):
             continue
         have.add(k)
+        if kd:
+            have.add(kd)
         new.append(_line(t, who, link, label))
     if new:
         text = p.read_text(encoding="utf-8") if p.exists() else HEADER
@@ -401,6 +532,16 @@ def _new_para(vault: Path, kind: str, name: str) -> str:
     return name
 
 
+BAD_PARA = re.compile(r"^(?:형|누나|오빠|언니|동생|선배|후배|친구|엄마|아빠|부모님|가족|인사|약속|일정|할\s*일|기타|일반|메모|연락|통화|카톡|메일|점심|저녁|만남)$")
+
+
+def _good_new_para(name: str, who: list[str]) -> bool:
+    n = name.replace(" ", "")
+    if len(n) < 2 or BAD_PARA.match(n):
+        return False
+    return not any(w and (w.replace(" ", "") in n or n in w.replace(" ", "")) for w in who)
+
+
 def match_para(root: Path, limit: int = 20) -> int:
     """할 일 노트(0. Inbox, #할일, 프로젝트·영역 비어 있음)를 알맞은 프로젝트·영역에 잇는다.
     맞는 게 없으면 새 프로젝트나 영역을 만든다. (자동 이동 플러그인이 노트를 그 폴더로 옮김)"""
@@ -448,6 +589,13 @@ def match_para(root: Path, limit: int = 20) -> int:
             kind = "area" if kind == "project" else "project"
             name, made = other[key], False
         else:
+            who = re.findall(r'\[\[([^\]|]+)', re.search(r"^with:.*?(?=^\w)", body, re.M | re.S).group(0)) \
+                if re.search(r"^with:", body, re.M) else []
+            if not _good_new_para(name, who):
+                # 사람 이름·호칭('형')·뜻 없는 이름이면 새로 만들지 않고 Inbox 에 둔다 (다시 묻지 않게 표시)
+                p.write_text(body.replace("\ntags: [할일]", "\ntags: [할일]\npara_match: none", 1), encoding="utf-8")
+                print(f"  할 일 노트 → 맞는 곳 없음 (새 이름 '{name}' 은 만들지 않음): {p.stem[:30]}", flush=True)
+                continue
             name, made = _new_para(vault, kind, name), True
             tg[kind].append(name)
         body = re.sub(rf"^{kind}:\s*\[\]\s*$", f'{kind}:\n  - "[[{name}]]"', body, count=1, flags=re.M)

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import email
+import json
 import email.policy
 import hashlib
 import html
@@ -188,8 +189,8 @@ def read_emlx(p: Path) -> dict:
         part = msg.get_body(preferencelist=("plain", "html"))
         if part is not None:
             body = part.get_content()
-            if part.get_content_type() == "text/html":
-                body = _strip_html(body)
+            if part.get_content_type() == "text/html" or re.search(r"<(?:p|div|span|br|table|td)\b", body[:3000], re.I):
+                body = _strip_html(body)   # 일반 글로 온 메일에도 HTML 태그가 들어 있는 경우가 있다
     except Exception:
         pass
     to = [(n.strip().strip('"') or a.split("@")[0]) for n, a in getaddresses(msg.get_all("to", [])) if a]
@@ -217,10 +218,61 @@ def _key(m: dict) -> str:
 
 
 MAIL_WHAT = ("메일 주고받은 내용이야. 상대가 부탁한 것을 내가 답장으로 이미 보냈거나 처리했으면(예: '요청하신 서류 전달드립니다', "
-             "'첨부드립니다', '보내드렸습니다') 끝난 일이니 넣지 마. 내가 앞으로 하겠다고 한 것만 넣어")
+             "'첨부드립니다', '보내드렸습니다') 끝난 일이니 넣지 마. 내가 앞으로 하겠다고 한 것은 빠짐없이 넣어 "
+             "(예: '나: 서류는 12월 5일 발급되면 추후 제출하겠습니다' → 할일 task='서류 제출하기', due=12월 5일). "
+             "상대가 확정해 준 내 일정(입사일·면접·미팅)도 약속으로 넣어")
 # 내 답장에서 이미 해 버린 일 (지금 보내며 쓰는 말) — '보내드리겠습니다'처럼 앞으로 할 일은 남긴다
 DONE_RE = re.compile(r"(?:전달|첨부|송부|공유|회신|제출|보내|발송)\s*(?:해\s*)?드립니다|드렸습니다|보냈습니다|했습니다|완료(?:했|되었|됐)")
 LATER_RE = re.compile(r"겠|ㄹ게|할게|드릴게|예정|까지|다음|추후|나중|확인\s*후")
+
+
+FUTURE_RE = re.compile(r"겠습니다|겠어요|드릴게요|할게요|드릴께요|예정입니다")
+EXPLICIT_DATE = re.compile(r"(\d{1,2})\s*월\s*(\d{1,2})\s*일|(\d{1,2})/(\d{1,2})")
+
+
+def _my_dated_promises(text: str, base: datetime, have: list[dict]) -> list[dict]:
+    """내 메일 줄 중 날짜를 적고 '~하겠습니다'로 약속한 것 (작은 모델이 놓쳐서 한 줄씩 따로 묻는다)"""
+    out = []
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        m = re.match(r"^\s*\d{1,2}:\d{2}\s+나\s*:\s*(.+)$", line)
+        if not m or not FUTURE_RE.search(m.group(1)) or _done_line(line):
+            continue
+        dates = []
+        for d in EXPLICIT_DATE.finditer(m.group(1)):   # 문장 속 날짜 중 앞으로 올 날 (지난 날짜는 사정 설명)
+            mo, dy = int(d.group(1) or d.group(3)), int(d.group(2) or d.group(4))
+            try:
+                x = datetime(base.year + (1 if mo < base.month - 6 else 0), mo, dy).date()
+            except ValueError:
+                continue
+            if x >= base.date():
+                dates.append(x)
+        if not dates:
+            continue
+        due = min(dates).isoformat()
+        if any(t["due"] == due for t in have + out):
+            continue
+        prev = re.sub(r"^\s*\d{1,2}:\d{2}\s+[^:]+:\s*", "", lines[i - 1]) if i else ""
+        p = ("다음은 내가 메일에 쓴 문장이야. 마지막 문장에서 내가 앞으로 할 일을 두 칸으로 나눠.\n"
+             "what: 무엇을 (물건·서류 이름, 앞 문장에서 찾아도 돼. 예: 원천징수영수증), "
+             "verb: 무엇을 하는지 '하기' 꼴 (예: 제출하기, 보내기, 회신하기). 날짜는 빼. 할 일이 아니면 둘 다 빈 문자열.\n"
+             '설명 없이 JSON 하나만: {"what": "", "verb": ""}\n\n'
+             + (f"(앞 문장) {prev}\n" if prev else "") + f"(마지막 문장) {m.group(1)}")
+        try:
+            j = json.loads(re.search(r"\{.*\}", tasks.llm.generate(p, ctx=2048, temperature=0, timeout=120), re.S).group(0))
+        except Exception:
+            continue
+        what = re.sub(r"\s+", " ", str(j.get("what", ""))).strip(" .\"'")
+        verb = re.sub(r"\s+", " ", str(j.get("verb", ""))).strip(" .\"'")
+        if not verb or len(what) > 25 or len(verb) > 15:
+            continue
+        verb = re.sub(r"(?:드리겠습니다|하겠습니다|합니다|드립니다|다)$", "", verb)
+        if not verb.endswith("기"):   # '보내' → 보내기, '제출' → 제출하기
+            verb += "기" if re.search(r"(?:보내|알려|전해|챙겨|가져|드려|줘|봐|써|만들어|찾아|받아|가|와|해)$", verb) else "하기"
+        task = re.sub(r"\s+", " ", f"{what} {verb}").strip()
+        out.append({"task": task, "kind": "할일", "due": due, "time": "", "context": m.group(1)[:80],
+                    "prio": "높음" if (datetime.strptime(due, "%Y-%m-%d") - base).days <= 3 else "보통"})
+    return out
 
 
 def _done_line(line: str) -> bool:
@@ -326,7 +378,11 @@ def accounts_line(rows: list[dict]) -> str:
 
 
 INBOX_FILE = "mail-inbox.json"   # 옵시디언 플러그인 폴더 — 라포 홈 '확인할 메일' 칸이 읽는다
+RECENT_MAX = 60                  # 카드에서 보여 줄 최근 받은 메일 수
+SNIPPET = 300                    # 메일 앞부분 글자 수
 JUDGE_MAX = 15                   # 한 번 실행할 때 AI 에 물어볼 안 읽은 메일 수 (나머지는 다음 실행에)
+# 받기만 한 메일에서 할 일을 바로 넣는 건 이렇게 '나에게 해 달라'는 말이 있을 때만 (엄격하게)
+REQ_RE = re.compile(r"회신|답장|제출|공유\s*해\s*주|보내\s*주|알려\s*주|요청드|부탁드|기한|까지|신청|서명|납부|입금")
 AUTO_RE = re.compile(r"no-?reply|do-?not-?reply|noti|alert|mailer|newsletter|news@|info@|marketing|promo|account|support@|help@", re.I)
 
 
@@ -359,6 +415,8 @@ def inbox(root: Path, db: Path, rows: list[dict], st: dict, limit: int = JUDGE_M
     vault = tasks._vault_of(root)
     if not vault:
         return 0
+    if st.get("mjver") != 2:                       # 읽은 메일도 판단하게 바뀜 → 한 번 다시 본다
+        st["mjudge"], st["mjver"] = {}, 2
     judged: dict = st.setdefault("mjudge", {})     # {메일 열쇠: {need, why, day}}
     # 내가 그 뒤에 같은 대화에 답장했으면 이미 확인·처리한 메일
     my_last: dict = {}
@@ -367,7 +425,8 @@ def inbox(root: Path, db: Path, rows: list[dict], st: dict, limit: int = JUDGE_M
             my_last[m["conv"]] = max(my_last.get(m["conv"], m["when"]), m["when"])
     replied = lambda m: m["conv"] in my_last and my_last[m["conv"]] > m["when"]
     unread = [m for m in rows if not m["read"] and not m["me"] and not replied(m)]
-    ask = [m for m in unread if m["key"] not in judged]
+    # 읽었어도 답장 안 한 받은 메일은 판단한다 — 요청이 분명하면 할 일로 바로 넣는다 (예: OO회사 '입사일 회신 요청' 같은 것)
+    ask = [m for m in rows if not m["me"] and not replied(m) and m["key"] not in judged]
     ask.sort(key=lambda m: m["when"], reverse=True)
     if ask:
         files = _emlx_index(db, {m["id"] for m in ask[:limit]})
@@ -387,6 +446,15 @@ def inbox(root: Path, db: Path, rows: list[dict], st: dict, limit: int = JUDGE_M
             if j is None:
                 continue
             judged[m["key"]] = {**j, "day": f"{m['when']:%Y-%m-%d}", "mid": m["mid"]}
+            if j["need"] and j["task"] and REQ_RE.search(m["subject"] + " " + m["text"]):
+                m.setdefault("to", [])
+                near = j["due"] and (datetime.strptime(j["due"], "%Y-%m-%d").date() - m["when"].date()).days <= 3
+                item = {"task": j["task"], "kind": "할일", "due": j["due"], "time": "", "prio": "높음" if near else "보통",
+                        "context": j["why"]}
+                note, head = _save_note(root, [m], [m])
+                n = tasks.add(root, [item], _who(m), f"{note}#{head}", f"메일 {m['when'].month}/{m['when'].day}")
+                judged[m["key"]]["added"] = bool(n)
+                print(f"  할 일 · 받은 메일 '{m['subject'][:30]}': {'+' + str(n) if n else '없음 (이미 있음)'}", flush=True)
     items = []
     for m in sorted(unread, key=lambda m: m["when"], reverse=True):
         j = judged.get(m["key"])
@@ -394,15 +462,37 @@ def inbox(root: Path, db: Path, rows: list[dict], st: dict, limit: int = JUDGE_M
             mid = j.get("mid") or ""
             items.append({"id": m["key"], "when": f"{m['when']:%Y-%m-%d %H:%M}", "from": _who(m), "subject": m["subject"],
                           "why": j["why"], "task": j.get("task", ""), "due": j.get("due", ""), "link": f"message://{quote(mid, safe='')}" if mid else ""})
+    # 최근 받은 메일 (확인할 메일이 없어도 카드에서 보고 골라 할 일로 만들 수 있게) — 제목·보낸 사람·앞부분만
+    recent = []
+    got = sorted([m for m in rows if not m["me"]], key=lambda m: m["when"], reverse=True)[:RECENT_MAX]
+    if got:
+        files = _emlx_index(db, {m["id"] for m in got if "text" not in m})
+        for m in got:
+            if "text" not in m or "bulk" not in m:
+                info = {}
+                if m["id"] in files:
+                    try:
+                        info = read_emlx(files[m["id"]])
+                    except Exception:
+                        info = {}
+                m.setdefault("mid", info.get("mid", ""))
+                m["bulk"] = bool(info.get("bulk")) or bool(AUTO_RE.search(m["from"]))
+                m["text"] = clean_body(info.get("body") or m["summary"])
+            j = judged.get(m["key"]) or {}
+            mid = m.get("mid") or j.get("mid") or ""
+            recent.append({"id": m["key"], "when": f"{m['when']:%Y-%m-%d %H:%M}", "from": _who(m), "subject": m["subject"],
+                           "snippet": re.sub(r"\s+", " ", m["text"] or "").strip()[:SNIPPET], "bulk": m["bulk"],
+                           "replied": replied(m), "read": m["read"], "task": j.get("task", ""), "due": j.get("due", ""),
+                           "link": f"message://{quote(mid, safe='')}" if mid else ""})
     out = vault / ".obsidian" / "plugins" / "rappo" / INBOX_FILE
     if out.parent.is_dir():
-        out.write_text(__import__("json").dumps({"updated": f"{datetime.now():%Y-%m-%d %H:%M}", "items": items},
+        out.write_text(__import__("json").dumps({"updated": f"{datetime.now():%Y-%m-%d %H:%M}", "items": items, "recent": recent},
                                                 ensure_ascii=False, indent=1), encoding="utf-8")
     cut = f"{datetime.now() - timedelta(days=MAIL_DAYS):%Y-%m-%d}"
     for k in [k for k, v in judged.items() if v.get("day", "") < cut]:
         del judged[k]
     if ask:
-        print(f"  메일: 안 읽은 메일 {len(ask[:limit])}통 판단 → 확인할 메일 {len(items)}통" +
+        print(f"  메일: 답장 안 한 메일 {len(ask[:limit])}통 판단 → 확인할 메일 {len(items)}통" +
               (f" (나머지 {len(ask) - limit}통은 다음에)" if len(ask) > limit else ""), flush=True)
     return len(items)
 
@@ -429,8 +519,8 @@ def from_mail(root: Path, state_path: Path, limit: int = MAX_THREADS) -> int:
     if nosent and os.environ.get("RAPPO_MAIL_DEBUG", "1") != "0":
         debug_boxes(db, nosent)
     st = tasks.load_state(state_path)
-    if st.get("mver") != 3:                        # Gmail 라벨·한글 편지함 이름을 제대로 보기 전에 '본 것'으로 친 메일은 다시 본다
-        st["mseen"], st["mver"] = {}, 3
+    if st.get("mver") != 8:                        # Gmail 라벨·한글 편지함 이름을 제대로 보기 전에 '본 것'으로 친 메일은 다시 본다
+        st["mseen"], st["mver"] = {}, 8
     seen: dict = st.setdefault("mseen", {})       # {메일 열쇠: 날짜}
     mine = {m["from"] for m in rows if m["sent"] and m["from"]}
     for m in rows:
@@ -494,7 +584,12 @@ def from_mail(root: Path, state_path: Path, limit: int = MAX_THREADS) -> int:
             people = sorted({_who(m) for m in ms if not m["me"]}) \
                 or sorted({n for m in ms if m["me"] for n in m["to"]})[:3]   # 내가 보내기만 했으면 받는 사람
             partner = people[0] if len(people) == 1 else (", ".join(people[:3]) + " 등" if people else "상대")
-            items = tasks.extract(_fmt(new_txt), new_txt[-1]["when"], partner, MAIL_WHAT, context=_fmt(old), drop=_done_line)
+            dbgf = Path(os.environ.get("RAPPO_HOME", "")) / "logs" / "mail-debug"
+            if os.environ.get("RAPPO_HOME") and dbgf.exists():   # 디버깅할 때만 (이 맥 로그 폴더에만)
+                with open(dbgf.with_suffix(".txt"), "a", encoding="utf-8") as f:
+                    f.write(f"===== {ms[-1]['subject']}\n[context]\n{_fmt(old)}\n[new]\n{_fmt(new_txt)}\n\n")
+            items = tasks.extract(_fmt(new_txt), new_txt[-1]["when"], partner, MAIL_WHAT, context=_fmt(old), drop=_done_line, whole=True)
+            items += _my_dated_promises(_fmt(new_txt), new_txt[-1]["when"], items)
             n = 0
             if items:
                 note, head = _save_note(root, ms, new_txt)

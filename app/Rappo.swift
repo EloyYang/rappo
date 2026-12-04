@@ -7,6 +7,68 @@ import Cocoa
 import ServiceManagement
 import UniformTypeIdentifiers
 import EventKit
+import IOKit
+import IOKit.pwr_mgt
+
+// MARK: - 컴퓨터가 바쁜지 (게임 등) — 10초마다 재서 최근 1분 평균으로 본다
+final class LoadMonitor {
+    // %: 이보다 높으면 바쁨 (게임·영상 작업 등). 폰의 '맥 관리'에서 바꿀 수 있음 (busyCpu · busyGpu)
+    static var cpuMax: Double { let v = UserDefaults.standard.double(forKey: "busyCpu"); return v > 0 ? v : 50 }
+    static var gpuMax: Double { let v = UserDefaults.standard.double(forKey: "busyGpu"); return v > 0 ? v : 40 }
+    static var enabled: Bool { UserDefaults.standard.object(forKey: "busyCheck") == nil ? true : UserDefaults.standard.bool(forKey: "busyCheck") }
+    var cpuAvg: Double? { cpu.isEmpty ? nil : avg(cpu) }
+    var gpuAvg: Double? { gpu.isEmpty ? nil : avg(gpu) }
+    private var prev: (busy: UInt64, total: UInt64)?
+    private var cpu: [Double] = [], gpu: [Double] = []
+    private(set) var pressure = 1               // 메모리 압박: 1 정상 · 2 경고 · 4 위험
+    private var timer: Timer?
+
+    func start() {
+        sample()
+        timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.sample() }
+    }
+    private func push(_ a: inout [Double], _ v: Double) { a.append(v); if a.count > 6 { a.removeFirst() } }
+    private func sample() {
+        var info = host_cpu_load_info_data_t()
+        var n = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let r = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, $0, &n) }
+        }
+        if r == KERN_SUCCESS {
+            let t = info.cpu_ticks
+            let busy = UInt64(t.0) + UInt64(t.1) + UInt64(t.3), total = busy + UInt64(t.2)   // user+system+nice / +idle
+            if let p = prev, total > p.total { push(&cpu, Double(busy - p.busy) / Double(total - p.total) * 100) }
+            prev = (busy, total)
+        }
+        if let g = LoadMonitor.gpuNow() { push(&gpu, g) }
+        var lvl: Int32 = 1; var sz = MemoryLayout<Int32>.size
+        if sysctlbyname("kern.memorystatus_vm_pressure_level", &lvl, &sz, nil, 0) == 0 { pressure = Int(lvl) }
+    }
+    static func gpuNow() -> Double? {
+        var it: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &it) == KERN_SUCCESS else { return nil }
+        defer { IOObjectRelease(it) }
+        var best: Double? = nil
+        while case let e = IOIteratorNext(it), e != 0 {
+            defer { IOObjectRelease(e) }
+            if let d = IORegistryEntryCreateCFProperty(e, "PerformanceStatistics" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? [String: Any],
+               let u = d["Device Utilization %"] as? NSNumber {
+                best = max(best ?? 0, u.doubleValue)
+            }
+        }
+        return best
+    }
+    private func avg(_ a: [Double]) -> Double { a.isEmpty ? 0 : a.reduce(0, +) / Double(a.count) }
+    /// 바쁘면 이유 한 줄 (예: "CPU 72%"), 아니면 nil
+    func busyReason() -> String? {
+        guard LoadMonitor.enabled else { return nil }
+        let c = avg(cpu), g = avg(gpu)
+        if pressure >= 2 { return "메모리 부족" }
+        if cpu.count >= 3 && c > LoadMonitor.cpuMax { return "CPU \(Int(c))%" }
+        if gpu.count >= 3 && g > LoadMonitor.gpuMax { return "GPU \(Int(g))%" }
+        return nil
+    }
+}
 
 let kakaoDBDir = NSHomeDirectory() + "/Library/Containers/com.kakao.KakaoTalkMac/Data/Library/Application Support/com.kakao.KakaoTalkMac"
 
@@ -15,8 +77,11 @@ enum KakaoMode: Int { case change = 0, interval = 1, both = 2 }
 enum RecordMode: Int { case auto = 0, change = 1, poll = 2, both = 3 }
 
 func isNetworkVolume(_ path: String) -> Bool {
-    let v = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeIsLocalKey])
-    return v?.volumeIsLocal == false
+    // 로그인 직후엔 나스가 아직 안 붙어 있어 값을 못 읽는다. 그때 '로컬'로 보면 주기 확인이 꺼진 채로 남으니,
+    // 모르면 네트워크로 보고 주기 확인을 켠다 (폴더가 없으면 확인만 조용히 건너뜀)
+    guard let v = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeIsLocalKey]),
+          let local = v.volumeIsLocal else { return true }
+    return !local
 }
 
 // MARK: - 설정 (UserDefaults, 비어 있으면 config.sh 값)
@@ -153,11 +218,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let loginItem = NSMenuItem(title: "로그인 시 자동 실행", action: #selector(toggleLogin), keyEquivalent: "")
 
     var codeDir = ""
+    // 서버(server.sh · web) 코드 폴더. 보통 codeDir 와 같고, 시험판 빌드는 따로 지정(Info.plist CNServerDir)
+    var serverDir: String {
+        let d = Bundle.main.infoDictionary?["CNServerDir"] as? String ?? ""
+        return !d.isEmpty && FileManager.default.fileExists(atPath: d + "/server.sh") ? d : codeDir
+    }
+    // server.sh 에 넘길 환경: 앱 설정 + config.sh 위치(서버 폴더에 config.sh 가 없을 때 씀)
+    var serverEnv: [String: String] { s.env.merging(["RAPPO_CONFIG": codeDir + "/config.sh", "RAPPO_BRIDGE": bridgeDir]) { $1 } }
     var s: Settings!
     var settingsWC: SettingsWindow?
 
     var running: Process?
     var pendingArgs: [String]? = nil
+    let load = LoadMonitor()
+    var busyArgs: [String]? = nil     // 컴퓨터가 바빠서 미뤄 둔 정리
+    var busyTimer: Timer?
+    var busyNow: String? = nil
     var lastKakaoRun = Date.distantPast
 
     var timer: Timer?
@@ -177,6 +253,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var dayItems: [NSMenuItem] = []
 
     var setupWC: SetupWindow?
+    var accountsWC: AccountsWindow?
+
+    // MARK: 서버 모드 — 이 맥이 볼트를 들고, 다른 기기는 브라우저로 접속 (server.sh → server.py)
+    let serverItem = NSMenuItem(title: "다른 기기에서 접속 허용", action: #selector(toggleServer), keyEquivalent: "")
+    let serverAddrItem = NSMenuItem(title: "", action: #selector(copyServerAddress), keyEquivalent: "")
+    let serverOpenItem = NSMenuItem(title: "브라우저에서 라포 웹 열기", action: #selector(openServerPage), keyEquivalent: "")
+    let serverAccItem = NSMenuItem(title: "접속 계정 관리…", action: #selector(openAccounts), keyEquivalent: "")
+    let awakeItem = NSMenuItem(title: "잠자기 막기 (화면만 꺼짐)", action: #selector(toggleAwake), keyEquivalent: "")
+    var awakeID: IOPMAssertionID = 0
+    var bridgeTimer: Timer?
+    var statusTimer: Timer?
+    var acks: [[String: Any]] = []
+    let serverRemoteItem = NSMenuItem(title: "", action: #selector(remoteAccess), keyEquivalent: "")
+    var server: Process?
+    var serverTail = ""
+    var serverStopping = false
+    let serverPort = 8790
 
     // 코드 폴더: install.sh 로 만든 앱은 Info.plist 의 CNCodeDir, dmg 로 받은 앱은 앱 안의 코드를
     // ~/Library/Application Support/Rappo/code 로 옮겨 쓴다 (새 버전 앱이면 코드만 바꾸고 config.sh·state 는 그대로)
@@ -222,6 +315,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         startServices()
+        if UserDefaults.standard.bool(forKey: "serverOn") { startServer() }
     }
 
     // AI·보기만 맥에서 앱을 열면: 할 일이 없다고 알려 주고 끈다 (정리하기로 바꾸려면 다시 설치)
@@ -261,6 +355,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         applySettings()
+        load.start()
+        setAwake(UserDefaults.standard.bool(forKey: "keepAwake"))
+        startBridge()
         // 시작 직후 한 번 (동기화가 붙을 시간을 조금 준다)
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.request(["--kakao-db"]) }
         // 챙길 날 알림: 시작 30초 뒤, 그다음 1시간마다 (7·3·1일 전과 당일, 한 번씩)
@@ -359,6 +456,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("지금 정리하기", #selector(runNow), "r")
         add("옵시디언에서 라포 홈 열기", #selector(openDashboard), "d")
         menu.addItem(.separator())
+        serverItem.target = self
+        menu.addItem(serverItem)
+        serverAddrItem.target = self
+        serverAddrItem.isHidden = true
+        menu.addItem(serverAddrItem)
+        serverOpenItem.target = self
+        serverOpenItem.isHidden = true
+        menu.addItem(serverOpenItem)
+        serverRemoteItem.target = self
+        serverRemoteItem.isHidden = true
+        menu.addItem(serverRemoteItem)
+        serverAccItem.target = self
+        menu.addItem(serverAccItem)
+        menu.addItem(.separator())
+        awakeItem.target = self
+        awakeItem.toolTip = "컴퓨터는 자지 않고(정리·서버가 계속 돌고) 화면만 꺼질 수 있게 해요. 폰의 '맥 관리'에서도 켜고 끌 수 있어요."
+        menu.addItem(awakeItem)
+        add("화면 끄기", #selector(displayOff), "")
+        menu.addItem(.separator())
         add("설정…", #selector(openSettings), ",")
         add("Rappo 종료", #selector(quit), "q")
         item.menu = menu
@@ -375,6 +491,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if s.runMode != 0 && running == nil {
             t += s.inWindow() ? " (몰아서 정리하는 시간)" : (deferredWork ? " · \(s.winStart)시에 몰아서 정리 예정" : "")
         }
+        if running == nil, let why = busyNow, busyArgs != nil { t = "● 컴퓨터가 바빠서 정리를 미뤘어요 (\(why))" }
         if !lastRun.isEmpty { t += " · 마지막 정리 " + lastRun + (lastError ? " (문제 있음)" : "") }
         statusLine.title = t
     }
@@ -397,6 +514,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         for (i, m) in dayItems.enumerated() { menu.insertItem(m, at: 1 + i) }
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        refreshServerMenu()
     }
 
     func setIcon(busy: Bool) {
@@ -481,6 +599,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if !s.summary && !args.contains("--resummarize") && !args.contains("--no-summary") { args.append("--no-summary") }
         if !s.kakaoOn { args.removeAll { $0 == "--kakao-db" } }
+        // 게임 등으로 컴퓨터가 바쁘면 (CPU·GPU·메모리) 미뤘다가 2분마다 다시 본다. 직접 누른 '지금 정리하기'·설정 작업은 바로.
+        if !manual && !args.contains("--setup-obsidian") && !args.contains("--enroll"), let why = load.busyReason() {
+            if busyArgs == nil || args.contains("--kakao-db") { busyArgs = args }
+            busyNow = why
+            updateStatus()
+            if busyTimer == nil {
+                busyTimer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in
+                    guard let self = self, let next = self.busyArgs else { return }
+                    if let why = self.load.busyReason() { self.busyNow = why; self.updateStatus(); return }
+                    self.busyTimer?.invalidate(); self.busyTimer = nil
+                    self.busyArgs = nil; self.busyNow = nil
+                    self.request(next)
+                }
+            }
+            return
+        }
         if running != nil {
             if pendingArgs == nil || args.contains("--kakao-db") { pendingArgs = args }
             return
@@ -850,7 +984,295 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func quit() {
         running?.terminate()
+        stopServer()
         NSApp.terminate(nil)
+    }
+
+
+    // MARK: - 서버 모드
+
+    func refreshServerMenu() {
+        let on = server?.isRunning == true
+        serverItem.state = on ? .on : .off
+        serverAddrItem.isHidden = !on
+        serverOpenItem.isHidden = !on
+        serverRemoteItem.isHidden = !on
+        if on {
+            // 밖에서(와이파이 밖, LTE·5G·다른 곳 와이파이): Tailscale 주소. 없으면 설정 안내
+            if let ts = AppDelegate.tailscaleAddress() {
+                serverRemoteItem.title = "    밖에서  http://\(ts):\(serverPort)  — Tailscale · 눌러서 복사"
+                serverRemoteItem.toolTip = "폰·다른 PC 에도 Tailscale 을 켜 두면 와이파이 밖(LTE·5G·다른 곳)에서도 이 주소로 접속해요. 집에서도 그대로 돼요."
+                serverRemoteItem.representedObject = "http://\(ts):\(serverPort)"
+            } else {
+                serverRemoteItem.title = "    와이파이 밖에서도 쓰기 (Tailscale 설정)…"
+                serverRemoteItem.toolTip = "공유기 포트를 열지 않고, 내 기기끼리만 암호화로 이어 주는 Tailscale 을 씁니다."
+                serverRemoteItem.representedObject = nil
+            }
+            let addr = AppDelegate.lanAddresses().first(where: { !$0.hasPrefix("100.") }).map { "http://\($0):\(serverPort)" } ?? "http://127.0.0.1:\(serverPort)"
+            serverAddrItem.title = "    \(addr)  — 눌러서 주소 복사"
+            serverAddrItem.toolTip = "같은 Wi-Fi(또는 Tailscale)의 다른 맥·아이패드·폰 브라우저에서 이 주소를 열고, 아이디·비밀번호로 로그인해요."
+            serverAddrItem.representedObject = addr
+        }
+    }
+
+    @objc func toggleServer() {
+        if server?.isRunning == true {
+            UserDefaults.standard.set(false, forKey: "serverOn")
+            stopServer()
+        } else {
+            UserDefaults.standard.set(true, forKey: "serverOn")
+            startServer()
+            // 처음이면(계정 없음) 계정 관리 창을 열어 첫 계정부터 만들게
+            let users = serverDir + "/state/server-users.json"
+            if !FileManager.default.fileExists(atPath: users) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                    self?.openAccounts()
+                    self?.accountsWC?.addUser()
+                }
+            }
+        }
+        refreshServerMenu()
+    }
+
+    func startServer() {
+        if server?.isRunning == true { return }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.arguments = [serverDir + "/server.sh"]
+        p.currentDirectoryURL = URL(fileURLWithPath: serverDir)
+        p.environment = ProcessInfo.processInfo.environment.merging(serverEnv) { $1 }
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = pipe
+        serverTail = ""
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let d = h.availableData
+            guard !d.isEmpty, let t = String(data: d, encoding: .utf8) else { return }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.serverTail = String((self.serverTail + t).suffix(1500))
+            }
+        }
+        p.terminationHandler = { [weak self] proc in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                pipe.fileHandleForReading.readabilityHandler = nil
+                self.server = nil
+                self.refreshServerMenu()
+                if !self.serverStopping {
+                    UserDefaults.standard.set(false, forKey: "serverOn")
+                    let why = self.serverTail.contains("Address already in use") ? "포트 \(self.serverPort) 을 다른 프로그램이 쓰고 있어요." : String(self.serverTail.suffix(400))
+                    self.alert("Rappo 서버가 멈췄어요", why.isEmpty ? "로그가 없어요 (종료 코드 \(proc.terminationStatus))" : why)
+                }
+                self.serverStopping = false
+            }
+        }
+        do {
+            serverStopping = false
+            try p.run()
+            server = p
+        } catch {
+            alert("Rappo 서버를 켜지 못했어요", error.localizedDescription)
+        }
+        refreshServerMenu()
+    }
+
+    func stopServer() {
+        guard let p = server, p.isRunning else { server = nil; return }
+        serverStopping = true
+        p.terminate()          // server.py 가 SIGTERM 을 받으면 띄워 둔 로컬 모델도 함께 내린다
+        server = nil
+    }
+
+    @objc func copyServerAddress() {
+        guard let a = serverAddrItem.representedObject as? String else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(a, forType: .string)
+        notify("주소를 복사했어요", "\(a) — 다른 기기 브라우저에 붙여 넣으세요", header: "Rappo 서버")
+    }
+
+    // Tailscale(100.64.0.0/10) 주소 — 있으면 Tailscale 이 켜져 있는 것
+    static func tailscaleAddress() -> String? {
+        lanAddresses().first { a in
+            let o = a.split(separator: ".").compactMap { Int($0) }
+            return o.count == 4 && o[0] == 100 && (64...127).contains(o[1])
+        }
+    }
+
+    @objc func remoteAccess() {
+        if let a = serverRemoteItem.representedObject as? String {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(a, forType: .string)
+            notify("밖에서 쓸 주소를 복사했어요", "\(a) — 폰·다른 PC 에도 Tailscale 을 켜고 이 주소로 여세요", header: "Rappo 서버")
+            return
+        }
+        let a = NSAlert()
+        a.messageText = "와이파이 밖에서도 라포 쓰기"
+        a.informativeText = """
+        Tailscale 로 메인 맥과 폰·다른 PC 를 내 기기끼리만 잇는 사설망으로 묶어요. 공유기 포트를 열지 않아서 인터넷의 다른 사람은 라포 서버를 볼 수 없어요.
+
+        1. 이 맥에 Tailscale 을 설치하고 로그인 (구글·애플·마이크로소프트 계정)
+        2. 폰(구글 플레이·앱스토어)과 다른 PC 에도 Tailscale 을 설치하고 같은 계정으로 로그인
+        3. 이 메뉴에 나오는 '밖에서 http://100.x.x.x:8790' 주소를 폰의 라포 앱이나 브라우저에 넣기
+
+        Tailscale 주소는 집 와이파이에서도 그대로 되니, 폰에는 이 주소 하나만 넣어 두면 돼요.
+        """
+        a.addButton(withTitle: "Tailscale 받으러 가기")
+        a.addButton(withTitle: "닫기")
+        NSApp.activate(ignoringOtherApps: true)
+        if a.runModal() == .alertFirstButtonReturn {
+            NSWorkspace.shared.open(URL(string: "https://tailscale.com/download/mac")!)
+        }
+    }
+
+    @objc func openAccounts() {
+        if accountsWC == nil {
+            accountsWC = AccountsWindow(codeDir: serverDir, env: serverEnv) { [weak self] in
+                guard let self = self, self.server?.isRunning == true else { return nil }
+                let lan = AppDelegate.lanAddresses().first(where: { !$0.hasPrefix("100.") }).map { "http://\($0):\(self.serverPort)" } ?? "http://127.0.0.1:\(self.serverPort)"
+                return AppDelegate.tailscaleAddress().map { "\(lan)   ·   밖에서 http://\($0):\(self.serverPort)" } ?? lan
+            }
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        accountsWC?.reload()
+        accountsWC?.showWindow(nil)
+        accountsWC?.window?.center()
+    }
+
+    @objc func openServerPage() {
+        NSWorkspace.shared.open(URL(string: "http://127.0.0.1:\(serverPort)/")!)
+    }
+
+    // 이 맥의 사설망 주소 (같은 Wi-Fi 192.168.x · 10.x · 172.16-31.x, Tailscale 100.64-127.x)
+    static func lanAddresses() -> [String] {
+        var out: [String] = []
+        var ifa: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifa) == 0, let first = ifa else { return out }
+        defer { freeifaddrs(ifa) }
+        for ptr in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let i = ptr.pointee
+            guard let sa = i.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET), (Int32(i.ifa_flags) & IFF_UP) != 0 else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(sa, socklen_t(sa.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                let a = String(cString: host)
+                let o = a.split(separator: ".").compactMap { Int($0) }
+                guard o.count == 4 else { continue }
+                let priv = o[0] == 10 || (o[0] == 192 && o[1] == 168) || (o[0] == 172 && (16...31).contains(o[1])) || (o[0] == 100 && (64...127).contains(o[1]))
+                if priv && !out.contains(a) { out.append(a) }
+            }
+        }
+        // 집·사무실 네트워크(192.168 · 10 · 172) 먼저, Tailscale(100.x) 은 뒤에
+        return out.sorted { ($0.hasPrefix("100.") ? 1 : 0) < ($1.hasPrefix("100.") ? 1 : 0) }
+    }
+
+    func applicationWillTerminate(_ n: Notification) {
+        stopServer()
+        setAwake(false, save: false)
+    }
+
+    // MARK: - 잠자기 막기 · 화면 끄기
+    // 컴퓨터는 자지 않게(정리·서버가 계속), 화면은 꺼질 수 있게: PreventUserIdleSystemSleep (디스플레이 절전은 그대로)
+    func setAwake(_ on: Bool, save: Bool = true) {
+        if save { UserDefaults.standard.set(on, forKey: "keepAwake") }
+        if on && awakeID == 0 {
+            var id: IOPMAssertionID = 0
+            let r = IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleSystemSleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                                "Rappo: keep awake (display may sleep)" as CFString, &id)
+            if r == kIOReturnSuccess { awakeID = id }
+        } else if !on && awakeID != 0 {
+            IOPMAssertionRelease(awakeID)
+            awakeID = 0
+        }
+        awakeItem.state = awakeID != 0 ? .on : .off
+    }
+    @objc func toggleAwake() { setAwake(awakeID == 0); writeStatus() }
+    @objc func displayOff() { _ = displaySleep() }
+    func displaySleep() -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        p.arguments = ["displaysleepnow"]
+        do { try p.run(); p.waitUntilExit(); return p.terminationStatus == 0 } catch { return false }
+    }
+
+    // MARK: - 폰의 '맥 관리' ↔ 앱 (server.py 와 파일로만 주고받음)
+    // server.py(관리자 로그인 확인 뒤)가 state/app-cmd/*.json 에 명령을 하나씩 두면, 앱이 2초마다 읽어 허용된 것만 하고 지운다.
+    // 결과와 지금 상태는 state/app-status.json 에 (10초마다 + 명령 뒤). 설정은 앱이 UserDefaults 에 쓰고 applySettings() 로 다시 적용.
+    // 동기화 폴더(시놀로지) 밖 — 10초마다 바뀌는 상태 파일이 나스로 올라가지 않게. 서버에는 RAPPO_BRIDGE 로 알려 줌
+    var bridgeDir: String { NSHomeDirectory() + "/Library/Application Support/Rappo/bridge" }
+    func startBridge() {
+        let cmdDir = bridgeDir + "/app-cmd"
+        try? FileManager.default.createDirectory(atPath: cmdDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        chmod(bridgeDir, 0o700)
+        bridgeTimer?.invalidate(); statusTimer?.invalidate()
+        bridgeTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.readCommands() }
+        statusTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.writeStatus() }
+        writeStatus()
+    }
+    static let intKeys: [String: ClosedRange<Int>] = ["recordMode": 0...3, "pollMin": 1...120, "intervalMin": 5...1440, "kakaoMode": 0...2,
+                                                      "runMode": 0...2, "winStart": 0...23, "winEnd": 0...23, "busyCpu": 10...100, "busyGpu": 10...100]
+    static let boolKeys: Set<String> = ["kakaoOn", "summary", "busyCheck"]
+    func readCommands() {
+        let dir = bridgeDir + "/app-cmd", fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: dir) else { return }
+        var did = false, needApply = false
+        for n in names.filter({ $0.hasSuffix(".json") && !$0.hasPrefix(".") }).sorted() {
+            let path = dir + "/" + n
+            let data = fm.contents(atPath: path)
+            try? fm.removeItem(atPath: path)
+            guard let d = data, d.count < 8192, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                  let id = j["id"] as? String, id.range(of: "^[a-f0-9]{6,32}$", options: .regularExpression) != nil,
+                  let op = j["op"] as? String else { continue }
+            var ok = true, msg = ""
+            switch op {
+            case "run": runNow(); msg = running != nil ? "정리를 시작했어요" : "정리를 예약했어요"
+            case "runRecord": request([], manual: true); msg = running != nil ? "녹취 정리를 시작했어요" : "녹취 정리를 예약했어요"
+            case "displayOff": ok = displaySleep(); msg = ok ? "화면을 껐어요" : "화면을 끄지 못했어요"
+            case "keepAwake":
+                if let on = j["on"] as? Bool { setAwake(on); msg = on ? "잠자기 막기를 켰어요" : "잠자기 막기를 껐어요" } else { ok = false; msg = "값이 없어요" }
+            case "set":
+                guard let key = j["key"] as? String else { ok = false; msg = "설정 이름이 없어요"; break }
+                if let r = AppDelegate.intKeys[key], let v = (j["value"] as? NSNumber)?.intValue, r.contains(v) {
+                    UserDefaults.standard.set(v, forKey: key)
+                } else if AppDelegate.boolKeys.contains(key), let v = j["value"] as? Bool {
+                    UserDefaults.standard.set(v, forKey: key)
+                } else { ok = false; msg = "바꿀 수 없는 설정이거나 값이 맞지 않아요"; break }
+                needApply = true
+                msg = "저장했어요"
+            default: ok = false; msg = "모르는 명령이에요"
+            }
+            acks.append(["id": id, "ok": ok, "msg": msg, "at": Date().timeIntervalSince1970])
+            if acks.count > 20 { acks.removeFirst(acks.count - 20) }
+            did = true
+        }
+        if did { writeStatus() }
+        // 다시 적용은 결과를 먼저 알린 뒤에 (나스의 녹취 폴더를 다시 훑느라 몇 초 걸릴 수 있음)
+        if needApply { DispatchQueue.main.async { [weak self] in self?.applySettings(); self?.updateStatus(); self?.settingsWC?.load(); self?.writeStatus() } }
+    }
+    func writeStatus() {
+        guard s != nil else { return }
+        let ud = UserDefaults.standard
+        var settings: [String: Any] = [:]
+        for k in AppDelegate.intKeys.keys { settings[k] = ud.integer(forKey: k) }
+        settings["pollMin"] = s.pollMin; settings["intervalMin"] = s.intervalMin; settings["winStart"] = s.winStart; settings["winEnd"] = s.winEnd
+        settings["busyCpu"] = Int(LoadMonitor.cpuMax); settings["busyGpu"] = Int(LoadMonitor.gpuMax)
+        settings["kakaoOn"] = s.kakaoOn; settings["summary"] = s.summary; settings["busyCheck"] = LoadMonitor.enabled
+        let busy = running == nil && busyArgs != nil ? busyNow : nil
+        var tail: [String] = []
+        if let t = try? String(contentsOfFile: s.homeDir + "/logs/rappo.log", encoding: .utf8) {
+            tail = Array(t.split(separator: "\n", omittingEmptySubsequences: false).suffix(60).map(String.init))
+        }
+        let st: [String: Any] = [
+            "at": Date().timeIntervalSince1970, "pid": ProcessInfo.processInfo.processIdentifier,
+            "state": running != nil ? "running" : (busy != nil ? "busy" : (deferredWork ? "deferred" : "idle")),
+            "busyReason": busy ?? "", "statusLine": statusLine.title, "lastRun": lastRun, "lastError": lastError,
+            "load": ["cpu": load.cpuAvg as Any, "gpu": load.gpuAvg as Any, "pressure": load.pressure, "cpuMax": LoadMonitor.cpuMax, "gpuMax": LoadMonitor.gpuMax],
+            "keepAwake": awakeID != 0, "fullDiskAccess": hasFullDiskAccess, "server": server?.isRunning == true,
+            "settings": settings, "logTail": tail, "acks": acks]
+        guard JSONSerialization.isValidJSONObject(st), let data = try? JSONSerialization.data(withJSONObject: st) else { return }
+        let path = bridgeDir + "/app-status.json", tmp = path + ".tmp"
+        if FileManager.default.createFile(atPath: tmp, contents: data, attributes: [.posixPermissions: 0o600]) {
+            _ = rename(tmp, path)
+        }
     }
 
     func alert(_ title: String, _ text: String) {
@@ -863,6 +1285,213 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 }
 
 // MARK: - 설정 창
+
+// MARK: - 계정 관리 창 (라포 웹에 로그인할 아이디 · 비밀번호) — server.sh 의 계정 명령을 부른다
+// 비밀번호는 명령줄 인자가 아니라 표준 입력으로만 넘긴다 (ps 로 보이지 않게). 저장은 server.py 가 PBKDF2 해시로만.
+final class AccountsWindow: NSWindowController, NSTableViewDataSource, NSTableViewDelegate {
+    struct Row { let id: String; let admin: Bool; let created: String; let sessions: Int }
+    let codeDir: String
+    let env: [String: String]
+    let address: () -> String?
+    var rows: [Row] = []
+    let table = NSTableView()
+    let info = NSTextField(wrappingLabelWithString: "")
+    let addr = NSTextField(labelWithString: "")
+    var pwBtn = NSButton(), outBtn = NSButton(), delBtn = NSButton()
+
+    init(codeDir: String, env: [String: String], address: @escaping () -> String?) {
+        self.codeDir = codeDir
+        self.env = env
+        self.address = address
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 400), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        w.title = "라포 웹 접속 계정"
+        w.isReleasedWhenClosed = false
+        super.init(window: w)
+        build()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func build() {
+        guard let v = window?.contentView else { return }
+        info.stringValue = "다른 PC·폰에서 라포 웹(http://이 맥 주소:8790)에 로그인할 아이디예요. 비밀번호는 이 맥에 해시로만 저장되고, 같은 Wi-Fi·Tailscale 에서만 접속돼요."
+        info.font = .systemFont(ofSize: 12)
+        info.textColor = .secondaryLabelColor
+        addr.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        addr.isSelectable = true
+
+        for (id, title, wd) in [("id", "아이디", 170.0), ("role", "권한", 80.0), ("created", "만든 날", 110.0), ("sessions", "로그인한 기기", 120.0)] {
+            let c = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
+            c.title = title
+            c.width = CGFloat(wd)
+            table.addTableColumn(c)
+        }
+        table.dataSource = self
+        table.delegate = self
+        table.usesAlternatingRowBackgroundColors = true
+        table.rowHeight = 24
+        table.target = self
+        table.doubleAction = #selector(changePassword)
+        let scroll = NSScrollView()
+        scroll.documentView = table
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+
+        let addBtn = NSButton(title: "계정 추가…", target: self, action: #selector(addUser))
+        addBtn.bezelColor = .controlAccentColor
+        addBtn.keyEquivalent = "\r"
+        pwBtn = NSButton(title: "비밀번호 바꾸기…", target: self, action: #selector(changePassword))
+        outBtn = NSButton(title: "모든 기기 로그아웃", target: self, action: #selector(logoutAll))
+        delBtn = NSButton(title: "지우기", target: self, action: #selector(deleteUser))
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let bar = NSStackView(views: [addBtn, pwBtn, outBtn, spacer, delBtn])
+        bar.spacing = 8
+
+        for x in [info, addr, scroll, bar] as [NSView] {
+            x.translatesAutoresizingMaskIntoConstraints = false
+            v.addSubview(x)
+        }
+        NSLayoutConstraint.activate([
+            info.topAnchor.constraint(equalTo: v.topAnchor, constant: 18),
+            info.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 20),
+            info.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -20),
+            addr.topAnchor.constraint(equalTo: info.bottomAnchor, constant: 10),
+            addr.leadingAnchor.constraint(equalTo: info.leadingAnchor),
+            addr.trailingAnchor.constraint(equalTo: info.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: addr.bottomAnchor, constant: 12),
+            scroll.leadingAnchor.constraint(equalTo: info.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: info.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: bar.topAnchor, constant: -14),
+            bar.leadingAnchor.constraint(equalTo: info.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: info.trailingAnchor),
+            bar.bottomAnchor.constraint(equalTo: v.bottomAnchor, constant: -18),
+        ])
+    }
+
+    func reload() {
+        if let a = address() { addr.stringValue = "접속 주소  \(a)" ; addr.textColor = .labelColor }
+        else { addr.stringValue = "서버가 꺼져 있어요 — 메뉴바 Rappo › '다른 기기에서 접속 허용'을 켜세요"; addr.textColor = .systemOrange }
+        let (code, out) = run(["users", "--json"])
+        rows = []
+        if code == 0, let d = out.data(using: .utf8),
+           let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let us = j["users"] as? [[String: Any]] {
+            rows = us.map { Row(id: $0["id"] as? String ?? "", admin: $0["admin"] as? Bool ?? false,
+                                created: $0["created"] as? String ?? "", sessions: $0["sessions"] as? Int ?? 0) }
+        }
+        table.reloadData()
+        selectionChanged()
+    }
+
+    // server.sh <명령> … — 비밀번호는 stdin 으로만
+    @discardableResult
+    func run(_ args: [String], stdin: String? = nil) -> (Int32, String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.arguments = [codeDir + "/server.sh"] + args
+        p.currentDirectoryURL = URL(fileURLWithPath: codeDir)
+        p.environment = ProcessInfo.processInfo.environment.merging(env) { $1 }
+        let out = Pipe(), inp = Pipe()
+        p.standardOutput = out
+        p.standardError = out
+        p.standardInput = inp
+        do { try p.run() } catch { return (1, error.localizedDescription) }
+        if let s = stdin { inp.fileHandleForWriting.write((s + "\n").data(using: .utf8)!) }
+        try? inp.fileHandleForWriting.close()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (p.terminationStatus, String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+    }
+
+    var selected: Row? { table.selectedRow >= 0 && table.selectedRow < rows.count ? rows[table.selectedRow] : nil }
+    func selectionChanged() { let on = selected != nil; pwBtn.isEnabled = on; outBtn.isEnabled = on; delBtn.isEnabled = on }
+    func tableViewSelectionDidChange(_ n: Notification) { selectionChanged() }
+    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+    func tableView(_ tv: NSTableView, viewFor col: NSTableColumn?, row: Int) -> NSView? {
+        let r = rows[row]
+        let t: String
+        switch col?.identifier.rawValue {
+        case "id": t = r.id
+        case "role": t = r.admin ? "관리자" : "사용자"
+        case "created": t = r.created
+        default: t = r.sessions == 0 ? "없음" : "\(r.sessions)곳"
+        }
+        let f = NSTextField(labelWithString: t)
+        if col?.identifier.rawValue == "id" { f.font = .systemFont(ofSize: 13, weight: .medium) }
+        if col?.identifier.rawValue != "id" { f.textColor = .secondaryLabelColor }
+        return f
+    }
+
+    // 아이디(새로 만들 때만) + 비밀번호 두 번
+    func askPassword(title: String, text: String, newId: Bool) -> (String, String)? {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        a.addButton(withTitle: "저장")
+        a.addButton(withTitle: "취소")
+        let idF = NSTextField(frame: NSRect(x: 0, y: 64, width: 280, height: 24))
+        idF.placeholderString = "아이디 (영문·숫자·._- 2~32자)"
+        let p1 = NSSecureTextField(frame: NSRect(x: 0, y: newId ? 32 : 32, width: 280, height: 24))
+        p1.placeholderString = "비밀번호 (8자 이상)"
+        let p2 = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        p2.placeholderString = "비밀번호 한 번 더"
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: newId ? 88 : 56))
+        if newId { box.addSubview(idF) }
+        box.addSubview(p1)
+        box.addSubview(p2)
+        a.accessoryView = box
+        a.window.initialFirstResponder = newId ? idF : p1
+        while true {
+            guard a.runModal() == .alertFirstButtonReturn else { return nil }
+            let id = idF.stringValue.trimmingCharacters(in: .whitespaces)
+            if newId && id.range(of: "^[A-Za-z0-9._-]{2,32}$", options: .regularExpression) == nil { a.informativeText = "아이디는 영문·숫자·._- 로 2~32자예요."; continue }
+            if p1.stringValue.count < 8 { a.informativeText = "비밀번호는 8자 이상으로 해 주세요."; continue }
+            if p1.stringValue != p2.stringValue { a.informativeText = "두 비밀번호가 달라요."; p2.stringValue = ""; continue }
+            if p1.stringValue.contains("\n") { a.informativeText = "비밀번호에 줄바꿈은 넣을 수 없어요."; continue }
+            return (id, p1.stringValue)
+        }
+    }
+
+    func report(_ r: (Int32, String), ok: String) {
+        if r.0 != 0 { tell("저장하지 못했어요", r.1.isEmpty ? "알 수 없는 오류 (\(r.0))" : r.1) }
+        else { tell(ok, "") }
+        reload()
+    }
+    func tell(_ title: String, _ text: String) {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        a.beginSheetModal(for: window!)
+    }
+
+    @objc func addUser() {
+        guard let (id, pw) = askPassword(title: "계정 추가", text: "다른 PC·폰에서 이 아이디와 비밀번호로 로그인해요." + (rows.isEmpty ? " 첫 계정은 관리자가 돼요." : ""), newId: true) else { return }
+        report(run(["adduser", id, "--stdin"], stdin: pw), ok: "\(id) 계정을 만들었어요")
+    }
+
+    @objc func changePassword() {
+        guard let r = selected, let (_, pw) = askPassword(title: "\(r.id) 비밀번호 바꾸기", text: "바꾸면 이 계정으로 로그인한 다른 기기는 모두 로그아웃돼요.", newId: false) else { return }
+        report(run(["passwd", r.id, "--stdin"], stdin: pw), ok: "\(r.id) 비밀번호를 바꿨어요")
+    }
+
+    @objc func logoutAll() {
+        guard let r = selected else { return }
+        report(run(["logout", r.id]), ok: "\(r.id) — 모든 기기에서 로그아웃했어요")
+    }
+
+    @objc func deleteUser() {
+        guard let r = selected else { return }
+        let a = NSAlert()
+        a.messageText = "\(r.id) 계정을 지울까요?"
+        a.informativeText = rows.count == 1 ? "마지막 계정이에요. 지우면 아무도 로그인할 수 없고, 이 맥 브라우저에서 첫 계정을 다시 만들어야 해요." : "이 계정으로 로그인한 기기는 모두 바로 끊겨요. 되돌릴 수 없어요."
+        a.alertStyle = .warning
+        a.addButton(withTitle: "지우기").hasDestructiveAction = true
+        a.addButton(withTitle: "취소")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        report(run(["deluser", r.id]), ok: "\(r.id) 계정을 지웠어요")
+    }
+}
+// END 계정 관리 창
 
 final class SettingsWindow: NSWindowController {
     let s: Settings
