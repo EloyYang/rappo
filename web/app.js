@@ -170,6 +170,8 @@ function login() {
   const pw = h('input', { type: 'password', placeholder: setup ? '비밀번호 (8자 이상)' : '비밀번호', autocomplete: setup ? 'new-password' : 'current-password', 'aria-label': '비밀번호' });
   const pw2 = setup ? h('input', { type: 'password', placeholder: '비밀번호 한 번 더', autocomplete: 'new-password', 'aria-label': '비밀번호 확인' }) : null;
   const canForm = !setup || me.local;
+  // 로그인 상태 유지 (자동 로그인) — 이 기기에서 마지막에 고른 값을 기억, 처음엔 켜짐
+  const keep = h('input', { type: 'checkbox', checked: localStorage.getItem('rappo-keep') !== '0', 'aria-label': '로그인 상태 유지' });
   const sub = setup
     ? (me.local ? '처음이에요. 이 서버에 접속할 관리자 계정을 만들어 주세요. 다른 기기에서는 이 아이디·비밀번호로 들어와요.'
                 : '아직 계정이 없어요. 메인 맥에서 http://127.0.0.1:8790 을 열어 계정을 먼저 만들어 주세요.')
@@ -180,9 +182,12 @@ function login() {
     canForm ? h('form', { onsubmit: async (e) => {
       e.preventDefault(); err.textContent = '';
       if (setup && pw.value !== pw2.value) { err.textContent = '두 비밀번호가 달라요'; return; }
-      try { await api(setup ? '/api/setup' : '/api/login', { method: 'POST', body: { id: id.value.trim(), pw: pw.value } }); await start(); }
+      try { localStorage.setItem('rappo-keep', keep.checked ? '1' : '0'); } catch (x2) { /* 사생활 모드 */ }
+      try { await api(setup ? '/api/setup' : '/api/login', { method: 'POST', body: { id: id.value.trim(), pw: pw.value, keep: keep.checked } }); await start(); }
       catch (x) { err.textContent = x.message; }
-    } }, id, pw, pw2, h('button', { cls: 'btn pri', type: 'submit' }, setup ? '계정 만들고 시작' : '로그인'), err) : null)));
+    } }, id, pw, pw2,
+      setup ? null : h('label', { cls: 'keep' }, keep, h('span', {}, '로그인 상태 유지'), h('span', { cls: 'm' }, '— 다음부터 자동으로 들어와요')),
+      h('button', { cls: 'btn pri', type: 'submit' }, setup ? '계정 만들고 시작' : '로그인'), err) : null)));
   if (canForm) id.focus();
 }
 
