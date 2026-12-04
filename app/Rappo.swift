@@ -257,11 +257,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var accountsWC: AccountsWindow?
 
     // MARK: 서버 모드 — 이 맥이 볼트를 들고, 다른 기기는 브라우저로 접속 (server.sh → server.py)
-    let serverItem = NSMenuItem(title: "다른 기기에서 접속 허용", action: #selector(toggleServer), keyEquivalent: "")
+    let serverMenuItem = NSMenuItem(title: "다른 기기 접속", action: nil, keyEquivalent: "")
+    let serverMenu = NSMenu()
+    let serverItem = NSMenuItem(title: "켜기", action: #selector(toggleServer), keyEquivalent: "")
     let serverAddrItem = NSMenuItem(title: "", action: #selector(copyServerAddress), keyEquivalent: "")
-    let serverOpenItem = NSMenuItem(title: "브라우저에서 라포 웹 열기", action: #selector(openServerPage), keyEquivalent: "")
-    let serverAccItem = NSMenuItem(title: "접속 계정 관리…", action: #selector(openAccounts), keyEquivalent: "")
-    let awakeItem = NSMenuItem(title: "잠자기 막기 (화면만 꺼짐)", action: #selector(toggleAwake), keyEquivalent: "")
+    let serverOpenItem = NSMenuItem(title: "웹 열기", action: #selector(openServerPage), keyEquivalent: "")
+    let serverAccItem = NSMenuItem(title: "계정…", action: #selector(openAccounts), keyEquivalent: "")
+    let awakeItem = NSMenuItem(title: "잠자기 막기", action: #selector(toggleAwake), keyEquivalent: "")
     let displayOffItem = NSMenuItem(title: "화면 끄기", action: #selector(displayOff), keyEquivalent: "")
     var awakeID: IOPMAssertionID = 0
     var bridgeTimer: Timer?
@@ -312,7 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setIcon(busy: false)
         // 아직 설치 전(config.sh 없음)이면 설치 창부터
         if !FileManager.default.fileExists(atPath: codeDir + "/config.sh") {
-            statusLine.title = "● 설치가 필요해요 — Rappo 를 다시 열면 설치 창이 떠요"
+            statusLine.title = "⚠️ 설치 필요 — Rappo 를 다시 여세요"
             openSetup()
             return
         }
@@ -352,7 +354,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func startServices() {
         // AI·보기만으로 설치한 맥: 녹음·카톡 정리와 캘린더 반영은 다른 맥이 한다 (겹치지 않게 여기서는 아무것도 돌리지 않음)
         if isViewer {
-            statusLine.title = "● AI·보기만 — 녹음·카톡 정리는 다른 맥에서 해요"
+            statusLine.title = "● AI·보기 전용"
             if setupWC == nil { viewerNotice() }
             return
         }
@@ -456,53 +458,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusLine.isEnabled = false
         menu.addItem(statusLine)
         menu.addItem(.separator())
-        add("지금 정리하기", #selector(runNow), "r")
-        add("옵시디언에서 라포 홈 열기", #selector(openDashboard), "d")
+        add("지금 정리", #selector(runNow), "r", icon: "arrow.clockwise")
+        add("라포 홈", #selector(openDashboard), "d", icon: "house")
         menu.addItem(.separator())
+        // 다른 기기 접속: 켜기 · 주소 복사 · 웹 열기 · 계정 은 하위 메뉴로
+        serverMenuItem.image = AppDelegate.symbol("antenna.radiowaves.left.and.right")
+        serverMenuItem.submenu = serverMenu
+        menu.addItem(serverMenuItem)
         serverItem.target = self
-        menu.addItem(serverItem)
-        serverAddrItem.target = self
-        serverAddrItem.isHidden = true
-        menu.addItem(serverAddrItem)
-        serverOpenItem.target = self
-        serverOpenItem.isHidden = true
-        menu.addItem(serverOpenItem)
-        serverRemoteItem.target = self
-        serverRemoteItem.isHidden = true
-        menu.addItem(serverRemoteItem)
-        serverAccItem.target = self
-        menu.addItem(serverAccItem)
+        serverMenu.addItem(serverItem)
+        serverMenu.addItem(.separator())
+        for (m, icon) in [(serverAddrItem, "house"), (serverRemoteItem, "globe"), (serverOpenItem, "safari"), (serverAccItem, "person.2")] {
+            m.target = self
+            m.image = AppDelegate.symbol(icon)
+            serverMenu.addItem(m)
+        }
         menu.addItem(.separator())
         awakeItem.target = self
-        awakeItem.toolTip = "컴퓨터는 자지 않고(정리·서버가 계속 돌고) 화면만 꺼질 수 있게 해요. 폰의 '맥 관리'에서도 켜고 끌 수 있어요."
+        awakeItem.image = AppDelegate.symbol("cup.and.saucer")
+        awakeItem.toolTip = "맥은 깨어 있고 화면만 꺼져요"
         menu.addItem(awakeItem)
         displayOffItem.target = self
+        displayOffItem.image = AppDelegate.symbol("moon")
         menu.addItem(displayOffItem)
         menu.addItem(.separator())
-        add("설정…", #selector(openSettings), ",")
-        add("Rappo 종료", #selector(quit), "q")
+        add("설정", #selector(openSettings), ",", icon: "gearshape")
+        add("종료", #selector(quit), "q", icon: "power")
         item.menu = menu
+        refreshServerMenu()
         updateStatus()
+    }
+
+    // 메뉴·설정창에 쓰는 SF Symbol (없으면 nil — 글만 보임)
+    static func symbol(_ name: String, size: CGFloat = 13) -> NSImage? {
+        NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: size, weight: .regular))
     }
 
     // 메뉴 맨 위 한 줄: 지금 상태 · 마지막 정리 시각
     var lastRun = ""
     var lastError = false
     func updateStatus(_ now: String? = nil) {
-        let state = now ?? (running != nil ? "정리 중…" : "대기 중")
+        let state = now ?? (running != nil ? "정리 중…" : "대기")
         var t = "● " + state
-        if s.kakaoOn && !hasFullDiskAccess { t = "⚠️ 전체 디스크 접근 권한 필요 (카톡을 못 읽어요)" }
+        if s.kakaoOn && !hasFullDiskAccess { t = "⚠️ 권한 필요 — 카톡 못 읽음" }
         if s.runMode != 0 && running == nil {
-            t += s.inWindow() ? " (몰아서 정리하는 시간)" : (deferredWork ? " · \(s.winStart)시에 몰아서 정리 예정" : "")
+            t += s.inWindow() ? " · 정리 시간" : (deferredWork ? " · 🌙 \(s.winStart)시에 정리" : "")
         }
-        if running == nil, let why = busyNow, busyArgs != nil { t = "● 컴퓨터가 바빠서 정리를 미뤘어요 (\(why))" }
-        if !lastRun.isEmpty { t += " · 마지막 정리 " + lastRun + (lastError ? " (문제 있음)" : "") }
+        if running == nil, let why = busyNow, busyArgs != nil { t = "⏸ 바빠서 미룸 (\(why))" }
+        if !lastRun.isEmpty { t += " · \(lastRun) 정리함" + (lastError ? " ⚠️" : "") }
         statusLine.title = t
+        statusLine.toolTip = lastError ? "마지막 정리에 문제가 있었어요 — 설정 › 로그 에서 확인" : nil
     }
 
-    func add(_ title: String, _ sel: Selector, _ key: String) {
+    func add(_ title: String, _ sel: Selector, _ key: String, icon: String? = nil) {
         let m = NSMenuItem(title: title, action: sel, keyEquivalent: key)
         m.target = self
+        if let i = icon { m.image = AppDelegate.symbol(i) }
         menu.addItem(m)
     }
 
@@ -998,24 +1010,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func refreshServerMenu() {
         let on = server?.isRunning == true
         serverItem.state = on ? .on : .off
+        serverMenuItem.state = on ? .on : .off
         serverAddrItem.isHidden = !on
         serverOpenItem.isHidden = !on
         serverRemoteItem.isHidden = !on
         if on {
             // 밖에서(와이파이 밖, LTE·5G·다른 곳 와이파이): Tailscale 주소. 없으면 설정 안내
             if let ts = AppDelegate.tailscaleAddress() {
-                serverRemoteItem.title = "    밖에서  http://\(ts):\(serverPort)  — Tailscale · 눌러서 복사"
-                serverRemoteItem.toolTip = "폰·다른 PC 에도 Tailscale 을 켜 두면 와이파이 밖(LTE·5G·다른 곳)에서도 이 주소로 접속해요. 집에서도 그대로 돼요."
+                serverRemoteItem.title = "밖   \(ts):\(serverPort)"
+                serverRemoteItem.toolTip = "눌러서 복사 · Tailscale 로 와이파이 밖에서도 접속"
                 serverRemoteItem.representedObject = "http://\(ts):\(serverPort)"
             } else {
-                serverRemoteItem.title = "    와이파이 밖에서도 쓰기 (Tailscale 설정)…"
-                serverRemoteItem.toolTip = "공유기 포트를 열지 않고, 내 기기끼리만 암호화로 이어 주는 Tailscale 을 씁니다."
+                serverRemoteItem.title = "밖에서도 쓰기…"
+                serverRemoteItem.toolTip = "Tailscale 설정 안내"
                 serverRemoteItem.representedObject = nil
             }
-            let addr = AppDelegate.lanAddresses().first(where: { !$0.hasPrefix("100.") }).map { "http://\($0):\(serverPort)" } ?? "http://127.0.0.1:\(serverPort)"
-            serverAddrItem.title = "    \(addr)  — 눌러서 주소 복사"
-            serverAddrItem.toolTip = "같은 Wi-Fi(또는 Tailscale)의 다른 맥·아이패드·폰 브라우저에서 이 주소를 열고, 아이디·비밀번호로 로그인해요."
-            serverAddrItem.representedObject = addr
+            let ip = AppDelegate.lanAddresses().first(where: { !$0.hasPrefix("100.") }) ?? "127.0.0.1"
+            serverAddrItem.title = "집   \(ip):\(serverPort)"
+            serverAddrItem.toolTip = "눌러서 복사 · 같은 와이파이에서 접속"
+            serverAddrItem.representedObject = "http://\(ip):\(serverPort)"
         }
     }
 
@@ -1396,7 +1409,7 @@ final class AccountsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
 
     func build() {
         guard let v = window?.contentView else { return }
-        info.stringValue = "다른 PC·폰에서 라포 웹(http://이 맥 주소:8790)에 로그인할 아이디·비밀번호예요. 비밀번호는 이 맥에 해시로만 저장돼요. 첫 계정은 관리자(폰에서 맥 관리 가능)가 돼요."
+        info.stringValue = "다른 기기에서 로그인할 계정이에요. 첫 계정은 관리자예요."
         info.font = .systemFont(ofSize: 12)
         info.textColor = .secondaryLabelColor
         addr.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -1419,11 +1432,11 @@ final class AccountsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
 
-        let addBtn = NSButton(title: "계정 추가…", target: self, action: #selector(addUser))
+        let addBtn = NSButton(title: "＋ 계정", target: self, action: #selector(addUser))
         addBtn.bezelColor = .controlAccentColor
         addBtn.keyEquivalent = "\r"
-        pwBtn = NSButton(title: "비밀번호 바꾸기…", target: self, action: #selector(changePassword))
-        outBtn = NSButton(title: "모든 기기 로그아웃", target: self, action: #selector(logoutAll))
+        pwBtn = NSButton(title: "비밀번호", target: self, action: #selector(changePassword))
+        outBtn = NSButton(title: "모두 로그아웃", target: self, action: #selector(logoutAll))
         delBtn = NSButton(title: "지우기", target: self, action: #selector(deleteUser))
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
@@ -1453,7 +1466,7 @@ final class AccountsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
 
     func reload() {
         if let a = address() { addr.stringValue = "접속 주소  \(a)" ; addr.textColor = .labelColor }
-        else { addr.stringValue = "서버가 꺼져 있어요 — 메뉴바 Rappo › '다른 기기에서 접속 허용'을 켜세요"; addr.textColor = .systemOrange }
+        else { addr.stringValue = "서버 꺼짐 — 메뉴 › 다른 기기 접속 › 켜기"; addr.textColor = .systemOrange }
         let (code, out) = run(["users", "--json"])
         rows = []
         if code == 0, let d = out.data(using: .utf8),
@@ -1582,47 +1595,52 @@ final class SettingsWindow: NSWindowController {
 
     // 일반
     let recordField = SettingsWindow.pathLabel()
-    let skipOldCheck = NSButton(checkboxWithTitle: "이 시각 이전 녹취는 건너뛰기", target: nil, action: nil)
+    let skipOldCheck = NSSwitch()
     let sincePicker = NSDatePicker()
-    let summaryCheck = NSButton(checkboxWithTitle: "통화 요약 만들기 (요약 · 할 일 · 정한 일정)", target: nil, action: nil)
+    let summaryCheck = NSSwitch()
     // AI·캘린더
     let aiPopup = NSPopUpButton()
     let modelField = NSTextField()
-    let aiState = SettingsWindow.note("")
-    let calCheck = NSButton(checkboxWithTitle: "챙길 날과 대화에서 정한 일정을 캘린더에 넣기", target: nil, action: nil)
+    let aiState = SettingsWindow.state()
+    let calCheck = NSSwitch()
     let calPopup = NSPopUpButton()
-    let calState = SettingsWindow.note("")
+    let calState = SettingsWindow.state()
     let vaultField = SettingsWindow.pathLabel()
-    let obsidianState = SettingsWindow.note("")
-    let loginCheck = NSButton(checkboxWithTitle: "로그인하면 Rappo 자동 실행", target: nil, action: nil)
+    let obsidianState = SettingsWindow.state()
+    let loginCheck = NSSwitch()
     let fdaState = NSTextField(labelWithString: "")
-    let runPopup = NSPopUpButton()
+    let runSeg = NSSegmentedControl(labels: ["바로", "AI만 몰아서", "모두 몰아서"], trackingMode: .selectOne, target: nil, action: nil)
+    let dayBar = DayBar()
+    var timeRow = NSView()
     let startPopup = NSPopUpButton()
     let endPopup = NSPopUpButton()
     let runNote = SettingsWindow.note("")
     // 카카오톡
-    let kakaoCheck = NSButton(checkboxWithTitle: "카카오톡 대화 가져오기", target: nil, action: nil)
+    let kakaoCheck = NSSwitch()
     let modePopup = NSPopUpButton()
     let intervalField = SettingsWindow.numField()
     let meField = NSTextField()
     // 바쁘면 미루기 · 잠자기 막기 · 웹·폰 접속
-    let busyCheck = NSButton(checkboxWithTitle: "게임 등으로 컴퓨터가 바쁘면 자동 정리를 미루기", target: nil, action: nil)
+    let busyCheck = NSSwitch()
     let busyCpuPopup = NSPopUpButton()
     let busyGpuPopup = NSPopUpButton()
-    let awakeCheck = NSButton(checkboxWithTitle: "잠자기 막기 — 컴퓨터는 깨어 있고 화면만 꺼지게", target: nil, action: nil)
-    let serverCheck = NSButton(checkboxWithTitle: "다른 기기에서 접속 허용 (라포 웹 · 안드로이드 앱)", target: nil, action: nil)
-    let hotkeyCheck = NSButton(checkboxWithTitle: "단축키로 화면 끄기", target: nil, action: nil)
+    let awakeCheck = NSSwitch()
+    let serverCheck = NSSwitch()
+    let hotkeyCheck = NSSwitch()
     let hotkeyBtn = NSButton(title: "⌥L", target: nil, action: nil)
     let hotkeyState = SettingsWindow.note("")
     var hotkeyMonitor: Any?
-    let serverAddr = NSTextField(wrappingLabelWithString: "")
+    let homeAddr = SettingsWindow.mono(), remoteAddr = SettingsWindow.mono()
+    var homeRow = NSView(), remoteRow = NSView()
+    var remoteCopy = NSButton(), remoteSetup = NSButton()
+    var fdaBtn = NSButton(), obsBtn = NSButton(), calAllowBtn = NSButton(), smsBtn = NSButton()
+    let pollUnit = NSTextField(labelWithString: "분"), intervalUnit = NSTextField(labelWithString: "분")
     var accounts: AccountsWindow?
     static let cpuSteps = [30, 40, 50, 60, 70, 80, 90], gpuSteps = [20, 30, 40, 50, 60, 70, 80]
     // 녹취 확인 · 카톡 내보내기
     let recordPopup = NSPopUpButton()
     let pollField = SettingsWindow.numField()
     let kakaoField = SettingsWindow.pathLabel()
-    let watchState = SettingsWindow.note("")
 
     init(settings: Settings, app: AppDelegate) {
         s = settings
@@ -1642,7 +1660,7 @@ final class SettingsWindow: NSWindowController {
         let f = NSTextField(labelWithString: "")
         f.lineBreakMode = .byTruncatingMiddle
         f.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        f.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        f.widthAnchor.constraint(equalToConstant: 250).isActive = true
         return f
     }
     static func numField() -> NSTextField {
@@ -1710,110 +1728,250 @@ final class SettingsWindow: NSWindowController {
         ])
         return sc
     }
-    let smsState = SettingsWindow.note("")
+    let smsState = SettingsWindow.state()
     func gap(_ h: CGFloat = 6) -> NSView { let v = NSView(); v.heightAnchor.constraint(equalToConstant: h).isActive = true; return v }
 
-    // MARK: 화면
+    // MARK: 화면 — 줄마다 [색 아이콘] 이름 ⓘ ······ [조작]. 긴 설명은 ⓘ 안에
+    static let lineWidth: CGFloat = 540
+    static func state() -> NSTextField {
+        let f = NSTextField(labelWithString: "")
+        f.font = .systemFont(ofSize: 12)
+        f.textColor = .secondaryLabelColor
+        f.lineBreakMode = .byTruncatingTail
+        return f
+    }
+    static func mono() -> NSTextField {
+        let f = NSTextField(labelWithString: "")
+        f.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        f.isSelectable = true
+        return f
+    }
+    // 시스템 설정처럼 색 칸 안의 흰 아이콘
+    static func tile(_ symbol: String, _ color: NSColor) -> NSView {
+        let v = NSView()
+        v.wantsLayer = true
+        v.layer?.backgroundColor = color.cgColor
+        v.layer?.cornerRadius = 6
+        let iv = NSImageView()
+        iv.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        iv.symbolConfiguration = .init(pointSize: 12, weight: .semibold)
+        iv.contentTintColor = .white
+        for x in [v, iv] { x.translatesAutoresizingMaskIntoConstraints = false }
+        v.addSubview(iv)
+        NSLayoutConstraint.activate([
+            v.widthAnchor.constraint(equalToConstant: 24), v.heightAnchor.constraint(equalToConstant: 24),
+            iv.centerXAnchor.constraint(equalTo: v.centerXAnchor), iv.centerYAnchor.constraint(equalTo: v.centerYAnchor),
+        ])
+        return v
+    }
+    // 하위 줄 앞의 작은 회색 아이콘 (색 칸과 같은 폭)
+    static func glyph(_ symbol: String) -> NSView {
+        let iv = NSImageView()
+        iv.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        iv.symbolConfiguration = .init(pointSize: 12, weight: .regular)
+        iv.contentTintColor = .secondaryLabelColor
+        iv.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        return iv
+    }
+    func iconButton(_ symbol: String, _ tip: String, _ sel: Selector) -> NSButton {
+        let b = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: tip) ?? NSImage(), target: self, action: sel)
+        b.isBordered = false
+        b.contentTintColor = .secondaryLabelColor
+        b.toolTip = tip
+        return b
+    }
+    // ⓘ: 올리면 설명, 누르면 작은 말풍선
+    func infoButton(_ tip: String) -> NSButton {
+        let b = iconButton("info.circle", tip, #selector(showInfo(_:)))
+        b.contentTintColor = .tertiaryLabelColor
+        return b
+    }
+    @objc func showInfo(_ b: NSButton) {
+        let t = NSTextField(wrappingLabelWithString: b.toolTip ?? "")
+        t.font = .systemFont(ofSize: 12)
+        t.preferredMaxLayoutWidth = 280
+        let st = NSStackView(views: [t])
+        st.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        let vc = NSViewController()
+        vc.view = st
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.contentViewController = vc
+        pop.show(relativeTo: b.bounds, of: b, preferredEdge: .maxY)
+    }
+    func line(_ icon: NSView?, _ title: String, info: String? = nil, indent: Bool = false, _ right: [NSView]) -> NSStackView {
+        let name = NSTextField(labelWithString: title)
+        if indent { name.textColor = .secondaryLabelColor }
+        var left: [NSView] = []
+        if let i = icon { left.append(i) }
+        else if indent { let sp = NSView(); sp.widthAnchor.constraint(equalToConstant: 24).isActive = true; left.append(sp) }
+        left.append(name)
+        if let t = info { left.append(infoButton(t)) }
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        spacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        let r = NSStackView(views: left + [spacer] + right)
+        r.spacing = 8
+        r.alignment = .centerY
+        r.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
+        r.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
+        return r
+    }
+    // 하위 줄의 아무 보기 (아이콘 폭만큼 들여서)
+    func indented(_ v: NSView) -> NSStackView {
+        let r = NSStackView(views: [v])
+        r.edgeInsets = NSEdgeInsets(top: 2, left: 42, bottom: 4, right: 10)
+        return r
+    }
+    // 줄 묶음: 둥근 칸 + 줄 사이 얇은 선
+    func card(_ rows: [NSView]) -> NSView {
+        let box = NSBox()
+        box.boxType = .custom
+        box.titlePosition = .noTitle
+        box.cornerRadius = 10
+        box.borderWidth = 0.5
+        box.borderColor = .separatorColor
+        box.fillColor = NSColor.labelColor.withAlphaComponent(0.035)
+        box.contentViewMargins = .zero
+        var items: [NSView] = []
+        for (i, r) in rows.enumerated() {
+            if i > 0 { let sep = NSBox(); sep.boxType = .separator; items.append(sep) }
+            items.append(r)
+        }
+        let st = NSStackView(views: items)
+        st.orientation = .vertical
+        st.alignment = .leading
+        st.spacing = 0
+        st.edgeInsets = NSEdgeInsets(top: 2, left: 0, bottom: 2, right: 0)
+        st.translatesAutoresizingMaskIntoConstraints = false
+        box.contentView?.addSubview(st)
+        let cv = box.contentView!
+        NSLayoutConstraint.activate([
+            st.topAnchor.constraint(equalTo: cv.topAnchor), st.bottomAnchor.constraint(equalTo: cv.bottomAnchor),
+            st.leadingAnchor.constraint(equalTo: cv.leadingAnchor), st.trailingAnchor.constraint(equalTo: cv.trailingAnchor),
+            box.widthAnchor.constraint(equalToConstant: SettingsWindow.lineWidth),
+        ])
+        for x in items { x.widthAnchor.constraint(equalTo: st.widthAnchor).isActive = true }
+        return box
+    }
+
     func build() {
-        for c in [skipOldCheck, summaryCheck, loginCheck, kakaoCheck, calCheck] { c.target = self; c.action = #selector(changed) }
-        runPopup.addItems(withTitles: ["실시간 (들어오면 바로)", "받아 적기는 바로 · AI 정리는 정해진 시간에", "정해진 시간에 모두 몰아서"])
+        for c in [skipOldCheck, summaryCheck, loginCheck, kakaoCheck, calCheck, busyCheck] { c.target = self; c.action = #selector(changed) }
+        for c in [skipOldCheck, summaryCheck, loginCheck, kakaoCheck, calCheck, busyCheck, awakeCheck, serverCheck, hotkeyCheck] { c.controlSize = .small }
+        runSeg.target = self; runSeg.action = #selector(changed)
         for p in [startPopup, endPopup] { p.addItems(withTitles: (0..<24).map { "\($0)시" }) }
-        for p in [runPopup, startPopup, endPopup] { p.target = self; p.action = #selector(changed) }
-        aiPopup.addItems(withTitles: ["자동 (로컬 모델이 켜져 있으면 로컬)", "로컬 모델 (Ollama)", "Claude Code"])
+        for p in [startPopup, endPopup] { p.target = self; p.action = #selector(changed) }
+        aiPopup.addItems(withTitles: ["자동", "로컬 (Ollama)", "Claude Code"])
         aiPopup.target = self; aiPopup.action = #selector(changed)
-        modelField.placeholderString = "자동 (MLX Qwen3.5-4B)"
-        modelField.widthAnchor.constraint(equalToConstant: 180).isActive = true
+        modelField.placeholderString = "자동 (Qwen3.5-4B)"
+        modelField.widthAnchor.constraint(equalToConstant: 160).isActive = true
         modelField.target = self; modelField.action = #selector(changed)
         calPopup.target = self; calPopup.action = #selector(changed)
-        calPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 260).isActive = true
+        calPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 220).isActive = true
         sincePicker.datePickerStyle = .textFieldAndStepper
         sincePicker.datePickerElements = [.yearMonthDay, .hourMinute]
         sincePicker.target = self; sincePicker.action = #selector(changed)
-        modePopup.addItems(withTitles: ["새 대화가 오면 바로 (권장)", "정해진 간격마다", "둘 다"])
+        modePopup.addItems(withTitles: ["새 대화 오면 바로", "간격마다", "둘 다"])
         modePopup.target = self; modePopup.action = #selector(changed)
-        recordPopup.addItems(withTitles: ["자동 (권장)", "새 파일이 생기면 바로", "정해진 간격마다 확인", "둘 다"])
+        recordPopup.addItems(withTitles: ["자동", "새 파일 생기면 바로", "간격마다 확인", "둘 다"])
         recordPopup.target = self; recordPopup.action = #selector(changed)
         for f in [intervalField, pollField] { f.target = self; f.action = #selector(changed) }
-        meField.placeholderString = "비우면 자동으로 찾아요 (예: 홍길동, 길동)"
-        meField.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        meField.placeholderString = "비우면 자동 (예: 홍길동)"
+        meField.widthAnchor.constraint(equalToConstant: 200).isActive = true
         meField.target = self; meField.action = #selector(changed)
 
-        busyCheck.target = self; busyCheck.action = #selector(changed)
         busyCpuPopup.addItems(withTitles: SettingsWindow.cpuSteps.map { "CPU \($0)%" })
         busyGpuPopup.addItems(withTitles: SettingsWindow.gpuSteps.map { "GPU \($0)%" })
         for p in [busyCpuPopup, busyGpuPopup] { p.target = self; p.action = #selector(changed) }
         awakeCheck.target = self; awakeCheck.action = #selector(toggleAwake)
         hotkeyCheck.target = self; hotkeyCheck.action = #selector(toggleHotkey)
         hotkeyBtn.target = self; hotkeyBtn.action = #selector(recordHotkey); hotkeyBtn.bezelStyle = .rounded
-        hotkeyBtn.toolTip = "누른 뒤 쓰고 싶은 키 조합을 누르세요 (⌘·⌥·⌃ 중 하나와 함께). esc 는 취소"
-        hotkeyBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 90).isActive = true
+        hotkeyBtn.toolTip = "누르고 새 키 조합을 누르세요"
+        hotkeyBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 70).isActive = true
         serverCheck.target = self; serverCheck.action = #selector(toggleServer)
-        serverAddr.font = .systemFont(ofSize: 12)
-        serverAddr.isSelectable = true
-        serverAddr.preferredMaxLayoutWidth = 500
         let label = { (t: String) in NSTextField(labelWithString: t) }
+        fdaBtn = button("열기", #selector(openPrivacy))
+        obsBtn = button("설치", #selector(installObsidian))
+        calAllowBtn = button("접근 허용", #selector(allowCalendar))
+        smsBtn = button("열기", #selector(openSms))
+        remoteCopy = iconButton("doc.on.doc", "복사", #selector(copyRemote))
+        remoteSetup = button("설정…", #selector(setupRemote))
+        dayBar.translatesAutoresizingMaskIntoConstraints = false
+        dayBar.widthAnchor.constraint(equalToConstant: SettingsWindow.lineWidth - 52).isActive = true
+        dayBar.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        runNote.preferredMaxLayoutWidth = SettingsWindow.lineWidth - 52
+        hotkeyState.isHidden = true
 
-        // 1. 기본: 앱 · 노트를 넣는 곳(옵시디언 · 캘린더)
+        // 1. 기본
         let basic = scrollPage([
-            header("앱"),
-            loginCheck,
-            row([label("전체 디스크 접근 권한"), fdaState, button("시스템 설정 열기", #selector(openPrivacy))]),
-            SettingsWindow.note("카카오톡·메일·네트워크 드라이브의 녹취를 읽으려면 필요해요. 시스템 설정 목록에 Rappo 를 추가해 켜 주세요."),
-            awakeCheck,
-            SettingsWindow.note("정리와 접속 서버가 밤새 돌 수 있게 맥은 깨어 두고, 화면은 평소처럼 꺼져요."),
-            row([hotkeyCheck, hotkeyBtn, button("기본값 (⌥L)", #selector(resetHotkey))]),
+            card([
+                line(SettingsWindow.tile("power", .systemGreen), "로그인 시 실행", [loginCheck]),
+                line(SettingsWindow.tile("lock.fill", .systemOrange), "디스크 접근",
+                     info: "카톡·메일·NAS 녹취를 읽으려면 필요해요. 시스템 설정 › 전체 디스크 접근 권한에 Rappo 를 추가해 켜 주세요.",
+                     [fdaState, fdaBtn]),
+                line(SettingsWindow.tile("cup.and.saucer.fill", .systemBrown), "잠자기 막기",
+                     info: "정리·접속 서버가 밤새 돌도록 맥은 깨어 두고, 화면만 꺼져요.", [awakeCheck]),
+                line(SettingsWindow.tile("moon.fill", .systemIndigo), "화면 끄기 단축키",
+                     info: "어느 앱에서든 누르면 화면이 꺼져요. 키 단추를 누르고 새 조합(⌘·⌥·⌃ + 키)을 누르면 바뀌어요. ⌥ 조합이면 그 키로 치던 특수문자는 입력되지 않아요.",
+                     [hotkeyBtn, iconButton("arrow.counterclockwise", "기본값 (⌥L)", #selector(resetHotkey)), hotkeyCheck]),
+            ]),
             hotkeyState,
-            gap(),
-            header("옵시디언"),
-            row([label("볼트"), vaultField, button("변경…", #selector(pickVault))]),
-            row([button("옵시디언에 설치·업데이트", #selector(installObsidian)), button("대시보드 열기", #selector(openDashboard))]),
-            obsidianState,
-            gap(),
-            header("캘린더"),
-            calCheck,
-            row([label("넣을 캘린더"), calPopup, button("접근 허용", #selector(allowCalendar))]),
-            calState,
-            SettingsWindow.note("구글 캘린더는 시스템 설정 › 인터넷 계정에 Google 계정을 추가하면 목록에 나타나요."),
+            card([
+                line(SettingsWindow.tile("books.vertical.fill", .systemPurple), "옵시디언", [obsidianState, obsBtn, button("열기", #selector(openDashboard))]),
+                line(nil, "볼트", indent: true, [vaultField, button("변경", #selector(pickVault))]),
+            ]),
+            card([
+                line(SettingsWindow.tile("calendar", .systemRed), "캘린더에 일정 넣기",
+                     info: "챙길 날과 대화에서 정한 일정을 넣어요. 구글 캘린더는 시스템 설정 › 인터넷 계정에 Google 계정을 추가하면 목록에 보여요.",
+                     [calState, calCheck]),
+                line(nil, "캘린더", indent: true, [calAllowBtn, calPopup]),
+            ]),
         ])
-        // 2. 가져오기: 통화 녹취 · 카카오톡 · 문자 · 메일
+        // 2. 가져오기
         let sources = scrollPage([
-            header("📞 통화 녹취"),
-            row([label("폴더"), recordField, button("변경…", #selector(pickRecord)), button("열기", #selector(openRecord))]),
-            row([skipOldCheck, sincePicker]),
-            row([label("새 녹취 확인"), recordPopup, label("간격"), pollField, label("분")]),
-            watchState,
-            row([button("내 목소리 등록…", #selector(enroll))]),
-            SettingsWindow.note("내 목소리만 녹음된 파일(10초 이상)을 등록하면 전사문에서 ‘나’와 상대를 구분해요. 나스 폴더는 자동이면 정해진 간격마다 확인해요."),
-            gap(),
-            header("💬 카카오톡"),
-            kakaoCheck,
-            row([label("가져오는 때"), modePopup, label("간격"), intervalField, label("분")]),
-            row([label("내 카톡 이름"), meField]),
-            row([label("내보내기 파일 폴더 (선택)"), kakaoField, button("변경…", #selector(pickKakao))]),
-            SettingsWindow.note("카카오톡 맥 앱 대화는 자동으로 읽어요. ‘대화 내보내기’ 파일은 위 폴더에 넣으면 함께 정리해요."),
-            gap(),
-            header("✉️ 문자 · 메일"),
-            row([smsState, button("열기", #selector(openSms))]),
-            SettingsWindow.note("문자: 녹취 폴더 옆 ‘문자’·‘메시지’·‘메세지’ 폴더의 갤럭시 문자 백업(SMS Backup & Restore)에서 가장 최근 파일을 읽어요.\n메일: 맥 메일 앱에 넣은 계정(Gmail·네이버 등)의 최근 7일 메일을 읽어요. 따로 켤 것은 없어요."),
+            card([
+                line(SettingsWindow.tile("phone.fill", .systemTeal), "통화 녹취", [recordPopup, pollField, pollUnit]),
+                line(nil, "폴더", indent: true, [recordField, button("변경", #selector(pickRecord)), button("열기", #selector(openRecord))]),
+                line(nil, "이 때 이전은 건너뛰기", indent: true, [sincePicker, skipOldCheck]),
+                line(nil, "내 목소리", info: "내 목소리만 녹음된 파일(10초 이상)을 등록하면 전사문에서 ‘나’와 상대를 구분해요.",
+                     indent: true, [button("등록…", #selector(enroll))]),
+            ]),
+            card([
+                line(SettingsWindow.tile("message.fill", .systemYellow), "카카오톡", info: "맥 카톡 앱의 대화를 자동으로 읽어요.", [kakaoCheck]),
+                line(nil, "가져오기", indent: true, [modePopup, intervalField, intervalUnit]),
+                line(nil, "내 이름", indent: true, [meField]),
+                line(nil, "내보내기 폴더", info: "카톡 ‘대화 내보내기’ 파일을 이 폴더에 넣으면 함께 정리해요. 없어도 돼요.",
+                     indent: true, [kakaoField, button("변경", #selector(pickKakao))]),
+            ]),
+            card([
+                line(SettingsWindow.tile("envelope.fill", .systemBlue), "문자 · 메일",
+                     info: "문자: 녹취 폴더 옆 ‘문자’ 폴더의 갤럭시 백업(SMS Backup & Restore) 최신 파일을 읽어요.\n메일: 맥 메일 앱 계정의 최근 7일 메일을 읽어요. 따로 켤 것은 없어요.",
+                     [smsState, smsBtn]),
+            ]),
         ])
-        // 3. 정리·AI: 언제 · 어떤 AI · 바쁠 때
+        // 3. 정리·AI
+        timeRow = line(nil, "시간", indent: true, [startPopup, label("~"), endPopup])
+        let barStack = NSStackView(views: [dayBar, runNote])
+        barStack.orientation = .vertical; barStack.alignment = .leading; barStack.spacing = 2
         let ai = scrollPage([
-            header("정리 시간"),
-            row([runPopup]),
-            row([label("정해진 시간"), startPopup, label("부터"), endPopup, label("까지")]),
-            runNote,
-            gap(),
-            header("요약 AI"),
-            summaryCheck,
-            row([label("사용할 AI"), aiPopup]),
-            row([label("로컬 모델"), modelField, button("빈 요약 채우기", #selector(resummarize))]),
-            aiState,
-            gap(),
-            header("컴퓨터가 바쁠 때"),
-            busyCheck,
-            row([label("기준"), busyCpuPopup, busyGpuPopup, label("넘으면 (1분 평균)")]),
-            SettingsWindow.note("메모리가 부족할 때도 미뤄요. 2분마다 다시 보고, 직접 누른 ‘지금 정리하기’는 바로 해요."),
+            card([
+                line(SettingsWindow.tile("clock.fill", .systemBlue), "정리 시간",
+                     info: "몰아서 하면 낮에 맥이 가벼워요. 그 시간에 맥이 깨어 있어야 해요. ‘지금 정리’는 언제든 바로 해요.", [runSeg]),
+                timeRow,
+                indented(barStack),
+            ]),
+            card([
+                line(SettingsWindow.tile("sparkles", .systemPurple), "통화 요약", info: "통화마다 요약 · 할 일 · 정한 일정을 만들어요.", [summaryCheck]),
+                line(SettingsWindow.tile("cpu", .systemGray), "AI", [aiState, aiPopup]),
+                line(nil, "로컬 모델", indent: true, [modelField, button("빈 요약 채우기", #selector(resummarize))]),
+            ]),
+            card([
+                line(SettingsWindow.tile("gamecontroller.fill", .systemOrange), "바쁠 땐 미루기",
+                     info: "게임 등으로 CPU·GPU 가 1분 평균 이 값을 넘거나 메모리가 부족하면 자동 정리를 미루고 2분마다 다시 봐요. ‘지금 정리’는 바로 해요.",
+                     [busyCpuPopup, busyGpuPopup, busyCheck]),
+            ]),
         ])
+        // 4. 접속
         let acc = AccountsWindow(codeDir: app?.serverDir ?? "", env: app?.serverEnv ?? [:]) { [weak self] in self?.app?.serverAddressLine() }
         accounts = acc
         acc.addr.isHidden = true          // 주소는 위에서 이미 보여 줌
@@ -1822,23 +1980,33 @@ final class SettingsWindow: NSWindowController {
         acc.window!.orderOut(nil)
         accView.translatesAutoresizingMaskIntoConstraints = false
         accView.heightAnchor.constraint(equalToConstant: 330).isActive = true
-        accView.widthAnchor.constraint(equalToConstant: 572).isActive = true
+        accView.widthAnchor.constraint(equalToConstant: SettingsWindow.lineWidth + 40).isActive = true
+        homeRow = line(SettingsWindow.glyph("house"), "집", [homeAddr, iconButton("doc.on.doc", "복사", #selector(copyHome))])
+        remoteRow = line(SettingsWindow.glyph("globe"), "밖", info: "Tailscale 로 와이파이 밖(LTE·5G)에서도 이 주소로 접속해요. 공유기 포트는 열지 마세요.",
+                         [remoteAddr, remoteCopy, remoteSetup])
         let web = page([
-            serverCheck,
-            serverAddr,
-            SettingsWindow.note("같은 와이파이에서는 위 주소를, 밖에서는 WireGuard 나 Tailscale 로 집 네트워크에 붙은 뒤 같은 주소를 열어요. 공유기 포트는 열지 마세요."),
+            card([
+                line(SettingsWindow.tile("antenna.radiowaves.left.and.right", .systemBlue), "다른 기기 접속",
+                     info: "라포 웹·안드로이드 앱에서 이 맥에 접속해요. 아래 계정으로 로그인해요.", [serverCheck]),
+                homeRow,
+                remoteRow,
+            ]),
             gap(2),
-            header("로그인 아이디 · 비밀번호"),
+            header("계정"),
             accView,
         ])
 
         let tabs = NSTabView()
-        for (t, v) in [("기본", basic), ("가져오기", sources), ("정리·AI", ai), ("웹·폰 접속", web)] {
+        for (t, v) in [("기본", basic), ("가져오기", sources), ("정리·AI", ai), ("접속", web)] {
             let it = NSTabViewItem(identifier: t); it.label = t; it.view = v; tabs.addTabViewItem(it)
         }
         // 아래 줄: 어느 탭에서나 쓰는 것
         let spacer = NSView(); spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let foot = NSStackView(views: [button("지금 정리하기", #selector(runNow)), button("로그 보기", #selector(openLog)), spacer, button("모든 설정을 처음 값으로", #selector(resetDefaults))])
+        let iconed = { (t: String, sym: String, sel: Selector) -> NSButton in
+            let b = self.button(t, sel); b.image = AppDelegate.symbol(sym, size: 12); b.imagePosition = .imageLeading; return b
+        }
+        let foot = NSStackView(views: [iconed("지금 정리", "arrow.clockwise", #selector(runNow)), iconed("로그", "doc.text", #selector(openLog)),
+                                       spacer, iconed("초기화", "arrow.uturn.backward", #selector(resetDefaults))])
         foot.spacing = 8
         let cv = window!.contentView!
         for x in [tabs, foot] as [NSView] { x.translatesAutoresizingMaskIntoConstraints = false; cv.addSubview(x) }
@@ -1854,6 +2022,14 @@ final class SettingsWindow: NSWindowController {
             foot.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -14),
         ])
     }
+
+    func copyText(_ t: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(t, forType: .string)
+    }
+    @objc func copyHome() { copyText("http://" + homeAddr.stringValue) }
+    @objc func copyRemote() { copyText("http://" + remoteAddr.stringValue) }
+    @objc func setupRemote() { app?.remoteAccess() }
 
     static let fmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm"; f.locale = Locale(identifier: "en_US_POSIX"); return f }()
 
@@ -1872,7 +2048,7 @@ final class SettingsWindow: NSWindowController {
         meField.stringValue = s.kakaoMe
         recordPopup.selectItem(at: s.recordMode.rawValue)
         pollField.integerValue = s.pollMin
-        runPopup.selectItem(at: s.runMode)
+        runSeg.selectedSegment = max(0, min(2, s.runMode))
         startPopup.selectItem(at: s.winStart)
         endPopup.selectItem(at: s.winEnd)
         aiPopup.selectItem(at: s.aiEngine)
@@ -1906,55 +2082,81 @@ final class SettingsWindow: NSWindowController {
     }
 
     // 상태 표시 (권한·로그인·옵시디언·감시 방식)
+    // ✓ 는 초록, ⚠️ 는 주황, 나머지는 회색
+    func setState(_ f: NSTextField, _ t: String, tip: String? = nil) {
+        f.stringValue = t
+        f.toolTip = tip
+        f.textColor = t.hasPrefix("✓") ? .systemGreen : t.hasPrefix("⚠️") ? .systemOrange : .secondaryLabelColor
+    }
+
     func refreshStatus() {
         guard let app = app else { return }
         loginCheck.state = app.loginEnabled ? .on : .off
         let ok = app.hasFullDiskAccess
-        fdaState.stringValue = ok ? "✅ 허용됨" : "⚠️ 필요해요"
-        fdaState.textColor = ok ? .systemGreen : .systemOrange
+        fdaState.font = .systemFont(ofSize: 12)
+        setState(fdaState, ok ? "✓ 허용됨" : "⚠️ 필요")
+        fdaBtn.isHidden = ok
         let hasVault = FileManager.default.fileExists(atPath: s.vaultDir + "/.obsidian")
         let hasDash = FileManager.default.fileExists(atPath: app.dashboardPath)
-        obsidianState.stringValue = !hasVault ? "⚠️ 이 폴더는 옵시디언 볼트가 아니에요. ‘변경…’으로 볼트를 골라 주세요."
-            : hasDash ? "✅ 대시보드: \(s.baseDir)/라포 홈" : "아직 설치 전이에요. ‘옵시디언에 설치·업데이트’를 눌러 주세요."
-        watchState.stringValue = "지금: " + app.recordLine.title.replacingOccurrences(of: "녹취: ", with: "")
+        setState(obsidianState, !hasVault ? "⚠️ 볼트 아님" : hasDash ? "✓ 설치됨" : "설치 전",
+                 tip: !hasVault ? "‘변경’으로 옵시디언 볼트 폴더를 골라 주세요" : hasDash ? "\(s.baseDir)/라포 홈" : nil)
+        obsBtn.title = hasDash ? "업데이트" : "설치"
+        recordPopup.toolTip = "지금: " + app.recordLine.title.replacingOccurrences(of: "녹취: ", with: "")
         awakeCheck.state = app.awakeID != 0 ? .on : .off
         loadHotkey()
         if let d = smsDir {
             let n = ((try? FileManager.default.contentsOfDirectory(atPath: d)) ?? []).filter { $0.lowercased().hasSuffix(".xml") }.count
-            smsState.stringValue = "문자 백업 폴더: \((d as NSString).lastPathComponent) · 파일 \(n)개"
-        } else { smsState.stringValue = "문자 백업 폴더가 아직 없어요 (녹취 폴더 옆에 ‘문자’ 폴더를 만들어 백업 파일을 넣어 주세요)" }
+            setState(smsState, "✓ 문자 \(n)개 · 메일 자동", tip: "문자 폴더: \((d as NSString).lastPathComponent)")
+        } else {
+            setState(smsState, "문자 폴더 없음 · 메일 자동", tip: "녹취 폴더 옆에 ‘문자’ 폴더를 만들어 백업 파일을 넣어 주세요")
+        }
+        smsBtn.isHidden = smsDir == nil
         let on = app.server?.isRunning == true
         serverCheck.state = on ? .on : .off
-        serverAddr.stringValue = app.serverAddressLine() ?? "꺼져 있어요 — 켜면 이 맥 주소가 여기 나와요"
-        serverAddr.textColor = on ? .labelColor : .secondaryLabelColor
+        homeRow.isHidden = !on
+        remoteRow.isHidden = !on
+        if on {
+            homeAddr.stringValue = (AppDelegate.lanAddresses().first(where: { !$0.hasPrefix("100.") }) ?? "127.0.0.1") + ":\(app.serverPort)"
+            let ts = AppDelegate.tailscaleAddress()
+            remoteAddr.stringValue = ts.map { "\($0):\(app.serverPort)" } ?? "Tailscale 없음"
+            remoteAddr.textColor = ts == nil ? .secondaryLabelColor : .labelColor
+            remoteCopy.isHidden = ts == nil
+            remoteSetup.isHidden = ts != nil
+        }
         busyCpuPopup.isEnabled = busyCheck.state == .on
         busyGpuPopup.isEnabled = busyCheck.state == .on
         let k = s.kakaoOn
         modePopup.isEnabled = k
         meField.isEnabled = k
-        intervalField.isEnabled = k && s.kakaoMode != .change
-        pollField.isEnabled = s.recordMode != .change
+        intervalField.isHidden = s.kakaoMode == .change
+        intervalUnit.isHidden = intervalField.isHidden
+        intervalField.isEnabled = k
+        pollField.isHidden = s.recordMode == .change
+        pollUnit.isHidden = pollField.isHidden
         sincePicker.isEnabled = skipOldCheck.state == .on
-        startPopup.isEnabled = s.runMode != 0
-        endPopup.isEnabled = s.runMode != 0
+        let mode = max(0, min(2, s.runMode))
+        timeRow.isHidden = mode == 0
+        dayBar.update(start: s.winStart, end: s.winEnd, mode: mode)
         runNote.stringValue = [
-            "새 녹취·카톡·회의가 들어오면 바로 받아 적고 AI 로 정리해요.",
-            "받아 적기와 카톡 가져오기는 바로, 요약·할 일·회의록 같은 AI 정리는 \(s.winStart)시~\(s.winEnd)시에 몰아서 해요. 낮에는 맥이 가벼워요.",
-            "모든 정리를 \(s.winStart)시~\(s.winEnd)시에 몰아서 해요. 그 사이 맥이 깨어 있어야 해요 (잠자기면 깨어난 뒤 그 시간대에).",
-        ][max(0, min(2, s.runMode))] + " ‘지금 정리하기’를 누르면 언제든 바로 해요."
+            "들어오면 바로 받아 적고 정리해요",
+            "받아 적기는 바로 · AI 정리는 \(s.winStart)시~\(s.winEnd)시",
+            "모두 \(s.winStart)시~\(s.winEnd)시에 몰아서",
+        ][mode]
         let access = app.calAccess
-        calState.stringValue = !access ? "⚠️ 캘린더 접근을 허용해 주세요." : !s.calOn ? "꺼져 있어요." :
-            "✅ 켜짐 · 지금까지 \((UserDefaults.standard.dictionary(forKey: "calAdded") ?? [:]).count)개 넣음"
+        calAllowBtn.isHidden = access
+        setState(calState, !access ? "⚠️ 허용 필요" : !s.calOn ? "" :
+            "✓ \((UserDefaults.standard.dictionary(forKey: "calAdded") ?? [:]).count)개 넣음")
         let mlxPy = NSHomeDirectory() + "/.venvs/mlx-llm/bin/python"
         if FileManager.default.fileExists(atPath: mlxPy) {
-            aiState.stringValue = "✅ 로컬 모델 준비됨 (MLX · " + (s.aiModel.isEmpty ? "Qwen3.5-4B" : s.aiModel) + ")"
+            setState(aiState, "✓ 로컬 준비됨", tip: "MLX · " + (s.aiModel.isEmpty ? "Qwen3.5-4B" : s.aiModel))
         } else {
-            aiState.stringValue = "로컬 모델 확인 중…"
+            setState(aiState, "확인 중…")
             let model = s.aiModel.isEmpty ? "qwen3.5:4b" : s.aiModel
             app.ollamaState { [weak self] up, names in
-                self?.aiState.stringValue = !up ? "⚠️ 로컬 모델이 없어요. 터미널: bash ~/Documents/Rappo/install.sh 에서 로컬 AI 설치를 골라 주세요"
-                    : names.contains(where: { $0 == model || $0 == model + ":latest" }) ? "✅ 로컬 모델 준비됨 (Ollama · \(model))"
-                    : "⚠️ 모델이 없어요. 터미널: ollama pull \(model)"
+                guard let self = self else { return }
+                if !up { self.setState(self.aiState, "⚠️ 로컬 모델 없음", tip: "터미널: bash ~/Documents/Rappo/install.sh 에서 로컬 AI 설치를 골라 주세요") }
+                else if names.contains(where: { $0 == model || $0 == model + ":latest" }) { self.setState(self.aiState, "✓ 로컬 준비됨", tip: "Ollama · \(model)") }
+                else { self.setState(self.aiState, "⚠️ 모델 없음", tip: "터미널: ollama pull \(model)") }
             }
         }
     }
@@ -1969,7 +2171,7 @@ final class SettingsWindow: NSWindowController {
         s.kakaoMe = meField.stringValue.trimmingCharacters(in: .whitespaces)
         s.recordMode = RecordMode(rawValue: recordPopup.indexOfSelectedItem) ?? .auto
         s.pollMin = max(1, pollField.integerValue)
-        s.runMode = runPopup.indexOfSelectedItem
+        s.runMode = max(0, runSeg.selectedSegment)
         s.winStart = startPopup.indexOfSelectedItem
         s.winEnd = endPopup.indexOfSelectedItem
         s.aiEngine = aiPopup.indexOfSelectedItem
@@ -2049,14 +2251,9 @@ final class SettingsWindow: NSWindowController {
         hotkeyCheck.state = app.hotkeyOn ? .on : .off
         if hotkeyMonitor == nil { hotkeyBtn.title = app.hotkeyText }
         hotkeyBtn.isEnabled = app.hotkeyOn
-        if let e = app.hotkeyError { hotkeyState.stringValue = "⚠️ " + e; hotkeyState.textColor = .systemOrange }
-        else {
-            hotkeyState.textColor = .secondaryLabelColor
-            hotkeyState.stringValue = app.hotkeyOn
-                ? "어느 앱에서든 \(app.hotkeyText)를 누르면 화면이 꺼져요. 단추를 누르고 새 키 조합을 누르면 바뀌어요."
-                  + (app.hotkey.mods == optionKey ? " (⌥ 조합이라 그 키로 치던 특수문자는 입력되지 않아요)" : "")
-                : "꺼져 있어요. 메뉴 막대의 ‘화면 끄기’나 폰의 맥 관리로 끌 수 있어요."
-        }
+        hotkeyState.textColor = .systemOrange
+        hotkeyState.stringValue = app.hotkeyError.map { "⚠️ " + $0 } ?? ""
+        hotkeyState.isHidden = hotkeyState.stringValue.isEmpty
     }
     @objc func toggleHotkey() {
         UserDefaults.standard.set(hotkeyCheck.state == .on, forKey: "hotkeyOn")
@@ -2075,9 +2272,10 @@ final class SettingsWindow: NSWindowController {
         guard let app = app else { return }
         if hotkeyMonitor != nil { stopRecording(); app.registerHotkey(); loadHotkey(); return }
         app.unregisterHotkey()      // 지금 단축키도 새로 고를 수 있게 잠깐 풀어 둔다
-        hotkeyBtn.title = "키를 누르세요…"
+        hotkeyBtn.title = "키 누르기…"
         hotkeyState.textColor = .secondaryLabelColor
-        hotkeyState.stringValue = "⌘ · ⌥ · ⌃ 중 하나와 글자/숫자 키를 함께 누르세요 (F1~F12 는 혼자도 돼요). esc 는 취소."
+        hotkeyState.stringValue = "⌘·⌥·⌃ + 키 (F1~F12 는 혼자도) · esc 취소"
+        hotkeyState.isHidden = false
         hotkeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] ev in
             guard let self = self else { return ev }
             if ev.keyCode == UInt16(kVK_Escape) { self.stopRecording(); app.registerHotkey(); self.loadHotkey(); return nil }
@@ -2126,6 +2324,41 @@ final class SettingsWindow: NSWindowController {
         a.beginSheetModal(for: window!) { [self] r in
             guard r == .alertFirstButtonReturn else { return }
             s.reset(); load(); app?.applySettings()
+        }
+    }
+}
+
+
+// 정리 시간 막대: 하루 24시간 중 몰아서 정리하는 시간을 칠한다 (바로 모드면 하루 전체를 옅게)
+final class DayBar: NSView {
+    var start = 0, end = 6, mode = 0
+    func update(start: Int, end: Int, mode: Int) {
+        self.start = start; self.end = end; self.mode = mode
+        toolTip = mode == 0 ? "언제든 바로" : "\(start)시~\(end)시"
+        needsDisplay = true
+    }
+    override func draw(_ dirty: NSRect) {
+        let w = bounds.width, barH: CGFloat = 12
+        let top = bounds.height - barH
+        let track = NSBezierPath(roundedRect: NSRect(x: 0, y: top, width: w, height: barH), xRadius: 4, yRadius: 4)
+        NSColor.quaternaryLabelColor.setFill()
+        track.fill()
+        NSGraphicsContext.saveGraphicsState()
+        track.addClip()
+        NSColor.controlAccentColor.withAlphaComponent(mode == 0 ? 0.35 : 0.9).setFill()
+        let x = { (h: Int) in CGFloat(h) / 24 * w }
+        if mode == 0 { NSRect(x: 0, y: top, width: w, height: barH).fill() }
+        else if start < end { NSRect(x: x(start), y: top, width: x(end) - x(start), height: barH).fill() }
+        else if start > end {
+            NSRect(x: x(start), y: top, width: w - x(start), height: barH).fill()
+            NSRect(x: 0, y: top, width: x(end), height: barH).fill()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.tertiaryLabelColor]
+        for h in [0, 6, 12, 18, 24] {
+            let t = "\(h)시" as NSString
+            let sz = t.size(withAttributes: attrs)
+            t.draw(at: NSPoint(x: min(max(0, x(h) - sz.width / 2), w - sz.width), y: 0), withAttributes: attrs)
         }
     }
 }
