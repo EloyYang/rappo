@@ -1232,7 +1232,7 @@ document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') { e.preventDefault(); toggleAI(); return; }
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') || !!document.activeElement?.isContentEditable;
   if (typing || palOpen || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (/^[1-4]$/.test(e.key)) { page = NAV[Number(e.key) - 1][0]; render(); }
+  if (/^[1-9]$/.test(e.key) && NAV[Number(e.key) - 1]) { page = NAV[Number(e.key) - 1][0]; render(); }
   else if (e.key === 'n') { e.preventDefault(); newTask(); }
   else if (e.key === '/') { e.preventDefault(); palette(); }
 });
@@ -1406,7 +1406,76 @@ async function spendPage() {
     h('div', { cls: 'grid g12 mt' }, h('div', { cls: 'stack' }, shops, year), list)];
 }
 
-const PAGES = { spend: spendPage, home: homePage, tasks: tasksPage, calendar: calendarPage, para: paraPage, people: peoplePage, person: personPage, search: searchPage, account: accountPage };
+// ---------- 🖥 맥 관리 (관리자만): Mac mini 의 Rappo 앱 — 상태 · 정리하기 · 설정 · 화면 끄기 · 잠자기 막기 ----------
+// 서버는 명령을 파일로 앱에 넘기고, 앱이 확인한 뒤 한다 (설정은 앱이 저장). 이 화면에 있는 동안 5초마다 새로.
+let macTimer = null;
+const MAC_SEL = {
+  kakaoMode: [[0, '변경 감지'], [1, '정해진 주기'], [2, '둘 다']],
+  intervalMin: [10, 15, 30, 60, 120, 240].map((v) => [v, v < 60 ? `${v}분마다` : `${v / 60}시간마다`]),
+  recordMode: [[0, '자동'], [1, '변경 감지'], [2, '주기 확인'], [3, '둘 다']],
+  pollMin: [1, 2, 5, 10, 15, 30].map((v) => [v, `${v}분마다`]),
+  runMode: [[0, '실시간'], [1, '받아 적기는 바로 · AI 는 정한 시간'], [2, '모두 정한 시간에']],
+  winStart: Array.from({ length: 24 }, (_, i) => [i, `${i}시`]),
+  winEnd: Array.from({ length: 24 }, (_, i) => [i, `${i}시`]),
+  busyCpu: [30, 40, 50, 60, 70, 80, 90].map((v) => [v, `${v}%`]),
+  busyGpu: [20, 30, 40, 50, 60, 70, 80].map((v) => [v, `${v}%`]),
+};
+async function macCmd(body, btn) {
+  if (btn) btn.disabled = true;
+  try { const r = await api('/api/mac', { method: 'POST', body }); toast(r.msg || (r.ok ? '했어요' : '못 했어요')); }
+  catch (x) { toast(x.message); }
+  finally { if (btn) btn.disabled = false; }
+  if (page === 'mac') render();
+}
+async function macPage() {
+  clearInterval(macTimer);
+  macTimer = setInterval(() => {
+    if (page !== 'mac') { clearInterval(macTimer); return; }
+    const a = document.activeElement;
+    if (document.querySelector('.pal-bg') || (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName))) return;
+    const y = document.scrollingElement.scrollTop; render().then(() => { document.scrollingElement.scrollTop = y; });
+  }, 5000);
+  const st = await api('/api/mac').catch((x) => ({ ok: false, error: x.message }));
+  const top = head('맥 관리', 'Mac mini 의 Rappo 앱 — 정리하기 · 설정 · 화면 끄기');
+  if (!st.ok) return [top, card(null, null, null, empty(st.error || '상태를 못 받았어요'))];
+  const S = st.settings || {}, L = st.load || {};
+  const STATE = { running: ['정리 중', 'blue'], idle: ['대기 중', 'green'], busy: ['바빠서 미룸', 'amber'], deferred: ['정한 시간에 몰아서', 'violet'] };
+  const [stT, stC] = st.stale ? ['앱 응답 없음', 'red'] : STATE[st.state] || [st.state, ''];
+  const pct = (v) => (v === null || v === undefined ? '—' : `${Math.round(v)}%`);
+  const meter = (label, v, max) => h('div', { cls: 'mac-meter' }, h('div', { cls: 'mm-top' }, h('span', {}, label), h('b', {}, pct(v)), max ? h('span', { cls: 'm' }, `기준 ${Math.round(max)}%`) : null),
+    h('div', { cls: 'bar' + (v > max ? ' over' : '') }, h('i', { style: `width:${Math.min(100, v || 0)}%` }), max ? h('em', { style: `left:${max}%` }) : null));
+  const stateCard = card('상태', null, null,
+    h('div', { cls: 'mac-state' }, h('span', { cls: 'pill ' + stC }, stT), ((line) => (line && line.replace(/…$/, '') !== stT ? h('span', { cls: 'mac-line' }, line) : null))((st.statusLine || '').replace(/^[●⚠️]\s*/u, ''))),
+    st.busyReason ? h('div', { cls: 'm' }, `미룬 이유: ${st.busyReason} — 2분마다 다시 봐요`) : null,
+    h('div', { cls: 'mac-kv' },
+      h('span', {}, '마지막 정리'), h('b', {}, st.lastRun ? st.lastRun + (st.lastError ? ' (문제 있음)' : '')
+        : ((m) => (m ? `${m[1].slice(5).replace('-', '/')} ${m[2]} (로그)` : '아직 없음'))([...(st.logTail || [])].reverse().map((l) => /^─+ (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})/.exec(l)).find(Boolean))),
+      h('span', {}, '전체 디스크 접근'), h('b', { cls: st.fullDiskAccess ? '' : 'neg' }, st.fullDiskAccess ? '있음' : '없음 — 카톡을 못 읽어요'),
+      h('span', {}, '다른 기기 접속'), h('b', {}, st.server ? '켜짐' : '꺼짐'),
+      h('span', {}, '상태 받은 때'), h('b', {}, `${st.age}초 전`)),
+    meter('CPU (1분 평균)', L.cpu, L.cpuMax), meter('GPU (1분 평균)', L.gpu, L.gpuMax),
+    h('div', { cls: 'mac-kv' }, h('span', {}, '메모리'), h('b', { cls: L.pressure >= 2 ? 'neg' : '' }, L.pressure >= 4 ? '위험' : L.pressure >= 2 ? '경고 (정리를 미뤄요)' : '정상')));
+  const btn = (label, ic, body, pri) => { const b = h('button', { cls: 'btn' + (pri ? ' pri' : ''), onclick: () => macCmd(body, b) }, icon(ic, 14), label); return b; };
+  const awake = h('input', { type: 'checkbox', checked: !!st.keepAwake, onchange: (e) => macCmd({ op: 'keepAwake', on: e.target.checked }) });
+  const actCard = card('지금 하기', null, null,
+    h('div', { cls: 'mac-acts' }, btn('지금 정리하기', 'spark', { op: 'run' }, true), btn('녹취만 정리', 'mic', { op: 'runRecord' }), btn('화면 끄기', 'pause', { op: 'displayOff' })),
+    h('label', { cls: 'mac-toggle' }, awake, h('span', {}, h('b', {}, '잠자기 막기'), h('span', { cls: 'm' }, '컴퓨터는 깨어 있고(정리 · 서버 계속) 화면만 꺼질 수 있어요'))));
+  const sel = (key) => h('select', { onchange: (e) => macCmd({ op: 'set', key, value: Number(e.target.value) }) },
+    MAC_SEL[key].map(([v, t]) => h('option', { value: v, selected: Number(S[key]) === v }, t)).concat(MAC_SEL[key].some(([v]) => v === Number(S[key])) ? [] : [h('option', { value: S[key], selected: true }, String(S[key]))]));
+  const tgl = (key) => h('input', { type: 'checkbox', checked: !!S[key], onchange: (e) => macCmd({ op: 'set', key, value: e.target.checked }) });
+  const row = (label, ctl, hint) => h('div', { cls: 'mac-row' }, h('div', {}, h('div', {}, label), hint ? h('div', { cls: 'm' }, hint) : null), ctl);
+  const setCard = card('Rappo 앱 설정', null, null,
+    row('카톡 정리', tgl('kakaoOn')), row('AI 요약', tgl('summary'), '끄면 받아 적기만'),
+    row('카톡 반영', sel('kakaoMode')), row('카톡 주기', sel('intervalMin'), '정해진 주기일 때'),
+    row('녹취 감시', sel('recordMode'), '자동 = 나스면 주기 확인'), row('녹취 확인 주기', sel('pollMin')),
+    row('정리 시간', sel('runMode')), row('몰아서 정리 시작', sel('winStart')), row('몰아서 정리 끝', sel('winEnd')),
+    row('바쁘면 미루기', tgl('busyCheck'), '게임 등으로 바쁘면 자동 정리를 미뤄요'), row('CPU 기준', sel('busyCpu')), row('GPU 기준', sel('busyGpu')));
+  const pre = h('pre', { cls: 'mac-log' }, (st.logTail || []).join('\n') || '로그가 없어요');
+  setTimeout(() => { pre.scrollTop = pre.scrollHeight; }, 0);      // 최신 줄이 보이게
+  const logCard = card('마지막 정리 로그', null, null, pre);
+  return [top, h('div', { cls: 'grid g2 mac-grid' }, h('div', { cls: 'stack' }, stateCard, actCard), setCard), h('div', { cls: 'mt' }), logCard];
+}
+const PAGES = { mac: macPage, spend: spendPage, home: homePage, tasks: tasksPage, calendar: calendarPage, para: paraPage, people: peoplePage, person: personPage, search: searchPage, account: accountPage };
 async function render() {
   if (!$root.querySelector('.shell')) $root.replaceChildren(shell([h('div', { cls: 'skel' }, '불러오는 중…')]));
   try {
@@ -1457,6 +1526,7 @@ window.addEventListener('hashchange', () => { if (!me.ok) return; const p2 = not
 async function start() {
   me = await api('/api/me').catch(() => ({}));
   if (!me.ok) return login();
+  if (me.admin && !NAV.some((x) => x[0] === 'mac')) NAV.push(['mac', 'gear', '맥 관리', 'c-orange']);   // 관리자만
   const path = noteFromHash();
   if (path) { await render(); return openNote(path); }
   render();

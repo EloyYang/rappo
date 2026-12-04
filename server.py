@@ -44,6 +44,8 @@ BASE = os.environ.get("RAPPO_BASE", "").strip() or "2. Areas/통화기록"
 PORT = int(os.environ.get("RAPPO_SERVER_PORT", "8790"))
 BIND = os.environ.get("RAPPO_SERVER_BIND", "0.0.0.0")
 STATE = Path(os.environ.get("RAPPO_STATE", str(HERE / "state")))
+# 메뉴바 앱과 주고받는 곳 (앱이 RAPPO_BRIDGE 로 알려 줌). 명령은 app-cmd/*.json, 상태는 app-status.json
+BRIDGE = Path(os.environ.get("RAPPO_BRIDGE") or os.path.expanduser("~/Library/Application Support/Rappo/bridge"))
 WEB = HERE / "web"
 WEEK = "월화수목금토일"
 
@@ -767,6 +769,68 @@ def vault_notes():
         if rel.split("/")[0].startswith(IGNORE_TOP):
             continue
         yield p, rel
+
+
+# ---------- 맥 관리 (관리자만): 메뉴바 앱의 상태 보기 · 정리하기 · 설정 · 화면 끄기 · 잠자기 막기 ----------
+# server.py 는 앱 설정(UserDefaults)을 직접 건드리지 않고, 셸 명령도 돌리지 않는다. 허용된 명령을 파일로 두면 앱이 확인하고 한다.
+MAC_INT = {"recordMode": (0, 3), "pollMin": (1, 120), "intervalMin": (5, 1440), "kakaoMode": (0, 2), "runMode": (0, 2),
+           "winStart": (0, 23), "winEnd": (0, 23), "busyCpu": (10, 100), "busyGpu": (10, 100)}
+MAC_BOOL = {"kakaoOn", "summary", "busyCheck"}
+
+
+def is_admin(uid: str) -> bool:
+    return bool(users().get(uid, {}).get("admin"))
+
+
+def mac_status() -> dict:
+    try:
+        st = json.loads((BRIDGE / "app-status.json").read_text(encoding="utf-8"))
+    except Exception:
+        return {"ok": False, "error": "Rappo 앱의 상태를 아직 못 받았어요 — 메인 맥에서 Rappo 앱이 켜져 있는지 확인해 주세요"}
+    age = time.time() - float(st.get("at") or 0)
+    st["ok"] = True
+    st["stale"] = age > 40                      # 앱은 10초마다 씀 — 40초 넘게 그대로면 앱이 멈췄거나 꺼짐
+    st["age"] = int(age)
+    st.pop("pid", None)
+    return st
+
+
+def mac_command(d: dict) -> dict:
+    op = str(d.get("op") or "")
+    cmd = {"op": op, "id": secrets.token_hex(8)}
+    if op in ("run", "runRecord", "displayOff"):
+        pass
+    elif op == "keepAwake":
+        if not isinstance(d.get("on"), bool):
+            raise ValueError("on 값이 필요해요")
+        cmd["on"] = d["on"]
+    elif op == "set":
+        key, v = str(d.get("key") or ""), d.get("value")
+        if key in MAC_INT and isinstance(v, int) and not isinstance(v, bool) and MAC_INT[key][0] <= v <= MAC_INT[key][1]:
+            cmd.update(key=key, value=v)
+        elif key in MAC_BOOL and isinstance(v, bool):
+            cmd.update(key=key, value=v)
+        else:
+            raise ValueError("바꿀 수 없는 설정이거나 값이 맞지 않아요")
+    else:
+        raise ValueError("모르는 명령이에요")
+    st0 = mac_status()
+    if not st0.get("ok") or st0.get("stale"):
+        raise RuntimeError("Rappo 앱이 응답하지 않아요 — 메인 맥에서 앱이 켜져 있는지 확인해 주세요")
+    q = BRIDGE / "app-cmd"
+    q.mkdir(parents=True, exist_ok=True)
+    tmp = q / f".{cmd['id']}.tmp"
+    tmp.write_text(json.dumps(cmd, ensure_ascii=False), encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.replace(q / f"{time.time():.3f}-{cmd['id']}.json")
+    # 앱은 2초마다 읽는다 — 6초까지 결과를 기다림
+    for _ in range(30):
+        time.sleep(0.2)
+        st = mac_status()
+        for a in st.get("acks") or []:
+            if a.get("id") == cmd["id"]:
+                return {"ok": bool(a.get("ok")), "msg": a.get("msg", ""), "status": st}
+    return {"ok": True, "queued": True, "msg": "보냈어요 — 앱이 곧 처리해요"}
 
 
 _STAMP = {"t": 0.0, "v": ""}
@@ -2146,13 +2210,17 @@ class H(BaseHTTPRequestHandler):
             return self.send(404, b"not found", "text/plain")
         if u.path == "/api/me":
             uid = self.user()
-            return self.json({"ok": bool(uid), "user": uid, "setup": not users(), "local": self.local()})
+            return self.json({"ok": bool(uid), "user": uid, "setup": not users(), "local": self.local(), "admin": is_admin(uid) if uid else False})
         if not self.authed():
             return self.json({"error": "login"}, 401)
         q = parse_qs(u.query)
         try:
             if u.path == "/api/home":
                 return self.json(home())
+            if u.path == "/api/mac":
+                if not is_admin(self.user()):
+                    return self.json({"error": "관리자만 볼 수 있어요"}, 403)
+                return self.json(mac_status())
             if u.path == "/api/stamp":
                 return self.json({"v": data_stamp()})
             if u.path == "/api/tasks":
@@ -2245,6 +2313,13 @@ class H(BaseHTTPRequestHandler):
                 return self.json({"error": "login"}, 401)
             if not self.same_origin():
                 return self.json({"error": "forbidden"}, 403)
+            if u.path == "/api/mac":
+                if not is_admin(self.user()):
+                    return self.json({"error": "관리자만 할 수 있어요"}, 403)
+                try:
+                    return self.json(mac_command(self.body()))
+                except RuntimeError as e:
+                    return self.json({"error": str(e)}, 503)
             if u.path == "/api/tasks":
                 return self.json(add_task(self.body()), 201)
             if u.path == "/api/base":

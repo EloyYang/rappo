@@ -646,3 +646,28 @@ table.db tr.click:hover td { background: var(--hover); }
 .atile.add:hover { color: var(--ac-tx); }
 .home-donut .donut { width: 150px; height: 150px; }
 .home-donut .sp-cat { cursor: pointer; }
+/* 맥 관리 (관리자) — 폰 우선 */
+.mac-grid { align-items: start; }
+.mac-state { display: flex; align-items: center; gap: 10px; padding: 2px 6px 8px; flex-wrap: wrap; }
+.mac-line { color: var(--tx2); font-size: 12px; }
+.mac-kv { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; padding: 6px; font-size: 12px; }
+.mac-kv > span { color: var(--mu); }
+.mac-kv b.neg { color: var(--red); }
+.mac-meter { padding: 6px; }
+.mm-top { display: flex; gap: 8px; align-items: baseline; font-size: 12px; margin-bottom: 4px; }
+.mm-top b { font-variant-numeric: tabular-nums; }
+.mac-meter .bar { position: relative; }
+.mac-meter .bar.over i { background: var(--amber); }
+.mac-meter .bar em { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--mu); opacity: .7; }
+.mac-acts { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 6px 10px; }
+.mac-acts .btn { flex: 1 1 140px; justify-content: center; padding: 10px 12px; }
+.mac-toggle { display: flex; align-items: flex-start; gap: 10px; padding: 10px 8px; border-top: 1px solid var(--line); cursor: pointer; }
+.mac-toggle input, .mac-row input[type=checkbox] { width: 20px; height: 20px; flex: none; accent-color: var(--ac); }
+.mac-toggle span { display: flex; flex-direction: column; gap: 2px; }
+.mac-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 8px; border-top: 1px solid var(--line); }
+.mac-row:first-of-type { border-top: 0; }
+.mac-row select { max-width: 58%; }
+.mac-log { margin: 0; padding: 10px 12px; max-height: 360px; overflow: auto; font: 11px/1.5 var(--mono); color: var(--tx2); white-space: pre-wrap; word-break: break-all; background: var(--soft); border-radius: 8px; }
+@media (max-width: 820px) { .mac-grid { grid-template-columns: 1fr; } }
+.mac-meter .bar { overflow: visible; height: 6px; }
+.mac-meter .bar i { display: block; height: 100%; border-radius: 99px; background: var(--ac); }

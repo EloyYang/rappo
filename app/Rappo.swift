@@ -8,10 +8,16 @@ import ServiceManagement
 import UniformTypeIdentifiers
 import EventKit
 import IOKit
+import IOKit.pwr_mgt
 
 // MARK: - 컴퓨터가 바쁜지 (게임 등) — 10초마다 재서 최근 1분 평균으로 본다
 final class LoadMonitor {
-    static let cpuMax = 50.0, gpuMax = 40.0     // %: 이보다 높으면 바쁨 (게임·영상 작업 등)
+    // %: 이보다 높으면 바쁨 (게임·영상 작업 등). 폰의 '맥 관리'에서 바꿀 수 있음 (busyCpu · busyGpu)
+    static var cpuMax: Double { let v = UserDefaults.standard.double(forKey: "busyCpu"); return v > 0 ? v : 50 }
+    static var gpuMax: Double { let v = UserDefaults.standard.double(forKey: "busyGpu"); return v > 0 ? v : 40 }
+    static var enabled: Bool { UserDefaults.standard.object(forKey: "busyCheck") == nil ? true : UserDefaults.standard.bool(forKey: "busyCheck") }
+    var cpuAvg: Double? { cpu.isEmpty ? nil : avg(cpu) }
+    var gpuAvg: Double? { gpu.isEmpty ? nil : avg(gpu) }
     private var prev: (busy: UInt64, total: UInt64)?
     private var cpu: [Double] = [], gpu: [Double] = []
     private(set) var pressure = 1               // 메모리 압박: 1 정상 · 2 경고 · 4 위험
@@ -55,6 +61,7 @@ final class LoadMonitor {
     private func avg(_ a: [Double]) -> Double { a.isEmpty ? 0 : a.reduce(0, +) / Double(a.count) }
     /// 바쁘면 이유 한 줄 (예: "CPU 72%"), 아니면 nil
     func busyReason() -> String? {
+        guard LoadMonitor.enabled else { return nil }
         let c = avg(cpu), g = avg(gpu)
         if pressure >= 2 { return "메모리 부족" }
         if cpu.count >= 3 && c > LoadMonitor.cpuMax { return "CPU \(Int(c))%" }
@@ -217,7 +224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return !d.isEmpty && FileManager.default.fileExists(atPath: d + "/server.sh") ? d : codeDir
     }
     // server.sh 에 넘길 환경: 앱 설정 + config.sh 위치(서버 폴더에 config.sh 가 없을 때 씀)
-    var serverEnv: [String: String] { s.env.merging(["RAPPO_CONFIG": codeDir + "/config.sh"]) { $1 } }
+    var serverEnv: [String: String] { s.env.merging(["RAPPO_CONFIG": codeDir + "/config.sh", "RAPPO_BRIDGE": bridgeDir]) { $1 } }
     var s: Settings!
     var settingsWC: SettingsWindow?
 
@@ -253,6 +260,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let serverAddrItem = NSMenuItem(title: "", action: #selector(copyServerAddress), keyEquivalent: "")
     let serverOpenItem = NSMenuItem(title: "브라우저에서 라포 웹 열기", action: #selector(openServerPage), keyEquivalent: "")
     let serverAccItem = NSMenuItem(title: "접속 계정 관리…", action: #selector(openAccounts), keyEquivalent: "")
+    let awakeItem = NSMenuItem(title: "잠자기 막기 (화면만 꺼짐)", action: #selector(toggleAwake), keyEquivalent: "")
+    var awakeID: IOPMAssertionID = 0
+    var bridgeTimer: Timer?
+    var statusTimer: Timer?
+    var acks: [[String: Any]] = []
     let serverRemoteItem = NSMenuItem(title: "", action: #selector(remoteAccess), keyEquivalent: "")
     var server: Process?
     var serverTail = ""
@@ -344,6 +356,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         applySettings()
         load.start()
+        setAwake(UserDefaults.standard.bool(forKey: "keepAwake"))
+        startBridge()
         // 시작 직후 한 번 (동기화가 붙을 시간을 조금 준다)
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.request(["--kakao-db"]) }
         // 챙길 날 알림: 시작 30초 뒤, 그다음 1시간마다 (7·3·1일 전과 당일, 한 번씩)
@@ -455,6 +469,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(serverRemoteItem)
         serverAccItem.target = self
         menu.addItem(serverAccItem)
+        menu.addItem(.separator())
+        awakeItem.target = self
+        awakeItem.toolTip = "컴퓨터는 자지 않고(정리·서버가 계속 돌고) 화면만 꺼질 수 있게 해요. 폰의 '맥 관리'에서도 켜고 끌 수 있어요."
+        menu.addItem(awakeItem)
+        add("화면 끄기", #selector(displayOff), "")
         menu.addItem(.separator())
         add("설정…", #selector(openSettings), ",")
         add("Rappo 종료", #selector(quit), "q")
@@ -1148,6 +1167,112 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ n: Notification) {
         stopServer()
+        setAwake(false, save: false)
+    }
+
+    // MARK: - 잠자기 막기 · 화면 끄기
+    // 컴퓨터는 자지 않게(정리·서버가 계속), 화면은 꺼질 수 있게: PreventUserIdleSystemSleep (디스플레이 절전은 그대로)
+    func setAwake(_ on: Bool, save: Bool = true) {
+        if save { UserDefaults.standard.set(on, forKey: "keepAwake") }
+        if on && awakeID == 0 {
+            var id: IOPMAssertionID = 0
+            let r = IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleSystemSleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                                "Rappo: keep awake (display may sleep)" as CFString, &id)
+            if r == kIOReturnSuccess { awakeID = id }
+        } else if !on && awakeID != 0 {
+            IOPMAssertionRelease(awakeID)
+            awakeID = 0
+        }
+        awakeItem.state = awakeID != 0 ? .on : .off
+    }
+    @objc func toggleAwake() { setAwake(awakeID == 0); writeStatus() }
+    @objc func displayOff() { _ = displaySleep() }
+    func displaySleep() -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        p.arguments = ["displaysleepnow"]
+        do { try p.run(); p.waitUntilExit(); return p.terminationStatus == 0 } catch { return false }
+    }
+
+    // MARK: - 폰의 '맥 관리' ↔ 앱 (server.py 와 파일로만 주고받음)
+    // server.py(관리자 로그인 확인 뒤)가 state/app-cmd/*.json 에 명령을 하나씩 두면, 앱이 2초마다 읽어 허용된 것만 하고 지운다.
+    // 결과와 지금 상태는 state/app-status.json 에 (10초마다 + 명령 뒤). 설정은 앱이 UserDefaults 에 쓰고 applySettings() 로 다시 적용.
+    // 동기화 폴더(시놀로지) 밖 — 10초마다 바뀌는 상태 파일이 나스로 올라가지 않게. 서버에는 RAPPO_BRIDGE 로 알려 줌
+    var bridgeDir: String { NSHomeDirectory() + "/Library/Application Support/Rappo/bridge" }
+    func startBridge() {
+        let cmdDir = bridgeDir + "/app-cmd"
+        try? FileManager.default.createDirectory(atPath: cmdDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        chmod(bridgeDir, 0o700)
+        bridgeTimer?.invalidate(); statusTimer?.invalidate()
+        bridgeTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.readCommands() }
+        statusTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.writeStatus() }
+        writeStatus()
+    }
+    static let intKeys: [String: ClosedRange<Int>] = ["recordMode": 0...3, "pollMin": 1...120, "intervalMin": 5...1440, "kakaoMode": 0...2,
+                                                      "runMode": 0...2, "winStart": 0...23, "winEnd": 0...23, "busyCpu": 10...100, "busyGpu": 10...100]
+    static let boolKeys: Set<String> = ["kakaoOn", "summary", "busyCheck"]
+    func readCommands() {
+        let dir = bridgeDir + "/app-cmd", fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: dir) else { return }
+        var did = false, needApply = false
+        for n in names.filter({ $0.hasSuffix(".json") && !$0.hasPrefix(".") }).sorted() {
+            let path = dir + "/" + n
+            let data = fm.contents(atPath: path)
+            try? fm.removeItem(atPath: path)
+            guard let d = data, d.count < 8192, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                  let id = j["id"] as? String, id.range(of: "^[a-f0-9]{6,32}$", options: .regularExpression) != nil,
+                  let op = j["op"] as? String else { continue }
+            var ok = true, msg = ""
+            switch op {
+            case "run": runNow(); msg = running != nil ? "정리를 시작했어요" : "정리를 예약했어요"
+            case "runRecord": request([], manual: true); msg = running != nil ? "녹취 정리를 시작했어요" : "녹취 정리를 예약했어요"
+            case "displayOff": ok = displaySleep(); msg = ok ? "화면을 껐어요" : "화면을 끄지 못했어요"
+            case "keepAwake":
+                if let on = j["on"] as? Bool { setAwake(on); msg = on ? "잠자기 막기를 켰어요" : "잠자기 막기를 껐어요" } else { ok = false; msg = "값이 없어요" }
+            case "set":
+                guard let key = j["key"] as? String else { ok = false; msg = "설정 이름이 없어요"; break }
+                if let r = AppDelegate.intKeys[key], let v = (j["value"] as? NSNumber)?.intValue, r.contains(v) {
+                    UserDefaults.standard.set(v, forKey: key)
+                } else if AppDelegate.boolKeys.contains(key), let v = j["value"] as? Bool {
+                    UserDefaults.standard.set(v, forKey: key)
+                } else { ok = false; msg = "바꿀 수 없는 설정이거나 값이 맞지 않아요"; break }
+                needApply = true
+                msg = "저장했어요"
+            default: ok = false; msg = "모르는 명령이에요"
+            }
+            acks.append(["id": id, "ok": ok, "msg": msg, "at": Date().timeIntervalSince1970])
+            if acks.count > 20 { acks.removeFirst(acks.count - 20) }
+            did = true
+        }
+        if did { writeStatus() }
+        // 다시 적용은 결과를 먼저 알린 뒤에 (나스의 녹취 폴더를 다시 훑느라 몇 초 걸릴 수 있음)
+        if needApply { DispatchQueue.main.async { [weak self] in self?.applySettings(); self?.updateStatus(); self?.settingsWC?.load(); self?.writeStatus() } }
+    }
+    func writeStatus() {
+        guard s != nil else { return }
+        let ud = UserDefaults.standard
+        var settings: [String: Any] = [:]
+        for k in AppDelegate.intKeys.keys { settings[k] = ud.integer(forKey: k) }
+        settings["pollMin"] = s.pollMin; settings["intervalMin"] = s.intervalMin; settings["winStart"] = s.winStart; settings["winEnd"] = s.winEnd
+        settings["busyCpu"] = Int(LoadMonitor.cpuMax); settings["busyGpu"] = Int(LoadMonitor.gpuMax)
+        settings["kakaoOn"] = s.kakaoOn; settings["summary"] = s.summary; settings["busyCheck"] = LoadMonitor.enabled
+        let busy = running == nil && busyArgs != nil ? busyNow : nil
+        var tail: [String] = []
+        if let t = try? String(contentsOfFile: s.homeDir + "/logs/rappo.log", encoding: .utf8) {
+            tail = Array(t.split(separator: "\n", omittingEmptySubsequences: false).suffix(60).map(String.init))
+        }
+        let st: [String: Any] = [
+            "at": Date().timeIntervalSince1970, "pid": ProcessInfo.processInfo.processIdentifier,
+            "state": running != nil ? "running" : (busy != nil ? "busy" : (deferredWork ? "deferred" : "idle")),
+            "busyReason": busy ?? "", "statusLine": statusLine.title, "lastRun": lastRun, "lastError": lastError,
+            "load": ["cpu": load.cpuAvg as Any, "gpu": load.gpuAvg as Any, "pressure": load.pressure, "cpuMax": LoadMonitor.cpuMax, "gpuMax": LoadMonitor.gpuMax],
+            "keepAwake": awakeID != 0, "fullDiskAccess": hasFullDiskAccess, "server": server?.isRunning == true,
+            "settings": settings, "logTail": tail, "acks": acks]
+        guard JSONSerialization.isValidJSONObject(st), let data = try? JSONSerialization.data(withJSONObject: st) else { return }
+        let path = bridgeDir + "/app-status.json", tmp = path + ".tmp"
+        if FileManager.default.createFile(atPath: tmp, contents: data, attributes: [.posixPermissions: 0o600]) {
+            _ = rename(tmp, path)
+        }
     }
 
     func alert(_ title: String, _ text: String) {
