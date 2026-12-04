@@ -178,6 +178,20 @@ def allowed_ip(ip: str) -> bool:
     return any(a in n for n in PRIVATE_NETS)
 
 
+def lan_address() -> str:
+    """이 맥의 집·사무실 와이파이(사설망) 주소. VPN·Tailscale 주소는 빼고, 없으면 빈 문자열."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as so:
+            so.connect(("192.0.2.1", 9))       # 패킷은 안 나감 — 기본 경로의 내 주소만 알아냄
+            ip = so.getsockname()[0]
+        a = ipaddress.ip_address(ip)
+        if a.is_private and a not in ipaddress.ip_network("100.64.0.0/10") and not a.is_loopback:
+            return ip
+    except OSError:
+        pass
+    return ""
+
+
 def allowed_host(host: str) -> bool:
     """Host 머리글 검사 — DNS 리바인딩 막기. 남의 도메인(evil.example)이 이 맥 주소로 바뀌어 들어와도
     브라우저가 보내는 Host 는 그 도메인이라 여기서 거절된다. 허용: 사설 IP 숫자 주소 · localhost · 이 맥 이름(.local) ·
@@ -2227,6 +2241,8 @@ class H(BaseHTTPRequestHandler):
             return self.static(u.path[len("/static/"):])
         if not u.path.startswith("/api/"):
             return self.send(404, b"not found", "text/plain")
+        if u.path == "/api/where":         # 폰 앱이 집 와이파이 주소를 배워 두고, 같은 망이면 VPN 없이 바로 붙는다
+            return self.json({"lan": lan_address(), "port": PORT})
         if u.path == "/api/me":
             uid = self.user()
             extra = None
