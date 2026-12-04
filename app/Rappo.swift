@@ -2030,6 +2030,20 @@ final class SettingsWindow: NSWindowController {
     @objc func enroll() { app?.enrollVoice() }
     @objc func toggleAwake() { app?.toggleAwake(); refreshStatus() }
     // 화면 끄기 단축키
+    // 키 코드 → 이름 (미국 자판 기준 자리). 입력 소스(한글·영어)와 무관하게 같은 키는 같은 이름
+    static let keyNames: [Int: String] = {
+        var m: [Int: String] = [:]
+        let letters: [(Int, String)] = [(kVK_ANSI_A, "A"), (kVK_ANSI_B, "B"), (kVK_ANSI_C, "C"), (kVK_ANSI_D, "D"), (kVK_ANSI_E, "E"), (kVK_ANSI_F, "F"),
+            (kVK_ANSI_G, "G"), (kVK_ANSI_H, "H"), (kVK_ANSI_I, "I"), (kVK_ANSI_J, "J"), (kVK_ANSI_K, "K"), (kVK_ANSI_L, "L"), (kVK_ANSI_M, "M"),
+            (kVK_ANSI_N, "N"), (kVK_ANSI_O, "O"), (kVK_ANSI_P, "P"), (kVK_ANSI_Q, "Q"), (kVK_ANSI_R, "R"), (kVK_ANSI_S, "S"), (kVK_ANSI_T, "T"),
+            (kVK_ANSI_U, "U"), (kVK_ANSI_V, "V"), (kVK_ANSI_W, "W"), (kVK_ANSI_X, "X"), (kVK_ANSI_Y, "Y"), (kVK_ANSI_Z, "Z"),
+            (kVK_ANSI_0, "0"), (kVK_ANSI_1, "1"), (kVK_ANSI_2, "2"), (kVK_ANSI_3, "3"), (kVK_ANSI_4, "4"), (kVK_ANSI_5, "5"),
+            (kVK_ANSI_6, "6"), (kVK_ANSI_7, "7"), (kVK_ANSI_8, "8"), (kVK_ANSI_9, "9"),
+            (kVK_ANSI_Minus, "-"), (kVK_ANSI_Equal, "="), (kVK_ANSI_LeftBracket, "["), (kVK_ANSI_RightBracket, "]"), (kVK_ANSI_Backslash, "\\"),
+            (kVK_ANSI_Semicolon, ";"), (kVK_ANSI_Quote, "'"), (kVK_ANSI_Comma, ","), (kVK_ANSI_Period, "."), (kVK_ANSI_Slash, "/"), (kVK_ANSI_Grave, "`")]
+        for (c, n) in letters { m[c] = n }
+        return m
+    }()
     func loadHotkey() {
         guard let app = app else { return }
         hotkeyCheck.state = app.hotkeyOn ? .on : .off
@@ -2078,12 +2092,11 @@ final class SettingsWindow: NSWindowController {
             let code = Int(ev.keyCode)
             var name = fkeys[code] ?? ""
             if name.isEmpty {
-                // 글자는 ⌥ 등으로 바뀌기 전의 글자로 (⌥L → ¬ 가 아니라 L)
-                let raw = (ev.charactersIgnoringModifiers ?? "").uppercased()
-                guard mods & (cmdKey | optionKey | controlKey) != 0, raw.count == 1, let ch = raw.first, ch.isASCII, !ch.isWhitespace else {
+                // 키 이름은 '자판 위치(키 코드)'로 정한다 — 한글 입력 상태(ㅣ)나 ⌥ 로 바뀐 글자(¬)와 상관없이 L
+                guard mods & (cmdKey | optionKey | controlKey) != 0, let n = SettingsWindow.keyNames[code] else {
                     NSSound.beep(); return nil
                 }
-                name = String(ch)
+                name = n
             }
             let ud = UserDefaults.standard
             ud.set(code, forKey: "hotkeyCode"); ud.set(mods, forKey: "hotkeyMods"); ud.set(name, forKey: "hotkeyName"); ud.set(true, forKey: "hotkeyOn")
