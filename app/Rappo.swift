@@ -1091,6 +1091,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notify("주소를 복사했어요", "\(a) — 다른 기기 브라우저에 붙여 넣으세요", header: "Rappo 서버")
     }
 
+    // 설정 창·계정 창에 보여 줄 접속 주소 (꺼져 있으면 nil)
+    func serverAddressLine() -> String? {
+        guard server?.isRunning == true else { return nil }
+        let lan = AppDelegate.lanAddresses().first(where: { !$0.hasPrefix("100.") }).map { "http://\($0):\(serverPort)" } ?? "http://127.0.0.1:\(serverPort)"
+        return "와이파이·WireGuard  \(lan)" + (AppDelegate.tailscaleAddress().map { "\nTailscale  http://\($0):\(serverPort)" } ?? "")
+    }
+
     // Tailscale(100.64.0.0/10) 주소 — 있으면 Tailscale 이 켜져 있는 것
     static func tailscaleAddress() -> String? {
         lanAddresses().first { a in
@@ -1313,7 +1320,7 @@ final class AccountsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
 
     func build() {
         guard let v = window?.contentView else { return }
-        info.stringValue = "다른 PC·폰에서 라포 웹(http://이 맥 주소:8790)에 로그인할 아이디예요. 비밀번호는 이 맥에 해시로만 저장되고, 같은 Wi-Fi·Tailscale 에서만 접속돼요."
+        info.stringValue = "다른 PC·폰에서 라포 웹(http://이 맥 주소:8790)에 로그인할 아이디·비밀번호예요. 비밀번호는 이 맥에 해시로만 저장돼요. 첫 계정은 관리자(폰에서 맥 관리 가능)가 돼요."
         info.font = .systemFont(ofSize: 12)
         info.textColor = .secondaryLabelColor
         addr.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -1461,7 +1468,7 @@ final class AccountsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         let a = NSAlert()
         a.messageText = title
         a.informativeText = text
-        a.beginSheetModal(for: window!)
+        if let w = table.window ?? window { a.beginSheetModal(for: w) } else { a.runModal() }
     }
 
     @objc func addUser() {
@@ -1522,7 +1529,16 @@ final class SettingsWindow: NSWindowController {
     let modePopup = NSPopUpButton()
     let intervalField = SettingsWindow.numField()
     let meField = NSTextField()
-    // 고급
+    // 바쁘면 미루기 · 잠자기 막기 · 웹·폰 접속
+    let busyCheck = NSButton(checkboxWithTitle: "게임 등으로 컴퓨터가 바쁘면 자동 정리를 미루기", target: nil, action: nil)
+    let busyCpuPopup = NSPopUpButton()
+    let busyGpuPopup = NSPopUpButton()
+    let awakeCheck = NSButton(checkboxWithTitle: "잠자기 막기 — 컴퓨터는 깨어 있고 화면만 꺼지게", target: nil, action: nil)
+    let serverCheck = NSButton(checkboxWithTitle: "다른 기기에서 접속 허용 (라포 웹 · 안드로이드 앱)", target: nil, action: nil)
+    let serverAddr = NSTextField(wrappingLabelWithString: "")
+    var accounts: AccountsWindow?
+    static let cpuSteps = [30, 40, 50, 60, 70, 80, 90], gpuSteps = [20, 30, 40, 50, 60, 70, 80]
+    // 녹취 확인 · 카톡 내보내기
     let recordPopup = NSPopUpButton()
     let pollField = SettingsWindow.numField()
     let kakaoField = SettingsWindow.pathLabel()
@@ -1596,6 +1612,25 @@ final class SettingsWindow: NSWindowController {
         ])
         return v
     }
+    // 길어지는 탭: 세로로 스크롤
+    final class FlipView: NSView { override var isFlipped: Bool { true } }
+    func scrollPage(_ views: [NSView]) -> NSView {
+        let st = NSStackView(views: views)
+        st.orientation = .vertical; st.alignment = .leading; st.spacing = 10
+        st.edgeInsets = NSEdgeInsets(top: 18, left: 22, bottom: 18, right: 22)
+        st.translatesAutoresizingMaskIntoConstraints = false
+        let doc = FlipView(); doc.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(st)
+        let sc = NSScrollView(); sc.hasVerticalScroller = true; sc.drawsBackground = false; sc.autohidesScrollers = true
+        sc.documentView = doc
+        NSLayoutConstraint.activate([
+            st.topAnchor.constraint(equalTo: doc.topAnchor), st.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
+            st.trailingAnchor.constraint(equalTo: doc.trailingAnchor), st.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
+            doc.widthAnchor.constraint(equalTo: sc.contentView.widthAnchor),
+        ])
+        return sc
+    }
+    let smsState = SettingsWindow.note("")
     func gap(_ h: CGFloat = 6) -> NSView { let v = NSView(); v.heightAnchor.constraint(equalToConstant: h).isActive = true; return v }
 
     // MARK: 화면
@@ -1623,82 +1658,114 @@ final class SettingsWindow: NSWindowController {
         meField.widthAnchor.constraint(equalToConstant: 300).isActive = true
         meField.target = self; meField.action = #selector(changed)
 
-        let general = page([
-            header("녹취"),
-            row([NSTextField(labelWithString: "폴더"), recordField, button("변경…", #selector(pickRecord)), button("열기", #selector(openRecord))]),
-            row([skipOldCheck, sincePicker]),
+        busyCheck.target = self; busyCheck.action = #selector(changed)
+        busyCpuPopup.addItems(withTitles: SettingsWindow.cpuSteps.map { "CPU \($0)%" })
+        busyGpuPopup.addItems(withTitles: SettingsWindow.gpuSteps.map { "GPU \($0)%" })
+        for p in [busyCpuPopup, busyGpuPopup] { p.target = self; p.action = #selector(changed) }
+        awakeCheck.target = self; awakeCheck.action = #selector(toggleAwake)
+        serverCheck.target = self; serverCheck.action = #selector(toggleServer)
+        serverAddr.font = .systemFont(ofSize: 12)
+        serverAddr.isSelectable = true
+        serverAddr.preferredMaxLayoutWidth = 500
+        let label = { (t: String) in NSTextField(labelWithString: t) }
+
+        // 1. 기본: 앱 · 노트를 넣는 곳(옵시디언 · 캘린더)
+        let basic = scrollPage([
+            header("앱"),
+            loginCheck,
+            row([label("전체 디스크 접근 권한"), fdaState, button("시스템 설정 열기", #selector(openPrivacy))]),
+            SettingsWindow.note("카카오톡·메일·네트워크 드라이브의 녹취를 읽으려면 필요해요. 시스템 설정 목록에 Rappo 를 추가해 켜 주세요."),
+            awakeCheck,
+            SettingsWindow.note("정리와 접속 서버가 밤새 돌 수 있게 맥은 깨어 두고, 화면은 평소처럼 꺼져요."),
             gap(),
             header("옵시디언"),
-            row([NSTextField(labelWithString: "볼트"), vaultField, button("변경…", #selector(pickVault))]),
+            row([label("볼트"), vaultField, button("변경…", #selector(pickVault))]),
             row([button("옵시디언에 설치·업데이트", #selector(installObsidian)), button("대시보드 열기", #selector(openDashboard))]),
             obsidianState,
             gap(),
-            header("앱"),
-            loginCheck,
-            row([NSTextField(labelWithString: "전체 디스크 접근 권한"), fdaState, button("시스템 설정 열기", #selector(openPrivacy))]),
-            SettingsWindow.note("카카오톡 대화와 네트워크 드라이브의 녹취를 읽으려면 필요해요. 시스템 설정 목록에 Rappo 를 추가해 켜 주세요."),
-        ])
-        let kakao = page([
-            kakaoCheck,
-            SettingsWindow.note("카카오톡 맥 앱에 로그인되어 있어야 해요. 대화는 이 맥 안에서만 읽어요."),
-            gap(),
-            row([NSTextField(labelWithString: "가져오는 때"), modePopup]),
-            row([NSTextField(labelWithString: "간격"), intervalField, NSTextField(labelWithString: "분마다")]),
-            gap(),
-            row([NSTextField(labelWithString: "내 카톡 이름"), meField]),
-            SettingsWindow.note("대화에서 ‘나’로 표시할 이름이에요. 보통은 비워 두면 돼요."),
-        ])
-        let ai = page([
-            header("정리 시간"),
-            row([runPopup]),
-            row([NSTextField(labelWithString: "정해진 시간"), startPopup, NSTextField(labelWithString: "부터"), endPopup, NSTextField(labelWithString: "까지")]),
-            runNote,
-            gap(),
-            header("통화 요약 AI"),
-            summaryCheck,
-            row([NSTextField(labelWithString: "사용할 AI"), aiPopup]),
-            row([NSTextField(labelWithString: "로컬 모델"), modelField, button("빈 요약 채우기", #selector(resummarize))]),
-            aiState,
-            SettingsWindow.note("로컬 모델은 이 맥 안에서만 돌아서 통화 내용이 밖으로 나가지 않아요. 기본은 Apple 실리콘용 MLX 로 돌리는 Qwen3.5 4B 예요 (필요할 때만 띄우고 끝나면 내려요)."),
-            gap(),
             header("캘린더"),
             calCheck,
-            row([NSTextField(labelWithString: "넣을 캘린더"), calPopup, button("접근 허용", #selector(allowCalendar))]),
+            row([label("넣을 캘린더"), calPopup, button("접근 허용", #selector(allowCalendar))]),
             calState,
-            SettingsWindow.note("구글 캘린더는 시스템 설정 › 인터넷 계정에 Google 계정을 추가하면 여기 목록에 나타나요. 넣은 일정은 구글 캘린더와 폰에도 동기화돼요."),
+            SettingsWindow.note("구글 캘린더는 시스템 설정 › 인터넷 계정에 Google 계정을 추가하면 목록에 나타나요."),
         ])
-        let tools = page([
-            header("도구"),
-            row([button("지금 정리하기", #selector(runNow)), button("빈 요약 채우기", #selector(resummarize)), button("로그 보기", #selector(openLog))]),
-            row([button("내 목소리 등록…", #selector(enroll))]),
-            SettingsWindow.note("내 목소리만 녹음된 파일(10초 이상)을 등록하면 전사문에서 ‘나’와 상대를 구분해요."),
-            gap(),
-            header("녹취 폴더 확인 방식"),
-            row([recordPopup, NSTextField(labelWithString: "확인 간격"), pollField, NSTextField(labelWithString: "분")]),
+        // 2. 가져오기: 통화 녹취 · 카카오톡 · 문자 · 메일
+        let sources = scrollPage([
+            header("📞 통화 녹취"),
+            row([label("폴더"), recordField, button("변경…", #selector(pickRecord)), button("열기", #selector(openRecord))]),
+            row([skipOldCheck, sincePicker]),
+            row([label("새 녹취 확인"), recordPopup, label("간격"), pollField, label("분")]),
             watchState,
-            SettingsWindow.note("NAS 같은 네트워크 드라이브는 새 파일을 바로 알 수 없어서, 자동이면 정해진 간격마다 확인해요."),
+            row([button("내 목소리 등록…", #selector(enroll))]),
+            SettingsWindow.note("내 목소리만 녹음된 파일(10초 이상)을 등록하면 전사문에서 ‘나’와 상대를 구분해요. 나스 폴더는 자동이면 정해진 간격마다 확인해요."),
             gap(),
-            header("카카오톡 내보내기 파일"),
-            row([kakaoField, button("변경…", #selector(pickKakao))]),
-            SettingsWindow.note("카톡에서 ‘대화 내보내기’로 받은 파일을 이 폴더에 넣으면 함께 정리해요. (맥 앱 대화는 자동이라 필요 없어요)"),
+            header("💬 카카오톡"),
+            kakaoCheck,
+            row([label("가져오는 때"), modePopup, label("간격"), intervalField, label("분")]),
+            row([label("내 카톡 이름"), meField]),
+            row([label("내보내기 파일 폴더 (선택)"), kakaoField, button("변경…", #selector(pickKakao))]),
+            SettingsWindow.note("카카오톡 맥 앱 대화는 자동으로 읽어요. ‘대화 내보내기’ 파일은 위 폴더에 넣으면 함께 정리해요."),
             gap(),
-            button("모든 설정을 처음 값으로", #selector(resetDefaults)),
+            header("✉️ 문자 · 메일"),
+            row([smsState, button("열기", #selector(openSms))]),
+            SettingsWindow.note("문자: 녹취 폴더 옆 ‘문자’·‘메시지’·‘메세지’ 폴더의 갤럭시 문자 백업(SMS Backup & Restore)에서 가장 최근 파일을 읽어요.\n메일: 맥 메일 앱에 넣은 계정(Gmail·네이버 등)의 최근 7일 메일을 읽어요. 따로 켤 것은 없어요."),
+        ])
+        // 3. 정리·AI: 언제 · 어떤 AI · 바쁠 때
+        let ai = scrollPage([
+            header("정리 시간"),
+            row([runPopup]),
+            row([label("정해진 시간"), startPopup, label("부터"), endPopup, label("까지")]),
+            runNote,
+            gap(),
+            header("요약 AI"),
+            summaryCheck,
+            row([label("사용할 AI"), aiPopup]),
+            row([label("로컬 모델"), modelField, button("빈 요약 채우기", #selector(resummarize))]),
+            aiState,
+            gap(),
+            header("컴퓨터가 바쁠 때"),
+            busyCheck,
+            row([label("기준"), busyCpuPopup, busyGpuPopup, label("넘으면 (1분 평균)")]),
+            SettingsWindow.note("메모리가 부족할 때도 미뤄요. 2분마다 다시 보고, 직접 누른 ‘지금 정리하기’는 바로 해요."),
+        ])
+        let acc = AccountsWindow(codeDir: app?.serverDir ?? "", env: app?.serverEnv ?? [:]) { [weak self] in self?.app?.serverAddressLine() }
+        accounts = acc
+        acc.addr.isHidden = true          // 주소는 위에서 이미 보여 줌
+        let accView = acc.window!.contentView!
+        acc.window!.contentView = NSView()
+        acc.window!.orderOut(nil)
+        accView.translatesAutoresizingMaskIntoConstraints = false
+        accView.heightAnchor.constraint(equalToConstant: 330).isActive = true
+        accView.widthAnchor.constraint(equalToConstant: 572).isActive = true
+        let web = page([
+            serverCheck,
+            serverAddr,
+            SettingsWindow.note("같은 와이파이에서는 위 주소를, 밖에서는 WireGuard 나 Tailscale 로 집 네트워크에 붙은 뒤 같은 주소를 열어요. 공유기 포트는 열지 마세요."),
+            gap(2),
+            header("로그인 아이디 · 비밀번호"),
+            accView,
         ])
 
         let tabs = NSTabView()
-        for (t, v) in [("일반", general), ("카카오톡", kakao), ("정리·AI·캘린더", ai), ("고급", tools)] {
+        for (t, v) in [("기본", basic), ("가져오기", sources), ("정리·AI", ai), ("웹·폰 접속", web)] {
             let it = NSTabViewItem(identifier: t); it.label = t; it.view = v; tabs.addTabViewItem(it)
         }
-        tabs.translatesAutoresizingMaskIntoConstraints = false
+        // 아래 줄: 어느 탭에서나 쓰는 것
+        let spacer = NSView(); spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let foot = NSStackView(views: [button("지금 정리하기", #selector(runNow)), button("로그 보기", #selector(openLog)), spacer, button("모든 설정을 처음 값으로", #selector(resetDefaults))])
+        foot.spacing = 8
         let cv = window!.contentView!
-        cv.addSubview(tabs)
+        for x in [tabs, foot] as [NSView] { x.translatesAutoresizingMaskIntoConstraints = false; cv.addSubview(x) }
         NSLayoutConstraint.activate([
             tabs.topAnchor.constraint(equalTo: cv.topAnchor, constant: 12),
             tabs.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 12),
             tabs.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -12),
-            tabs.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -12),
-            tabs.widthAnchor.constraint(equalToConstant: 580),
-            tabs.heightAnchor.constraint(equalToConstant: 600),
+            tabs.widthAnchor.constraint(equalToConstant: 620),
+            tabs.heightAnchor.constraint(equalToConstant: 560),
+            foot.topAnchor.constraint(equalTo: tabs.bottomAnchor, constant: 10),
+            foot.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 20),
+            foot.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -20),
+            foot.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -14),
         ])
     }
 
@@ -1725,8 +1792,12 @@ final class SettingsWindow: NSWindowController {
         aiPopup.selectItem(at: s.aiEngine)
         modelField.stringValue = s.aiModel
         calCheck.state = s.calOn ? .on : .off
+        busyCheck.state = LoadMonitor.enabled ? .on : .off
+        busyCpuPopup.selectItem(at: SettingsWindow.cpuSteps.firstIndex(of: Int(LoadMonitor.cpuMax)) ?? 2)
+        busyGpuPopup.selectItem(at: SettingsWindow.gpuSteps.firstIndex(of: Int(LoadMonitor.gpuMax)) ?? 2)
         fillCalendars()
         refreshStatus()
+        accounts?.reload()
     }
 
     func fillCalendars() {
@@ -1760,6 +1831,17 @@ final class SettingsWindow: NSWindowController {
         obsidianState.stringValue = !hasVault ? "⚠️ 이 폴더는 옵시디언 볼트가 아니에요. ‘변경…’으로 볼트를 골라 주세요."
             : hasDash ? "✅ 대시보드: \(s.baseDir)/라포 홈" : "아직 설치 전이에요. ‘옵시디언에 설치·업데이트’를 눌러 주세요."
         watchState.stringValue = "지금: " + app.recordLine.title.replacingOccurrences(of: "녹취: ", with: "")
+        awakeCheck.state = app.awakeID != 0 ? .on : .off
+        if let d = smsDir {
+            let n = ((try? FileManager.default.contentsOfDirectory(atPath: d)) ?? []).filter { $0.lowercased().hasSuffix(".xml") }.count
+            smsState.stringValue = "문자 백업 폴더: \((d as NSString).lastPathComponent) · 파일 \(n)개"
+        } else { smsState.stringValue = "문자 백업 폴더가 아직 없어요 (녹취 폴더 옆에 ‘문자’ 폴더를 만들어 백업 파일을 넣어 주세요)" }
+        let on = app.server?.isRunning == true
+        serverCheck.state = on ? .on : .off
+        serverAddr.stringValue = app.serverAddressLine() ?? "꺼져 있어요 — 켜면 이 맥 주소가 여기 나와요"
+        serverAddr.textColor = on ? .labelColor : .secondaryLabelColor
+        busyCpuPopup.isEnabled = busyCheck.state == .on
+        busyGpuPopup.isEnabled = busyCheck.state == .on
         let k = s.kakaoOn
         modePopup.isEnabled = k
         meField.isEnabled = k
@@ -1807,6 +1889,10 @@ final class SettingsWindow: NSWindowController {
         let m = modelField.stringValue.trimmingCharacters(in: .whitespaces)
         s.aiModel = m
         s.calOn = calCheck.state == .on
+        let ud = UserDefaults.standard
+        ud.set(busyCheck.state == .on, forKey: "busyCheck")
+        ud.set(SettingsWindow.cpuSteps[max(0, busyCpuPopup.indexOfSelectedItem)], forKey: "busyCpu")
+        ud.set(SettingsWindow.gpuSteps[max(0, busyGpuPopup.indexOfSelectedItem)], forKey: "busyGpu")
         if let id = calPopup.selectedItem?.representedObject as? String { s.calId = id }
         if s.calOn { app?.syncCalendar() }
         if let app = app, (loginCheck.state == .on) != app.loginEnabled { app.toggleLogin() }
@@ -1855,6 +1941,19 @@ final class SettingsWindow: NSWindowController {
     @objc func resummarize() { app?.runResummarize() }
     @objc func openLog() { app?.openLog() }
     @objc func enroll() { app?.enrollVoice() }
+    @objc func toggleAwake() { app?.toggleAwake(); refreshStatus() }
+    // 녹취 폴더 옆 문자 백업 폴더 (sms.py 와 같은 이름들, 나스의 자모 풀린 이름도)
+    var smsDir: String? {
+        let parent = (s.recordDir as NSString).deletingLastPathComponent
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: parent) else { return nil }
+        let want = Set(["문자", "메시지", "메세지"])
+        return names.first { want.contains($0.precomposedStringWithCanonicalMapping) }.map { parent + "/" + $0 }
+    }
+    @objc func openSms() { if let d = smsDir { NSWorkspace.shared.open(URL(fileURLWithPath: d)) } }
+    @objc func toggleServer() {
+        app?.toggleServer()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.refreshStatus(); self?.accounts?.reload() }
+    }
 
     @objc func resetDefaults() {
         let a = NSAlert()
