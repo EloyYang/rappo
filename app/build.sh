@@ -41,6 +41,8 @@ cat >"$APP/Contents/Info.plist" <<EOF
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>NSCalendarsFullAccessUsageDescription</key><string>챙길 날과 대화에서 정한 일정을 캘린더에 넣어요.</string>
   <key>NSCalendarsUsageDescription</key><string>챙길 날과 대화에서 정한 일정을 캘린더에 넣어요.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>같은 와이파이의 폰·다른 기기에서 라포 웹에 들어올 수 있게 해요.</string>
+  <key>NSBonjourServices</key><array><string>_rappo._tcp</string></array>
   <key>CNCodeDir</key><string>$CODE</string>
   <key>CNServerDir</key><string>$HERE</string>
   <key>CNInterval</key><string>$INTERVAL</string>

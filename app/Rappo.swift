@@ -10,6 +10,7 @@ import EventKit
 import IOKit
 import IOKit.pwr_mgt
 import Carbon
+import Network
 
 // MARK: - 컴퓨터가 바쁜지 (게임 등) — 10초마다 재서 최근 1분 평균으로 본다
 final class LoadMonitor {
@@ -1051,6 +1052,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshServerMenu()
     }
 
+    // macOS 15 부터 '로컬 네트워크' 권한이 없으면 같은 와이파이의 폰에 답을 못 보낸다
+    // (서버는 Rappo 가 띄우므로 Rappo 의 권한을 따름. WireGuard·Tailscale 같은 터널로 오는 요청은 상관없음).
+    // 이 맥의 Bonjour 를 잠깐 둘러보면 macOS 가 허용 창을 띄운다. 이미 정했으면 아무것도 안 뜬다.
+    var lanBrowser: NWBrowser?
+    func askLocalNetwork() {
+        guard lanBrowser == nil else { return }
+        let b = NWBrowser(for: .bonjour(type: "_rappo._tcp", domain: nil), using: .tcp)
+        b.stateUpdateHandler = { _ in }
+        b.start(queue: .main)
+        lanBrowser = b
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            self?.lanBrowser?.cancel()
+            self?.lanBrowser = nil
+        }
+    }
+
     func startServer() {
         if server?.isRunning == true { return }
         let p = Process()
@@ -1088,6 +1105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             serverStopping = false
             try p.run()
             server = p
+            askLocalNetwork()
         } catch {
             alert("Rappo 서버를 켜지 못했어요", error.localizedDescription)
         }
