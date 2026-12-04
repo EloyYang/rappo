@@ -4022,7 +4022,7 @@ const SLASH_ITEMS = [
   { icon: '💡', label: '콜아웃 팁', desc: '[!tip] 상자', keys: ['callout', 'tip', 'hint', '팁'], run: callout('tip', '팁') },
   { icon: '⚠️', label: '콜아웃 주의', desc: '[!warning] 상자', keys: ['callout', 'warning', 'caution', '경고', '주의'], run: callout('warning', '주의') },
   { icon: '▸', label: '접기 토글', desc: '눌러서 펼치는 칸', keys: ['toggle', 'fold', 'collapse', 'details', '토글', '접기'], run: (ed, s, e) => {
-    const t = '> [!note]- 제목\n> 내용'; putBlock(ed, s, e, t, [10, 12]);
+    const t = '> [!note]- 제목\n> 내용'; putBlock(ed, s, e, t, [11, 13]);
   } },
   { icon: '―', label: '구분선', desc: '가로 줄', keys: ['divider', 'hr', 'line', 'separator', '선'], run: (ed, s, e) => putBlock(ed, s, e, '---\n') },
   { icon: '</>', label: '코드 블록', desc: '``` 코드', keys: ['code', 'codeblock', '코드'], run: (ed, s, e) => putBlock(ed, s, e, '```\n\n```', [4, 4]) },
