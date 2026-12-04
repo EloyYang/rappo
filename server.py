@@ -794,7 +794,7 @@ def vault_notes():
 # server.py 는 앱 설정(UserDefaults)을 직접 건드리지 않고, 셸 명령도 돌리지 않는다. 허용된 명령을 파일로 두면 앱이 확인하고 한다.
 MAC_INT = {"recordMode": (0, 3), "pollMin": (1, 120), "intervalMin": (5, 1440), "kakaoMode": (0, 2), "runMode": (0, 2),
            "winStart": (0, 23), "winEnd": (0, 23), "busyCpu": (10, 100), "busyGpu": (10, 100)}
-MAC_BOOL = {"kakaoOn", "summary", "busyCheck"}
+MAC_BOOL = {"kakaoOn", "summary", "busyCheck", "hotkeyOn"}
 
 
 def is_admin(uid: str) -> bool:

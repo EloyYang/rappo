@@ -1474,7 +1474,8 @@ async function macPage() {
     row('카톡 반영', sel('kakaoMode')), row('카톡 주기', sel('intervalMin'), '정해진 주기일 때'),
     row('녹취 감시', sel('recordMode'), '자동 = 나스면 주기 확인'), row('녹취 확인 주기', sel('pollMin')),
     row('정리 시간', sel('runMode')), row('몰아서 정리 시작', sel('winStart')), row('몰아서 정리 끝', sel('winEnd')),
-    row('바쁘면 미루기', tgl('busyCheck'), '게임 등으로 바쁘면 자동 정리를 미뤄요'), row('CPU 기준', sel('busyCpu')), row('GPU 기준', sel('busyGpu')));
+    row('바쁘면 미루기', tgl('busyCheck'), '게임 등으로 바쁘면 자동 정리를 미뤄요'), row('CPU 기준', sel('busyCpu')), row('GPU 기준', sel('busyGpu')),
+    row('화면 끄기 단축키', tgl('hotkeyOn'), S.hotkeyError ? '⚠️ ' + S.hotkeyError : `맥에서 ${S.hotkeyText || '⌥L'} — 키 조합은 맥의 Rappo 설정에서 바꿔요`));
   const pre = h('pre', { cls: 'mac-log' }, (st.logTail || []).join('\n') || '로그가 없어요');
   setTimeout(() => { pre.scrollTop = pre.scrollHeight; }, 0);      // 최신 줄이 보이게
   const logCard = card('마지막 정리 로그', null, null, pre);

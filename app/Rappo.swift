@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 import EventKit
 import IOKit
 import IOKit.pwr_mgt
+import Carbon
 
 // MARK: - 컴퓨터가 바쁜지 (게임 등) — 10초마다 재서 최근 1분 평균으로 본다
 final class LoadMonitor {
@@ -261,6 +262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let serverOpenItem = NSMenuItem(title: "브라우저에서 라포 웹 열기", action: #selector(openServerPage), keyEquivalent: "")
     let serverAccItem = NSMenuItem(title: "접속 계정 관리…", action: #selector(openAccounts), keyEquivalent: "")
     let awakeItem = NSMenuItem(title: "잠자기 막기 (화면만 꺼짐)", action: #selector(toggleAwake), keyEquivalent: "")
+    let displayOffItem = NSMenuItem(title: "화면 끄기", action: #selector(displayOff), keyEquivalent: "")
     var awakeID: IOPMAssertionID = 0
     var bridgeTimer: Timer?
     var statusTimer: Timer?
@@ -380,6 +382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // 설정이 바뀔 때마다 감시·타이머를 다시 건다
     func applySettings() {
+        registerHotkey()
         watchers.removeAll()
         // 옵시디언에서 녹음한 회의 (볼트/<저장 폴더>/회의/녹음)
         let meetDir = s.vaultDir + "/" + s.baseDir + "/회의/녹음"
@@ -473,7 +476,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         awakeItem.target = self
         awakeItem.toolTip = "컴퓨터는 자지 않고(정리·서버가 계속 돌고) 화면만 꺼질 수 있게 해요. 폰의 '맥 관리'에서도 켜고 끌 수 있어요."
         menu.addItem(awakeItem)
-        add("화면 끄기", #selector(displayOff), "")
+        displayOffItem.target = self
+        menu.addItem(displayOffItem)
         menu.addItem(.separator())
         add("설정…", #selector(openSettings), ",")
         add("Rappo 종료", #selector(quit), "q")
@@ -1194,6 +1198,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc func toggleAwake() { setAwake(awakeID == 0); writeStatus() }
     @objc func displayOff() { _ = displaySleep() }
+
+    // MARK: - 화면 끄기 단축키 (어디서든, 기본 ⌥L)
+    // Carbon RegisterEventHotKey — 손쉬운 사용 권한이 필요 없다. 설정은 UserDefaults: hotkeyOn · hotkeyCode · hotkeyMods · hotkeyName
+    static let defaultHotkey = (code: kVK_ANSI_L, mods: optionKey, name: "L")
+    var hotKeyRef: EventHotKeyRef?
+    var hotKeyHandler: EventHandlerRef?
+    var hotkeyError: String?
+    var hotkeyOn: Bool { UserDefaults.standard.object(forKey: "hotkeyOn") as? Bool ?? true }
+    var hotkey: (code: Int, mods: Int, name: String) {
+        let ud = UserDefaults.standard
+        guard ud.object(forKey: "hotkeyCode") != nil, let name = ud.string(forKey: "hotkeyName") else { return AppDelegate.defaultHotkey }
+        return (ud.integer(forKey: "hotkeyCode"), ud.integer(forKey: "hotkeyMods"), name)
+    }
+    static func modSymbols(_ mods: Int) -> String {
+        (mods & controlKey != 0 ? "⌃" : "") + (mods & optionKey != 0 ? "⌥" : "") + (mods & shiftKey != 0 ? "⇧" : "") + (mods & cmdKey != 0 ? "⌘" : "")
+    }
+    var hotkeyText: String { let k = hotkey; return AppDelegate.modSymbols(k.mods) + k.name }
+    func unregisterHotkey() { if let r = hotKeyRef { UnregisterEventHotKey(r); hotKeyRef = nil } }
+    func registerHotkey() {
+        unregisterHotkey()
+        hotkeyError = nil
+        let k = hotkey
+        defer { updateHotkeyMenu() }
+        guard hotkeyOn else { NSLog("Rappo 단축키: 꺼짐"); return }
+        if hotKeyHandler == nil {
+            var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+            InstallEventHandler(GetApplicationEventTarget(), { _, _, user in
+                guard let user = user else { return noErr }
+                let me = Unmanaged<AppDelegate>.fromOpaque(user).takeUnretainedValue()
+                DispatchQueue.main.async { me.hotkeyPressed() }
+                return noErr
+            }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &hotKeyHandler)
+        }
+        let id = EventHotKeyID(signature: OSType(0x5241_5050), id: 1)   // 'RAPP'
+        var ref: EventHotKeyRef?
+        let st = RegisterEventHotKey(UInt32(k.code), UInt32(k.mods), id, GetApplicationEventTarget(), 0, &ref)
+        if st == noErr, ref != nil {
+            hotKeyRef = ref
+            NSLog("Rappo 단축키: 화면 끄기 \(hotkeyText) 등록됨")
+        } else {
+            hotkeyError = st == eventHotKeyExistsErr
+                ? "\(hotkeyText)는 다른 앱이 이미 쓰고 있어요. 다른 단축키로 바꿔 주세요."
+                : "\(hotkeyText) 단축키를 등록하지 못했어요 (오류 \(st)). 다른 단축키로 바꿔 주세요."
+            NSLog("Rappo 단축키: 등록 실패 \(hotkeyText) (\(st))")
+        }
+    }
+    func updateHotkeyMenu() {
+        let k = hotkey
+        let letter = k.name.count == 1 ? k.name.lowercased() : ""
+        if hotKeyRef != nil && !letter.isEmpty {
+            displayOffItem.keyEquivalent = letter
+            var m: NSEvent.ModifierFlags = []
+            if k.mods & controlKey != 0 { m.insert(.control) }
+            if k.mods & optionKey != 0 { m.insert(.option) }
+            if k.mods & shiftKey != 0 { m.insert(.shift) }
+            if k.mods & cmdKey != 0 { m.insert(.command) }
+            displayOffItem.keyEquivalentModifierMask = m
+            displayOffItem.title = "화면 끄기"
+        } else {
+            displayOffItem.keyEquivalent = ""
+            displayOffItem.title = hotKeyRef != nil ? "화면 끄기 (\(hotkeyText))" : "화면 끄기"
+        }
+    }
+    func hotkeyPressed() {
+        NSLog("Rappo 단축키: \(hotkeyText) → 화면 끄기")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            // 키에서 손을 뗄 틈을 조금 준다 (누르고 있는 동안 꺼지면 바로 다시 켜질 수 있음)
+            Thread.sleep(forTimeInterval: 0.4)
+            _ = self?.displaySleep()
+        }
+    }
     func displaySleep() -> Bool {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
@@ -1217,7 +1292,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     static let intKeys: [String: ClosedRange<Int>] = ["recordMode": 0...3, "pollMin": 1...120, "intervalMin": 5...1440, "kakaoMode": 0...2,
                                                       "runMode": 0...2, "winStart": 0...23, "winEnd": 0...23, "busyCpu": 10...100, "busyGpu": 10...100]
-    static let boolKeys: Set<String> = ["kakaoOn", "summary", "busyCheck"]
+    static let boolKeys: Set<String> = ["kakaoOn", "summary", "busyCheck", "hotkeyOn"]
     func readCommands() {
         let dir = bridgeDir + "/app-cmd", fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: dir) else { return }
@@ -1263,6 +1338,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settings["pollMin"] = s.pollMin; settings["intervalMin"] = s.intervalMin; settings["winStart"] = s.winStart; settings["winEnd"] = s.winEnd
         settings["busyCpu"] = Int(LoadMonitor.cpuMax); settings["busyGpu"] = Int(LoadMonitor.gpuMax)
         settings["kakaoOn"] = s.kakaoOn; settings["summary"] = s.summary; settings["busyCheck"] = LoadMonitor.enabled
+        settings["hotkeyOn"] = hotkeyOn; settings["hotkeyText"] = hotkeyText; settings["hotkeyError"] = hotkeyError ?? ""
         let busy = running == nil && busyArgs != nil ? busyNow : nil
         var tail: [String] = []
         if let t = try? String(contentsOfFile: s.homeDir + "/logs/rappo.log", encoding: .utf8) {
@@ -1535,6 +1611,10 @@ final class SettingsWindow: NSWindowController {
     let busyGpuPopup = NSPopUpButton()
     let awakeCheck = NSButton(checkboxWithTitle: "잠자기 막기 — 컴퓨터는 깨어 있고 화면만 꺼지게", target: nil, action: nil)
     let serverCheck = NSButton(checkboxWithTitle: "다른 기기에서 접속 허용 (라포 웹 · 안드로이드 앱)", target: nil, action: nil)
+    let hotkeyCheck = NSButton(checkboxWithTitle: "단축키로 화면 끄기", target: nil, action: nil)
+    let hotkeyBtn = NSButton(title: "⌥L", target: nil, action: nil)
+    let hotkeyState = SettingsWindow.note("")
+    var hotkeyMonitor: Any?
     let serverAddr = NSTextField(wrappingLabelWithString: "")
     var accounts: AccountsWindow?
     static let cpuSteps = [30, 40, 50, 60, 70, 80, 90], gpuSteps = [20, 30, 40, 50, 60, 70, 80]
@@ -1663,6 +1743,10 @@ final class SettingsWindow: NSWindowController {
         busyGpuPopup.addItems(withTitles: SettingsWindow.gpuSteps.map { "GPU \($0)%" })
         for p in [busyCpuPopup, busyGpuPopup] { p.target = self; p.action = #selector(changed) }
         awakeCheck.target = self; awakeCheck.action = #selector(toggleAwake)
+        hotkeyCheck.target = self; hotkeyCheck.action = #selector(toggleHotkey)
+        hotkeyBtn.target = self; hotkeyBtn.action = #selector(recordHotkey); hotkeyBtn.bezelStyle = .rounded
+        hotkeyBtn.toolTip = "누른 뒤 쓰고 싶은 키 조합을 누르세요 (⌘·⌥·⌃ 중 하나와 함께). esc 는 취소"
+        hotkeyBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 90).isActive = true
         serverCheck.target = self; serverCheck.action = #selector(toggleServer)
         serverAddr.font = .systemFont(ofSize: 12)
         serverAddr.isSelectable = true
@@ -1677,6 +1761,8 @@ final class SettingsWindow: NSWindowController {
             SettingsWindow.note("카카오톡·메일·네트워크 드라이브의 녹취를 읽으려면 필요해요. 시스템 설정 목록에 Rappo 를 추가해 켜 주세요."),
             awakeCheck,
             SettingsWindow.note("정리와 접속 서버가 밤새 돌 수 있게 맥은 깨어 두고, 화면은 평소처럼 꺼져요."),
+            row([hotkeyCheck, hotkeyBtn, button("기본값 (⌥L)", #selector(resetHotkey))]),
+            hotkeyState,
             gap(),
             header("옵시디언"),
             row([label("볼트"), vaultField, button("변경…", #selector(pickVault))]),
@@ -1832,6 +1918,7 @@ final class SettingsWindow: NSWindowController {
             : hasDash ? "✅ 대시보드: \(s.baseDir)/라포 홈" : "아직 설치 전이에요. ‘옵시디언에 설치·업데이트’를 눌러 주세요."
         watchState.stringValue = "지금: " + app.recordLine.title.replacingOccurrences(of: "녹취: ", with: "")
         awakeCheck.state = app.awakeID != 0 ? .on : .off
+        loadHotkey()
         if let d = smsDir {
             let n = ((try? FileManager.default.contentsOfDirectory(atPath: d)) ?? []).filter { $0.lowercased().hasSuffix(".xml") }.count
             smsState.stringValue = "문자 백업 폴더: \((d as NSString).lastPathComponent) · 파일 \(n)개"
@@ -1942,6 +2029,69 @@ final class SettingsWindow: NSWindowController {
     @objc func openLog() { app?.openLog() }
     @objc func enroll() { app?.enrollVoice() }
     @objc func toggleAwake() { app?.toggleAwake(); refreshStatus() }
+    // 화면 끄기 단축키
+    func loadHotkey() {
+        guard let app = app else { return }
+        hotkeyCheck.state = app.hotkeyOn ? .on : .off
+        if hotkeyMonitor == nil { hotkeyBtn.title = app.hotkeyText }
+        hotkeyBtn.isEnabled = app.hotkeyOn
+        if let e = app.hotkeyError { hotkeyState.stringValue = "⚠️ " + e; hotkeyState.textColor = .systemOrange }
+        else {
+            hotkeyState.textColor = .secondaryLabelColor
+            hotkeyState.stringValue = app.hotkeyOn
+                ? "어느 앱에서든 \(app.hotkeyText)를 누르면 화면이 꺼져요. 단추를 누르고 새 키 조합을 누르면 바뀌어요."
+                  + (app.hotkey.mods == optionKey ? " (⌥ 조합이라 그 키로 치던 특수문자는 입력되지 않아요)" : "")
+                : "꺼져 있어요. 메뉴 막대의 ‘화면 끄기’나 폰의 맥 관리로 끌 수 있어요."
+        }
+    }
+    @objc func toggleHotkey() {
+        UserDefaults.standard.set(hotkeyCheck.state == .on, forKey: "hotkeyOn")
+        app?.registerHotkey(); app?.writeStatus(); loadHotkey()
+    }
+    @objc func resetHotkey() {
+        stopRecording()
+        for k in ["hotkeyCode", "hotkeyMods", "hotkeyName"] { UserDefaults.standard.removeObject(forKey: k) }
+        UserDefaults.standard.set(true, forKey: "hotkeyOn")
+        app?.registerHotkey(); app?.writeStatus(); loadHotkey()
+    }
+    func stopRecording() {
+        if let m = hotkeyMonitor { NSEvent.removeMonitor(m); hotkeyMonitor = nil }
+    }
+    @objc func recordHotkey() {
+        guard let app = app else { return }
+        if hotkeyMonitor != nil { stopRecording(); app.registerHotkey(); loadHotkey(); return }
+        app.unregisterHotkey()      // 지금 단축키도 새로 고를 수 있게 잠깐 풀어 둔다
+        hotkeyBtn.title = "키를 누르세요…"
+        hotkeyState.textColor = .secondaryLabelColor
+        hotkeyState.stringValue = "⌘ · ⌥ · ⌃ 중 하나와 글자/숫자 키를 함께 누르세요 (F1~F12 는 혼자도 돼요). esc 는 취소."
+        hotkeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] ev in
+            guard let self = self else { return ev }
+            if ev.keyCode == UInt16(kVK_Escape) { self.stopRecording(); app.registerHotkey(); self.loadHotkey(); return nil }
+            let f = ev.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            var mods = 0
+            if f.contains(.command) { mods |= cmdKey }
+            if f.contains(.option) { mods |= optionKey }
+            if f.contains(.control) { mods |= controlKey }
+            if f.contains(.shift) { mods |= shiftKey }
+            let fkeys: [Int: String] = [kVK_F1: "F1", kVK_F2: "F2", kVK_F3: "F3", kVK_F4: "F4", kVK_F5: "F5", kVK_F6: "F6",
+                                        kVK_F7: "F7", kVK_F8: "F8", kVK_F9: "F9", kVK_F10: "F10", kVK_F11: "F11", kVK_F12: "F12"]
+            let code = Int(ev.keyCode)
+            var name = fkeys[code] ?? ""
+            if name.isEmpty {
+                // 글자는 ⌥ 등으로 바뀌기 전의 글자로 (⌥L → ¬ 가 아니라 L)
+                let raw = (ev.charactersIgnoringModifiers ?? "").uppercased()
+                guard mods & (cmdKey | optionKey | controlKey) != 0, raw.count == 1, let ch = raw.first, ch.isASCII, !ch.isWhitespace else {
+                    NSSound.beep(); return nil
+                }
+                name = String(ch)
+            }
+            let ud = UserDefaults.standard
+            ud.set(code, forKey: "hotkeyCode"); ud.set(mods, forKey: "hotkeyMods"); ud.set(name, forKey: "hotkeyName"); ud.set(true, forKey: "hotkeyOn")
+            self.stopRecording()
+            app.registerHotkey(); app.writeStatus(); self.loadHotkey()
+            return nil
+        }
+    }
     // 녹취 폴더 옆 문자 백업 폴더 (sms.py 와 같은 이름들, 나스의 자모 풀린 이름도)
     var smsDir: String? {
         let parent = (s.recordDir as NSString).deletingLastPathComponent
