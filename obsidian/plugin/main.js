@@ -4275,6 +4275,7 @@ module.exports = class RappoSearch extends Plugin {
   async quickAdd(p) {
     const kind = String(p.kind || 'note'), title = String(p.title || '').trim();
     const app = this.app;
+    if (p.open) return this.quickOpen(p);
     if (kind === 'task') { if (title) { await this.tasks.add({ text: title }); new Notice('✅ 할 일에 넣었어요: ' + title); } return; }
     if (kind === 'meeting') { if (this.recorder.on) { new Notice('이미 회의를 녹음하고 있어요'); return; } await this.recorder.start(title || '회의', null); return; }
     if (kind === 'attach') {
@@ -4299,13 +4300,31 @@ module.exports = class RappoSearch extends Plugin {
     body = body.replace(/\{\{date(:[^}]*)?\}\}/g, (x, f) => m().format(f ? f.slice(1) : 'YYYY-MM-DD'))
       .replace(/\{\{title\}\}/g, safe).replace(/\{\{time\}\}/g, m().format('HH:mm'));
     if (!body) body = `---\ntype: ${kind}\ncreated: ${today()}\n---\n`;
-    const folder = kind === 'project' ? `1. Projects/${safe}` : '0. Inbox';
+    // 노트 저장할 곳: 노치에서 고른 프로젝트·영역 폴더 (그 안에 넣고 project/area 로 이어 둔다)
+    const place = String(p.place || '').replace(/^\/+|\/+$/g, '');
+    const placeOk = kind === 'note' && /^(1\. Projects|2\. Areas)\/[^/]+$/.test(place) && !place.includes('..');
+    const folder = kind === 'project' ? `1. Projects/${safe}` : (placeOk ? place : '0. Inbox');
     let path = `${folder}/${safe}.md`, n = 2;
     if (kind !== 'project') while (app.vault.getAbstractFileByPath(path)) path = `${folder}/${safe} (${n++}).md`;
     else if (app.vault.getAbstractFileByPath(path)) { new Notice('같은 이름의 프로젝트가 이미 있어요: ' + safe); return; }
     await ensureFolder(app, folder);
     const f = await app.vault.create(path, body);
+    if (placeOk) {
+      const key = place.startsWith('1.') ? 'project' : 'area', name = place.split('/').pop();
+      try { await app.fileManager.processFrontMatter(f, (fm) => { fm[key] = [`[[${name}]]`]; }); } catch (e) { console.warn('Rappo: 노트 위치', e); }
+    }
     await app.workspace.getLeaf(false).openFile(f);
+  }
+  // 노치 '최근 만든 것'을 눌렀을 때: 그 노트(가장 최근 것)를 연다
+  async quickOpen(p) {
+    const app = this.app, kind = String(p.kind || 'note'), title = String(p.title || '').trim();
+    if (kind === 'task') { const f = this.tasks.file(); if (f) await app.workspace.getLeaf(false).openFile(f); return; }
+    const want = safeName(title);
+    if (!want) return;
+    const hits = app.vault.getMarkdownFiles().filter((f) => f.basename === want || f.basename.startsWith(want + ' (') || (kind === 'meeting' && f.basename.includes(want)));
+    hits.sort((a, b) => b.stat.ctime - a.stat.ctime);
+    if (hits[0]) await app.workspace.getLeaf(false).openFile(hits[0]);
+    else new Notice('노트를 찾지 못했어요: ' + title);
   }
   // 다른 플러그인(PARA 대시보드 등)에서 부르는 회의 버튼: 녹음 중이면 끝내고, 아니면 새 회의
   openMeeting(target) { if (this.recorder.on) this.recorder.stop(); else new MeetingModal(this, target || null).open(); }
