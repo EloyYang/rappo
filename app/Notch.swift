@@ -920,13 +920,7 @@ struct NotchContent: View {
     var body: some View {
         VStack(spacing: 12) {
             ZStack {
-                Picker("", selection: Binding(get: { model.tab }, set: { model.setTab($0) })) {
-                    Text("폴더").tag(0)
-                    Text("추가").tag(1)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 140)
+                TabSwitch(model: model)
                 if model.tab == 0 {
                     HStack(spacing: 2) {
                         Spacer()
@@ -940,6 +934,31 @@ struct NotchContent: View {
         }
         .padding(.horizontal, 18)
         .padding(.bottom, 16)
+    }
+}
+
+// 폴더 / 추가 — 기본 segmented 대신 직접 그린 것 (떠 있는 패널에서 기본 것은 눌림이 잘 안 먹는다)
+struct TabSwitch: View {
+    @ObservedObject var model: NotchModel
+    static let w: CGFloat = 76
+    var body: some View {
+        ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.08))
+            RoundedRectangle(cornerRadius: 6.5).fill(Color.white.opacity(0.2))
+                .frame(width: TabSwitch.w - 4, height: 24)
+                .offset(x: 2 + CGFloat(model.tab) * TabSwitch.w)
+            HStack(spacing: 0) {
+                ForEach(0..<2) { i in
+                    Text(i == 0 ? "폴더" : "추가")
+                        .font(.system(size: 12.5, weight: model.tab == i ? .semibold : .regular))
+                        .foregroundColor(model.tab == i ? fg : fg2)
+                        .frame(width: TabSwitch.w, height: 28)
+                        .contentShape(Rectangle())
+                        .onTapGesture { model.setTab(i) }
+                }
+            }
+        }
+        .frame(width: TabSwitch.w * 2, height: 28)
     }
 }
 
