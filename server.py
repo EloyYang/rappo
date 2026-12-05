@@ -178,6 +178,20 @@ def allowed_ip(ip: str) -> bool:
     return any(a in n for n in PRIVATE_NETS)
 
 
+def lan_address() -> str:
+    """이 맥의 집·사무실 와이파이(사설망) 주소. VPN·Tailscale 주소는 빼고, 없으면 빈 문자열."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as so:
+            so.connect(("192.0.2.1", 9))       # 패킷은 안 나감 — 기본 경로의 내 주소만 알아냄
+            ip = so.getsockname()[0]
+        a = ipaddress.ip_address(ip)
+        if a.is_private and a not in ipaddress.ip_network("100.64.0.0/10") and not a.is_loopback:
+            return ip
+    except OSError:
+        pass
+    return ""
+
+
 def allowed_host(host: str) -> bool:
     """Host 머리글 검사 — DNS 리바인딩 막기. 남의 도메인(evil.example)이 이 맥 주소로 바뀌어 들어와도
     브라우저가 보내는 Host 는 그 도메인이라 여기서 거절된다. 허용: 사설 IP 숫자 주소 · localhost · 이 맥 이름(.local) ·
@@ -819,6 +833,11 @@ def mac_command(d: dict) -> dict:
     cmd = {"op": op, "id": secrets.token_hex(8)}
     if op in ("run", "runRecord", "displayOff"):
         pass
+    elif op == "release":                  # 넘겨주기 끝: 이 맥은 접속 모드로 (새 메인에 붙을 로그인 토큰을 함께 받음)
+        cmd["token"] = re.sub(r"[^A-Za-z0-9_\-]", "", str(d.get("token") or ""))[:100]
+    elif op == "yield":                    # 다른 맥이 메인이 되려 함: 정리를 끝내고 넘겨줄 준비
+        to = d.get("to") if isinstance(d.get("to"), dict) else {}
+        cmd["to"] = {k: re.sub(r"[^\w .:\-가-힣]", "", str(to.get(k) or ""))[:80] for k in ("id", "name", "lan", "ts")}
     elif op == "keepAwake":
         if not isinstance(d.get("on"), bool):
             raise ValueError("on 값이 필요해요")
@@ -2227,6 +2246,10 @@ class H(BaseHTTPRequestHandler):
             return self.static(u.path[len("/static/"):])
         if not u.path.startswith("/api/"):
             return self.send(404, b"not found", "text/plain")
+        if u.path == "/api/where":         # 폰 앱이 집 와이파이 주소를 배워 두고, 같은 망이면 VPN 없이 바로 붙는다
+            # 역할 바꾸기: 접속 맥이 '지금 메인'을 찾을 때도 쓴다 (서버는 메인 맥에서만 돈다)
+            return self.json({"lan": lan_address(), "port": PORT, "role": "main",
+                              "mac": os.environ.get("RAPPO_MAC_NAME", ""), "macId": os.environ.get("RAPPO_MAC_ID", "")})
         if u.path == "/api/me":
             uid = self.user()
             extra = None
@@ -2269,6 +2292,11 @@ class H(BaseHTTPRequestHandler):
                 return self.json(spend_month(q.get("month", [""])[0]))
             if u.path == "/api/calendar":
                 return self.json(calendar())
+            if u.path == "/api/handover":     # 역할 바꾸기: 넘겨줄 준비가 됐는지 + 정리 설정 (관리자만)
+                if not is_admin(self.user()):
+                    return self.json({"error": "관리자만 할 수 있어요"}, 403)
+                st = mac_status()
+                return self.json({"ok": bool(st.get("ok")), "state": st.get("state", ""), "handover": st.get("handover") or {}})
             if u.path == "/api/paranames":
                 its = para_items()
                 return self.json({"areas": sorted(i["name"] for i in its if i["type"] == "area" and not i["path"].startswith("4. Archive/")),

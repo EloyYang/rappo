@@ -1272,7 +1272,7 @@ async function calendarCard(big) {
     data.connected ? h('button', { cls: 'btn sm pri', onclick: () => eventModal(null, td, data, redraw) }, icon('plus', 12), '일정') : h('span', { cls: 'm' }, '캘린더 연결 전 (Rappo 설정 › 캘린더 › 접근 허용)'));
   const grid = h('div', { cls: 'cal-grid' }, ...WEEK.split('').map((w, i) => h('div', { cls: 'cal-wh' + (i === 0 || i === 6 ? ' we' : '') }, w)));
   const first = new Date(y, m, 1), startD = new Date(y, m, 1 - first.getDay());
-  const per = big ? 3 : 2;
+  const per = big || matchMedia('(max-width: 820px)').matches ? 3 : 2;   // 폰은 칸마다 3개
   for (let i = 0; i < 42; i++) {
     const d = new Date(startD); d.setDate(startD.getDate() + i);
     const ds = ymd(d), inM = d.getMonth() === m;
