@@ -321,6 +321,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         s = Settings(codeDir: codeDir)
         buildMenu()
         setIcon(busy: false)
+        // 예전 'AI·보기만'으로 설치한 맥 = 이제 접속 맥 (정리는 메인 맥이 하고, 이 맥은 노치·메뉴로 메인에 붙는다)
+        if isViewer && UserDefaults.standard.string(forKey: "rappoRole") != Role.client.rawValue {
+            UserDefaults.standard.set(Role.client.rawValue, forKey: "rappoRole")
+            buildRoleMenu(); serverMenuItem.isHidden = true
+        }
         // 처음 여는 맥: 다른 맥이 이미 메인으로 돌고 있으면 접속 모드로 시작 (메인 두 대 막기)
         if UserDefaults.standard.string(forKey: "rappoRole") == nil {
             UserDefaults.standard.set(otherMain() != nil ? Role.client.rawValue : Role.main.rawValue, forKey: "rappoRole")
@@ -336,21 +341,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         startServices()
         if UserDefaults.standard.bool(forKey: "serverOn") { startServer() }
-    }
-
-    // AI·보기만 맥에서 앱을 열면: 할 일이 없다고 알려 주고 끈다 (정리하기로 바꾸려면 다시 설치)
-    func viewerNotice() {
-        let a = NSAlert()
-        a.messageText = "이 맥은 'AI·보기만'으로 설치돼 있어요"
-        a.informativeText = "옵시디언의 Rappo AI 는 이 맥의 로컬 모델로 돌아가고, 녹음·카톡 정리는 다른 맥이 해요. 그래서 이 앱은 켜 둘 필요가 없어요.\n\n이 맥에서도 정리하려면 '정리하기로 바꾸기'를 눌러 다시 설치해 주세요 (두 맥이 함께 정리하면 할 일·일정이 겹칠 수 있어요)."
-        a.addButton(withTitle: "닫기")
-        a.addButton(withTitle: "정리하기로 바꾸기…")
-        NSApp.activate(ignoringOtherApps: true)
-        if a.runModal() == .alertSecondButtonReturn {
-            try? FileManager.default.removeItem(atPath: codeDir + "/config.sh")
-            s = Settings(codeDir: codeDir)
-            openSetup()
-        } else { NSApp.terminate(nil) }
     }
 
     func openSetup() {
@@ -372,8 +362,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notch?.apply()
         // AI·보기만으로 설치한 맥: 녹음·카톡 정리와 캘린더 반영은 다른 맥이 한다 (겹치지 않게 여기서는 아무것도 돌리지 않음)
         if isViewer {
-            statusLine.title = "● AI·보기 전용"
-            if setupWC == nil { viewerNotice() }
+            // 설치 창에서 'AI·보기만'을 고른 경우: 접속 맥으로 (설치 창이 없으면 바로 다시 열어 접속 모드로)
+            UserDefaults.standard.set(Role.client.rawValue, forKey: "rappoRole")
+            if setupWC == nil { relaunch() }
             return
         }
         applySettings()
@@ -2716,7 +2707,7 @@ final class SetupWindow: NSWindowController {
                 label("✅ 설치를 마쳤어요 (AI·보기만)", bold: true, size: 17),
                 note("이 맥에서는 옵시디언의 Rappo AI 가 이 맥의 로컬 모델로 돌아가요. 녹음·카톡 정리와 캘린더 반영은 다른 맥이 계속 해요."),
                 note("옵시디언을 ⌘Q 로 껐다가 다시 열고, 라포 홈의 ✨ AI 를 눌러 보세요. 모델은 🧠 에서 바꿀 수 있어요."),
-                note("이 앱은 켜 둘 필요가 없어서 창을 닫으면 꺼져요."),
+                note("닫은 뒤 Rappo 를 다시 열면 메인 맥에 접속해요 (노치 추가 · 지금 정리 · 라포 홈). 메뉴바 라포 › 역할 에서 이 맥을 메인으로 바꿀 수도 있어요."),
                 row([btn("라포 홈 열기", #selector(openHome)), btn("닫기", #selector(quitApp))]),
             ])
             show(done)
