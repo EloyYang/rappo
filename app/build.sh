@@ -22,7 +22,7 @@ APP="$BUILD/Rappo.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 echo "컴파일 중…"
-swiftc -O -o "$APP/Contents/MacOS/Rappo" "$APPSRC/Rappo.swift"
+swiftc -O -o "$APP/Contents/MacOS/Rappo" "$APPSRC/main.swift" "$APPSRC/Rappo.swift" "$APPSRC/Notch.swift"
 cp "$APPSRC/icon/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 
 cat >"$APP/Contents/Info.plist" <<EOF

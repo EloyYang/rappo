@@ -4185,6 +4185,8 @@ module.exports = class RappoSearch extends Plugin {
     this.addCommand({ id: 'meeting-stop', name: 'Rappo 회의 녹음 끝내기', checkCallback: (chk) => { if (!this.recorder.on) return false; if (!chk) this.recorder.stop(); return true; } });
     this.addRibbonIcon('mic', 'Rappo 회의 녹음', () => this.recorder.on ? this.recorder.stop() : new MeetingModal(this).open());
     this.addCommand({ id: 'task-add', name: 'Rappo 할 일 추가', callback: () => new TaskModal(this, null, (v) => this.tasks.add(v)).open() });
+    // 라포 앱 노치 패널의 '추가': obsidian://rappo-add?kind=note|project|task|meeting|attach&title=…&path=…
+    this.registerObsidianProtocolHandler('rappo-add', (p) => this.quickAdd(p).catch((e) => { console.error('Rappo 빠른 추가', e); new Notice('Rappo: 만들지 못했어요 — ' + (e.message || e)); }));
     // 옵시디언을 열면 하루 한 번, 3일 안에 챙길 날을 알림으로 (맥 알림용 upcoming.json 도 이때 새로 씀)
     this.app.workspace.onLayoutReady(() => setTimeout(() => this.dayNotice(), 8000));
     // 대시보드 이름: 통화기록 대시보드 → 라포 홈 (옵시디언이 링크도 함께 고친다)
@@ -4268,6 +4270,42 @@ module.exports = class RappoSearch extends Plugin {
       try { await plugins.disablePlugin(id); await plugins.enablePlugin(id); new Notice('Rappo 플러그인을 새 버전으로 다시 불러왔어요'); }
       catch (e) { console.error('Rappo 다시 불러오기', e); new Notice('Rappo 플러그인을 다시 불러오지 못했어요 — 설정 › 커뮤니티 플러그인에서 껐다 켜 주세요'); }
     }, 200);
+  }
+  // 노치 패널에서 온 빠른 추가 — 템플릿·폴더 규칙은 PARA 대시보드의 '+ 새 노트'·'+ 새 프로젝트'와 같다
+  async quickAdd(p) {
+    const kind = String(p.kind || 'note'), title = String(p.title || '').trim();
+    const app = this.app;
+    if (kind === 'task') { if (title) { await this.tasks.add({ text: title }); new Notice('✅ 할 일에 넣었어요: ' + title); } return; }
+    if (kind === 'meeting') { if (this.recorder.on) { new Notice('이미 회의를 녹음하고 있어요'); return; } await this.recorder.start(title || '회의', null); return; }
+    if (kind === 'attach') {
+      const src = String(p.path || '');
+      if (!src) return;
+      const fs = require('fs'), path = require('path');
+      const name = path.basename(src), stem = safeName(name.replace(/\.[^.]+$/, '')) || '첨부';
+      await ensureFolder(app, '0. Inbox');
+      let note = `0. Inbox/${stem}.md`, n = 2;
+      while (app.vault.getAbstractFileByPath(note)) note = `0. Inbox/${stem} (${n++}).md`;
+      const dest = await app.fileManager.getAvailablePathForAttachment(name, note);
+      await app.vault.createBinary(dest, fs.readFileSync(src));
+      const f = await app.vault.create(note, `---\ntype: note\nstatus: 시작 전\narea: []\nproject: []\ncreated: ${today()}\n---\n![[${dest.split('/').pop()}]]\n`);
+      await app.workspace.getLeaf(false).openFile(f);
+      return;
+    }
+    const safe = safeName(title) || (kind === 'project' ? '새 프로젝트' : '새 노트');
+    const tplPath = kind === 'project' ? '_Templates/프로젝트.md' : '_Templates/노트.md';
+    const tpl = app.vault.getAbstractFileByPath(tplPath);
+    const m = window.moment;
+    let body = tpl instanceof TFile ? await app.vault.read(tpl) : '';
+    body = body.replace(/\{\{date(:[^}]*)?\}\}/g, (x, f) => m().format(f ? f.slice(1) : 'YYYY-MM-DD'))
+      .replace(/\{\{title\}\}/g, safe).replace(/\{\{time\}\}/g, m().format('HH:mm'));
+    if (!body) body = `---\ntype: ${kind}\ncreated: ${today()}\n---\n`;
+    const folder = kind === 'project' ? `1. Projects/${safe}` : '0. Inbox';
+    let path = `${folder}/${safe}.md`, n = 2;
+    if (kind !== 'project') while (app.vault.getAbstractFileByPath(path)) path = `${folder}/${safe} (${n++}).md`;
+    else if (app.vault.getAbstractFileByPath(path)) { new Notice('같은 이름의 프로젝트가 이미 있어요: ' + safe); return; }
+    await ensureFolder(app, folder);
+    const f = await app.vault.create(path, body);
+    await app.workspace.getLeaf(false).openFile(f);
   }
   // 다른 플러그인(PARA 대시보드 등)에서 부르는 회의 버튼: 녹음 중이면 끝내고, 아니면 새 회의
   openMeeting(target) { if (this.recorder.on) this.recorder.stop(); else new MeetingModal(this, target || null).open(); }

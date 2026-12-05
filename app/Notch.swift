@@ -1,0 +1,1155 @@
+// Rappo 노치 패널 — 화면 위쪽 가운데(노치가 있는 맥은 노치)에 마우스를 잠깐 올리면 아래로 펼쳐진다.
+// - 폴더: 고정해 둔 폴더의 파일을 보고 열기·훑어보기·공유·옮기기·이름 바꾸기·휴지통, 끌어서 다른 앱으로
+// - 추가: 입력칸 하나로 노트·회의·할 일·프로젝트(옵시디언 라포 플러그인의 obsidian://rappo-add)와 캘린더 일정(EventKit)
+// 설정: UserDefaults notchOn(기본 켬) · notchPins(고정 폴더 경로) · notchRecent(최근 만든 것)
+import Cocoa
+import SwiftUI
+import EventKit
+import QuickLookThumbnailing
+import UniformTypeIdentifiers
+
+// MARK: - 창
+
+final class NotchPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+    // 기본은 메뉴 막대 아래로 밀어 내린다 — 노치·메뉴 막대 자리에 그대로 두기
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+}
+
+final class HoverHost<V: View>: NSHostingView<V> {
+    var onEnter: (() -> Void)?
+    var onExit: (() -> Void)?
+    private var area: NSTrackingArea?
+    required init(rootView: V) { super.init(rootView: rootView) }
+    @MainActor required init?(coder: NSCoder) { fatalError() }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let a = area { removeTrackingArea(a) }
+        let a = NSTrackingArea(rect: .zero, options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(a); area = a
+    }
+    override func mouseEntered(with e: NSEvent) { super.mouseEntered(with: e); onEnter?() }
+    override func mouseExited(with e: NSEvent) { super.mouseExited(with: e); onExit?() }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+final class NotchController {
+    let model: NotchModel
+    private var panels: [(panel: NotchPanel, screen: NSScreen, id: Int)] = []
+    private var dwell: Timer?
+    private var closer: Timer?
+    private var shrink: DispatchWorkItem?
+    private var keyMonitor: Any?
+    private var mouseGlobal: Any?
+    private var mouseLocal: Any?
+    private var screenObs: Any?
+    private var poll: Timer?
+    private var hoverID = -1        // 지금 마우스가 올라가 있는 노치 자리·패널 (-1 = 없음)
+    static var enabled: Bool { UserDefaults.standard.object(forKey: "notchOn") as? Bool ?? true }
+    // 열고 닫는 빠르기
+    static let openDelay = 0.06     // 메뉴 막대를 스쳐 지나갈 때 열리지 않을 만큼만
+    static let closeDelay = 0.12
+    static let pad: CGFloat = 40    // 펼친 창 둘레 여유 (그림자 자리)
+
+    init(app: AppDelegate) {
+        model = NotchModel(app: app)
+        model.controller = self
+    }
+
+    func apply() { NotchController.enabled ? start() : stop() }
+
+    func start() {
+        build()
+        if screenObs == nil {
+            screenObs = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+                guard let self = self, NotchController.enabled else { return }
+                self.build()
+            }
+        }
+        if keyMonitor == nil {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in self?.key(e) ?? e }
+        }
+        // 마우스가 움직일 때마다 바로 본다 (권한 필요 없음). 파일을 끌고 올라와도 열린다.
+        if mouseGlobal == nil {
+            mouseGlobal = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in self?.track() }
+            mouseLocal = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] e in self?.track(); return e }
+        }
+        // 놓친 움직임 대비 (가볍다: 점이 사각형 안인지만)
+        if poll == nil {
+            let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.track() }
+            RunLoop.main.add(t, forMode: .common)
+            poll = t
+        }
+    }
+
+    func stop() {
+        collapse(animated: false)
+        for p in panels { p.panel.orderOut(nil) }
+        panels = []
+        if let o = screenObs { NotificationCenter.default.removeObserver(o); screenObs = nil }
+        if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
+        if let m = mouseGlobal { NSEvent.removeMonitor(m); mouseGlobal = nil }
+        if let m = mouseLocal { NSEvent.removeMonitor(m); mouseLocal = nil }
+        poll?.invalidate(); poll = nil; hoverID = -1
+    }
+
+    // 메뉴 막대 높이 · 노치 폭
+    static func barHeight(_ s: NSScreen) -> CGFloat {
+        if #available(macOS 12, *), s.safeAreaInsets.top > 0 { return s.safeAreaInsets.top }
+        let h = s.frame.maxY - s.visibleFrame.maxY
+        return h > 10 && h < 60 ? h : 24
+    }
+    static func notchWidth(_ s: NSScreen) -> CGFloat? {
+        if #available(macOS 12, *), s.safeAreaInsets.top > 0,
+           let l = s.auxiliaryTopLeftArea, let r = s.auxiliaryTopRightArea {
+            return s.frame.width - l.width - r.width
+        }
+        return nil
+    }
+    // 마우스를 대면 열리는 자리: 노치(없으면 화면 위쪽 가운데 200pt), 메뉴 막대 높이
+    static func zone(_ s: NSScreen) -> NSRect {
+        let h = barHeight(s), w = notchWidth(s) ?? 200
+        return NSRect(x: s.frame.midX - w / 2, y: s.frame.maxY - h, width: w, height: h)
+    }
+    // 접혀 있을 때 창: 보이지 않고 마우스도 통과 (잠깐 알림이 뜰 때만 그만큼)
+    func idleFrame(_ s: NSScreen) -> NSRect {
+        let z = NotchController.zone(s)
+        let w = model.toast == nil ? z.width : max(z.width, 280)
+        return NSRect(x: s.frame.midX - w / 2, y: z.minY, width: w, height: z.height)
+    }
+    // 펼쳤을 때 창: 가장 큰 패널 + 그림자 여유. 창 크기는 그대로 두고 안의 패널만 움직인다 (부드럽게)
+    func fullFrame(_ s: NSScreen) -> NSRect {
+        let w = NotchModel.maxSize.width + NotchController.pad * 2, h = NotchModel.maxSize.height + NotchController.pad
+        return NSRect(x: s.frame.midX - w / 2, y: s.frame.maxY - h, width: w, height: h)
+    }
+    // 지금 보이는 패널의 실제 자리 (마우스가 안에 있는지 볼 때)
+    func panelRect(_ s: NSScreen) -> NSRect {
+        let z = model.openSize
+        return NSRect(x: s.frame.midX - z.width / 2, y: s.frame.maxY - z.height, width: z.width, height: z.height)
+    }
+
+    private func build() {
+        for p in panels { p.panel.orderOut(nil) }
+        panels = []
+        model.expanded = false; model.screenID = -1
+        for (i, s) in NSScreen.screens.enumerated() {
+            let p = NotchPanel(contentRect: idleFrame(s), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            p.isOpaque = false
+            p.backgroundColor = .clear
+            p.hasShadow = false
+            p.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 2)
+            p.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+            p.isMovable = false
+            p.hidesOnDeactivate = false
+            p.isFloatingPanel = true
+            p.isReleasedWhenClosed = false
+            p.ignoresMouseEvents = true                 // 접혀 있을 땐 메뉴 막대를 가리지 않게
+            p.acceptsMouseMovedEvents = true
+            p.contentView = HoverHost(rootView: NotchRoot(model: model, id: i))
+            p.orderFrontRegardless()
+            panels.append((p, s, i))
+        }
+    }
+
+    private func track() {
+        let m = NSEvent.mouseLocation
+        var now = -1
+        for p in panels {
+            let hit = model.expanded && model.screenID == p.id
+                ? panelRect(p.screen).insetBy(dx: -6, dy: -6)
+                : NotchController.zone(p.screen).insetBy(dx: -4, dy: -3)
+            if hit.contains(m) { now = p.id; break }
+        }
+        guard now != hoverID else { return }
+        let old = hoverID
+        hoverID = now
+        if old >= 0 { exited(old) }
+        if now >= 0 { entered(now) }
+    }
+
+    private func entered(_ id: Int) {
+        closer?.invalidate(); closer = nil
+        if model.expanded && model.screenID == id { return }
+        dwell?.invalidate()
+        dwell = Timer.scheduledTimer(withTimeInterval: NotchController.openDelay, repeats: false) { [weak self] _ in
+            guard let self = self, self.hoverID == id else { return }
+            self.expand(id)
+        }
+    }
+    private func exited(_ id: Int) {
+        dwell?.invalidate(); dwell = nil
+        guard model.expanded, model.screenID == id else { return }
+        closer?.invalidate()
+        closer = Timer.scheduledTimer(withTimeInterval: NotchController.closeDelay, repeats: false) { [weak self] _ in
+            guard let self = self else { return }
+            if self.model.holdOpen { return }              // 입력 중·이름 바꾸는 중·메뉴가 열려 있으면 그대로
+            if self.hoverID == id { return }
+            self.collapse()
+        }
+    }
+
+    func expand(_ id: Int, tab: Int? = nil) {
+        guard let p = panels.first(where: { $0.id == id }) else { return }
+        if model.expanded, model.screenID != id { collapse(animated: false) }
+        shrink?.cancel(); shrink = nil
+        if let t = tab { model.tab = t }
+        model.screenID = id
+        model.refresh()
+        // 창은 한 번에 크게(투명), 안의 검은 패널이 노치 자리에서 스프링으로 펼쳐진다
+        p.panel.setFrame(fullFrame(p.screen), display: false)
+        p.panel.ignoresMouseEvents = false
+        p.panel.makeKey()
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) { model.expanded = true }
+    }
+
+    func collapse(animated: Bool = true) {
+        closer?.invalidate(); closer = nil
+        guard model.expanded, let p = panels.first(where: { $0.id == model.screenID }) else { model.expanded = false; return }
+        model.renaming = nil
+        model.menuOpen = false
+        p.panel.ignoresMouseEvents = true
+        if animated {
+            withAnimation(.spring(response: 0.26, dampingFraction: 0.95)) { model.expanded = false }
+        } else {
+            var t = Transaction(); t.disablesAnimations = true
+            withTransaction(t) { model.expanded = false }
+        }
+        p.panel.resignKey()
+        // 닫히는 움직임이 끝난 뒤 창을 노치 자리 크기로 되돌린다
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, !(self.model.expanded && self.model.screenID == p.id) else { return }
+            p.panel.setFrame(self.idleFrame(p.screen), display: true)
+            if self.model.screenID == p.id { self.model.screenID = -1 }
+        }
+        shrink = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + (animated ? 0.3 : 0), execute: work)
+    }
+
+    // 탭·종류가 바뀌면: 창은 그대로, 패널 크기만 SwiftUI 가 움직인다 (NotchModel.openSize)
+    func resize() {}
+    // 잠깐 알림이 뜨고 질 때 접힌 창 크기
+    func refitPills() {
+        for p in panels where !(model.expanded && model.screenID == p.id) {
+            p.panel.setFrame(idleFrame(p.screen), display: true)
+        }
+    }
+
+    private func key(_ e: NSEvent) -> NSEvent? {
+        guard model.expanded, let w = e.window, panels.contains(where: { $0.panel === w }) else { return e }
+        let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
+        switch e.keyCode {
+        case 53:                                           // esc
+            if model.renaming != nil { model.renaming = nil; return nil }
+            collapse(); return nil
+        case 48:                                           // tab: 추가 종류 바꾸기
+            if model.tab == 1 { model.cycleKind(back: mods.contains(.shift)); return nil }
+            return e
+        case 49:                                           // space: 훑어보기
+            if model.tab == 0 && model.renaming == nil && model.selected != nil { model.quickLook(); return nil }
+            return e
+        case 51:                                           // ⌘⌫: 휴지통
+            if model.tab == 0 && mods == .command && model.renaming == nil { model.trash(); return nil }
+            return e
+        case 36:                                           // ↩ (폴더): 열기
+            if model.tab == 0 && model.renaming == nil, let s = model.selected { model.open(s); return nil }
+            return e
+        case 18, 19:                                       // ⌘1 · ⌘2
+            if mods == .command { model.setTab(e.keyCode == 18 ? 0 : 1); return nil }
+            return e
+        default: return e
+        }
+    }
+}
+
+// MARK: - 데이터
+
+struct FileItem: Identifiable, Equatable {
+    let url: URL
+    let isDir: Bool
+    let date: Date
+    var id: URL { url }
+    var name: String { url.lastPathComponent }
+}
+
+enum AddKind: Int, CaseIterable {
+    case note, meeting, task, project, event
+    var label: String { ["노트", "회의", "할 일", "프로젝트", "일정"][rawValue] }
+    var symbol: String { ["doc.text.fill", "waveform", "checkmark", "shippingbox.fill", "calendar"][rawValue] }
+    var color: Color {
+        [Color(red: 1, green: 0.84, blue: 0.04), Color(red: 1, green: 0.41, blue: 0.38), Color(red: 0.2, green: 0.84, blue: 0.29),
+         Color(red: 0.39, green: 0.82, blue: 1), Color(red: 1, green: 0.62, blue: 0.04)][rawValue]
+    }
+    var placeholder: String {
+        ["새 노트 제목", "회의 이름 — ↩ 하면 녹음을 시작해요", "할 일 한 줄", "프로젝트 이름", "예: 내일 오후 3시 치과"][rawValue]
+    }
+}
+
+final class NotchModel: ObservableObject {
+    weak var app: AppDelegate?
+    weak var controller: NotchController?
+    @Published var expanded = false
+    @Published var screenID = -1
+    @Published var tab = 0
+    @Published var toast: String? = nil
+    @Published var busy = false
+    // 폴더
+    @Published var pins: [URL] = []
+    @Published var place: URL? = nil          // nil = 최근 항목
+    @Published var stack: [URL] = []          // 하위 폴더로 들어간 길
+    @Published var items: [FileItem] = []
+    @Published var total = 0
+    @Published var loading = false
+    @Published var selected: URL? = nil
+    @Published var renaming: URL? = nil
+    @Published var renameText = ""
+    @Published var menuOpen = false
+    @Published var icons: [URL: NSImage] = [:]
+    // 추가
+    @Published var kind: AddKind = .note
+    @Published var text = ""
+    @Published var recent: [[String: String]] = []
+    @Published var addError: String? = nil
+    private var toastTimer: Timer?
+    private var loadSeq = 0
+
+    init(app: AppDelegate) {
+        self.app = app
+        let ud = UserDefaults.standard
+        if let saved = ud.stringArray(forKey: "notchPins") {
+            pins = saved.map { URL(fileURLWithPath: $0) }
+        } else {
+            let fm = FileManager.default
+            var d: [URL] = [.downloadsDirectory, .desktopDirectory, .documentDirectory].compactMap { fm.urls(for: $0, in: .userDomainMask).first }
+            let inbox = URL(fileURLWithPath: app.s?.vaultDir ?? "").appendingPathComponent("0. Inbox")
+            if fm.fileExists(atPath: inbox.path) { d.append(inbox) }
+            pins = d
+            savePins()
+        }
+        place = pins.first
+        recent = (ud.array(forKey: "notchRecent") as? [[String: String]]) ?? []
+    }
+
+    // 패널 크기 (탭·종류마다) — 창은 maxSize 로 두고 이 크기만 움직인다
+    static let maxSize = CGSize(width: 740, height: 444)
+    var openSize: CGSize { tab == 0 ? NotchModel.maxSize : CGSize(width: 580, height: kind == .event ? 262 : 236) }
+    var holdOpen: Bool { renaming != nil || menuOpen || (tab == 1 && !text.isEmpty) }
+    var dir: URL? { stack.last ?? place }
+    var vaultDir: String { app?.s?.vaultDir ?? "" }
+
+    func setTab(_ t: Int) {
+        guard t != tab else { return }
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { tab = t }
+        controller?.resize()
+        if t == 0 { refresh() }
+    }
+    func cycleKind(back: Bool) {
+        let all = AddKind.allCases
+        let i = (kind.rawValue + (back ? all.count - 1 : 1)) % all.count
+        let wasEvent = kind == .event
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { kind = all[i]; addError = nil }
+        if wasEvent != (kind == .event) { controller?.resize() }
+    }
+    func pick(_ k: AddKind) {
+        let wasEvent = kind == .event
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { kind = k; addError = nil }
+        if wasEvent != (k == .event) { controller?.resize() }
+    }
+
+    func savePins() { UserDefaults.standard.set(pins.map { $0.path }, forKey: "notchPins") }
+
+    func label(_ u: URL) -> String {
+        let fm = FileManager.default
+        if u == fm.urls(for: .downloadsDirectory, in: .userDomainMask).first { return "다운로드" }
+        if u == fm.urls(for: .desktopDirectory, in: .userDomainMask).first { return "데스크탑" }
+        if u == fm.urls(for: .documentDirectory, in: .userDomainMask).first { return "문서" }
+        if u.path == vaultDir + "/0. Inbox" { return "노트 Inbox" }
+        return fm.displayName(atPath: u.path)
+    }
+    func symbol(_ u: URL) -> String {
+        switch label(u) {
+        case "다운로드": return "arrow.down.circle"
+        case "데스크탑": return "menubar.dock.rectangle"
+        case "문서": return "doc"
+        case "노트 Inbox": return "tray"
+        default: return "folder"
+        }
+    }
+
+    // MARK: 목록
+    func refresh() {
+        loadSeq += 1
+        let seq = loadSeq
+        let target = dir, pinsNow = pins
+        loading = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let keys: [URLResourceKey] = [.isDirectoryKey, .contentModificationDateKey, .addedToDirectoryDateKey, .isPackageKey]
+            func list(_ d: URL) -> [FileItem] {
+                let urls = (try? FileManager.default.contentsOfDirectory(at: d, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
+                return urls.map { u in
+                    let v = try? u.resourceValues(forKeys: Set(keys))
+                    let isDir = (v?.isDirectory ?? false) && !(v?.isPackage ?? false)
+                    return FileItem(url: u, isDir: isDir, date: v?.addedToDirectoryDate ?? v?.contentModificationDate ?? .distantPast)
+                }
+            }
+            var all: [FileItem]
+            if let d = target { all = list(d) }
+            else { all = pinsNow.filter { !$0.path.hasPrefix("/Volumes/") }.flatMap { list($0) }.filter { !$0.isDir } }
+            all.sort { $0.date > $1.date }
+            let count = all.count
+            let shown = Array(all.prefix(target == nil ? 36 : 120))
+            DispatchQueue.main.async {
+                guard seq == self.loadSeq else { return }
+                self.items = shown; self.total = count; self.loading = false
+                if let s = self.selected, !shown.contains(where: { $0.url == s }) { self.selected = nil }
+                self.loadIcons(shown)
+            }
+        }
+    }
+    func loadIcons(_ list: [FileItem]) {
+        for it in list where icons[it.url] == nil {
+            icons[it.url] = NSWorkspace.shared.icon(forFile: it.url.path)
+            guard !it.isDir else { continue }
+            let ext = it.url.pathExtension.lowercased()
+            guard ["png", "jpg", "jpeg", "heic", "gif", "tiff", "webp", "pdf", "mov", "mp4"].contains(ext) else { continue }
+            let req = QLThumbnailGenerator.Request(fileAt: it.url, size: CGSize(width: 64, height: 64),
+                                                   scale: NSScreen.main?.backingScaleFactor ?? 2, representationTypes: .thumbnail)
+            QLThumbnailGenerator.shared.generateBestRepresentation(for: req) { rep, _ in
+                guard let img = rep?.nsImage else { return }
+                DispatchQueue.main.async { self.icons[it.url] = img }
+            }
+        }
+    }
+    func go(_ pin: URL?) { place = pin; stack = []; selected = nil; refresh() }
+    func enter(_ u: URL) { stack.append(u); selected = nil; refresh() }
+    func up(to i: Int) { stack = Array(stack.prefix(i)); selected = nil; refresh() }
+
+    // MARK: 파일 일
+    func open(_ u: URL) {
+        if let it = items.first(where: { $0.url == u }), it.isDir { enter(u); return }
+        NSWorkspace.shared.open(u)
+        controller?.collapse()
+    }
+    func reveal(_ u: URL) { NSWorkspace.shared.activateFileViewerSelecting([u]); controller?.collapse() }
+    func quickLook() {
+        guard let u = selected else { return }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/qlmanage")
+        p.arguments = ["-p", u.path]
+        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        try? p.run()
+    }
+    func trash(_ u: URL? = nil) {
+        guard let u = u ?? selected else { return }
+        do {
+            try FileManager.default.trashItem(at: u, resultingItemURL: nil)
+            selected = nil
+            show("휴지통으로 옮겼어요")
+        } catch { show("옮기지 못했어요") }
+        refresh()
+    }
+    func startRename(_ u: URL) { renameText = u.lastPathComponent; renaming = u; selected = u }
+    func commitRename() {
+        guard let u = renaming else { return }
+        renaming = nil
+        let name = renameText.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "/", with: "-")
+        guard !name.isEmpty, name != u.lastPathComponent else { return }
+        let dst = u.deletingLastPathComponent().appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: dst.path) { show("같은 이름이 있어요"); return }
+        do { try FileManager.default.moveItem(at: u, to: dst); selected = dst } catch { show("이름을 바꾸지 못했어요") }
+        refresh()
+    }
+    // 같은 디스크면 옮기고, 다른 디스크(NAS 등)면 복사 — Finder 와 같은 규칙
+    @discardableResult
+    func transfer(_ src: URL, into folder: URL, forceMove: Bool = false) -> Bool {
+        guard src.deletingLastPathComponent().standardizedFileURL != folder.standardizedFileURL, src != folder else { return false }
+        let fm = FileManager.default
+        var dst = folder.appendingPathComponent(src.lastPathComponent)
+        var n = 2
+        while fm.fileExists(atPath: dst.path) {
+            let ext = src.pathExtension, stem = src.deletingPathExtension().lastPathComponent
+            dst = folder.appendingPathComponent(ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)"); n += 1
+        }
+        let vol = { (u: URL) in (try? u.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier) as? NSObject }
+        let same = forceMove || (vol(src) != nil && vol(src) == vol(folder))
+        do {
+            if same { try fm.moveItem(at: src, to: dst) } else { try fm.copyItem(at: src, to: dst) }
+            show(same ? "\(label(folder))(으)로 옮겼어요" : "\(label(folder))에 복사했어요")
+            return true
+        } catch { show("옮기지 못했어요"); return false }
+    }
+    func moveSelected(to folder: URL) {
+        guard let u = selected else { return }
+        transfer(u, into: folder, forceMove: true)
+        refresh()
+    }
+    func drop(_ providers: [NSItemProvider], into folder: URL?) -> Bool {
+        guard let folder = folder ?? dir else { return false }
+        var any = false
+        for p in providers where p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            any = true
+            _ = p.loadObject(ofClass: URL.self) { url, _ in
+                guard let url = url else { return }
+                DispatchQueue.main.async { self.transfer(url, into: folder); self.refresh() }
+            }
+        }
+        return any
+    }
+    func attachToNote(_ u: URL) {
+        obsidian(["kind": "attach", "path": u.path], activate: true)
+        controller?.collapse()
+    }
+    func addPin() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = true
+        panel.prompt = "고정하기"; panel.message = "노치 패널에 고정할 폴더를 고르세요"
+        controller?.collapse()
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK {
+            for u in panel.urls where !pins.contains(u) { pins.append(u) }
+            savePins()
+        }
+    }
+    func unpin(_ u: URL) {
+        pins.removeAll { $0 == u }; savePins()
+        if place == u { go(pins.first) }
+    }
+
+    // MARK: 알림 띠
+    func show(_ t: String) {
+        toastTimer?.invalidate()
+        withAnimation(.easeOut(duration: 0.2)) { toast = t }
+        controller?.refitPills()
+        toastTimer = Timer.scheduledTimer(withTimeInterval: 2.6, repeats: false) { [weak self] _ in
+            withAnimation(.easeIn(duration: 0.25)) { self?.toast = nil }
+            self?.controller?.refitPills()
+        }
+    }
+
+    // MARK: 추가
+    var eventPreview: (text: String, ok: Bool) {
+        guard let p = KoreanWhen.parse(text, now: Date()) else {
+            return (text.isEmpty ? "날짜·시간과 함께 적어 주세요 — 예: 금요일 저녁 7시 반 가족 모임" : "언제인지 찾지 못했어요 — '내일 오후 3시', '12/24', '금요일 10:30' 처럼", false)
+        }
+        let f = DateFormatter(); f.locale = Locale(identifier: "ko_KR")
+        f.dateFormat = "M월 d일 (E)"
+        var s = f.string(from: p.start)
+        if !p.allDay {
+            let t = DateFormatter(); t.locale = Locale(identifier: "ko_KR"); t.dateFormat = "a h:mm"
+            s += " " + t.string(from: p.start) + " – " + t.string(from: p.end)
+        } else { s += " · 하루 종일" }
+        return (s + (p.title.isEmpty ? "" : " · " + p.title), !p.title.isEmpty)
+    }
+    var whereLabel: String {
+        switch kind {
+        case .note: return "Inbox"
+        case .project: return "Projects"
+        case .task: return "할 일"
+        case .meeting: return "녹음 시작"
+        case .event:
+            guard let a = app, a.calAccess else { return "캘린더" }
+            return (a.events.calendar(withIdentifier: a.s.calId) ?? a.events.defaultCalendarForNewEvents)?.title ?? "캘린더"
+        }
+    }
+
+    func submit() {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty || kind == .meeting else { return }
+        addError = nil
+        switch kind {
+        case .note, .project:
+            obsidian(["kind": kind == .note ? "note" : "project", "title": t], activate: true)
+            done(t, kind == .note ? "노트를 만들었어요" : "프로젝트를 만들었어요")
+        case .task:
+            obsidian(["kind": "task", "title": t], activate: false)
+            done(t, "할 일에 넣었어요")
+        case .meeting:
+            obsidian(["kind": "meeting", "title": t], activate: true)
+            done(t.isEmpty ? "회의" : t, "회의 녹음을 시작했어요")
+        case .event:
+            addEvent(t)
+        }
+    }
+    private func done(_ title: String, _ msg: String) {
+        recent.insert(["kind": String(kind.rawValue), "title": title, "at": ISO8601DateFormatter().string(from: Date())], at: 0)
+        recent = Array(recent.prefix(3))
+        UserDefaults.standard.set(recent, forKey: "notchRecent")
+        text = ""
+        controller?.collapse()
+        show(msg)
+    }
+    private func addEvent(_ t: String) {
+        guard let a = app else { return }
+        guard let p = KoreanWhen.parse(t, now: Date()), !p.title.isEmpty else {
+            addError = "언제, 무엇인지 함께 적어 주세요 (예: 내일 오후 3시 치과)"; return
+        }
+        guard a.calAccess else {
+            a.requestCalendar { [weak self] ok in
+                if ok { self?.addEvent(t) } else { self?.addError = "캘린더 권한이 없어요 — 라포 설정 › 캘린더에서 허용해 주세요" }
+            }
+            return
+        }
+        let ev = EKEvent(eventStore: a.events)
+        ev.title = p.title
+        ev.startDate = p.start; ev.endDate = p.end; ev.isAllDay = p.allDay
+        ev.calendar = a.events.calendar(withIdentifier: a.s.calId) ?? a.events.defaultCalendarForNewEvents
+        do {
+            try a.events.save(ev, span: .thisEvent, commit: true)
+            let f = DateFormatter(); f.locale = Locale(identifier: "ko_KR"); f.dateFormat = p.allDay ? "M/d" : "M/d a h:mm"
+            done(p.title, "일정을 넣었어요 · " + f.string(from: p.start))
+        } catch { addError = "일정을 넣지 못했어요: \(error.localizedDescription)" }
+    }
+    private func obsidian(_ q: [String: String], activate: Bool) {
+        var c = URLComponents()
+        c.scheme = "obsidian"; c.host = "rappo-add"
+        // 파일 경로에서 꺼낸 한글은 자모가 풀린(NFD) 채라 옵시디언이 볼트를 못 찾는다 → NFC 로
+        c.queryItems = [URLQueryItem(name: "vault", value: URL(fileURLWithPath: vaultDir).lastPathComponent.precomposedStringWithCanonicalMapping)]
+            + q.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+        guard let url = c.url else { return }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = activate
+        NSWorkspace.shared.open(url, configuration: cfg, completionHandler: nil)
+    }
+}
+
+// MARK: - '내일 오후 3시 치과' → 날짜·시간·제목
+
+struct KoreanWhen {
+    let start: Date, end: Date, allDay: Bool, title: String
+
+    static func parse(_ raw: String, now: Date) -> KoreanWhen? {
+        var s = " " + raw + " "
+        let cal = Calendar(identifier: .gregorian)
+        let today = cal.startOfDay(for: now)
+        var day: Date? = nil
+        var hour: Int? = nil, minute = 0
+        var durMin = 60
+        var bareWeekday = false     // '토요일'처럼 주 없이 쓴 요일: 오늘이 그 요일인데 시간이 지났으면 다음 주
+        func take(_ pattern: String) -> [String]? {
+            guard let re = try? NSRegularExpression(pattern: pattern),
+                  let m = re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) else { return nil }
+            var g: [String] = []
+            for i in 0..<m.numberOfRanges {
+                if let r = Range(m.range(at: i), in: s) { g.append(String(s[r])) } else { g.append("") }
+            }
+            if let r = Range(m.range, in: s) { s.replaceSubrange(r, with: " ") }
+            return g
+        }
+        // 날짜
+        if let g = take("(오늘|내일|낼|모레|글피)") {
+            day = cal.date(byAdding: .day, value: ["오늘": 0, "내일": 1, "낼": 1, "모레": 2, "글피": 3][g[1]] ?? 0, to: today)
+        } else if let g = take("(\\d{4})\\s*[-./년]\\s*(\\d{1,2})\\s*[-./월]\\s*(\\d{1,2})\\s*일?") {
+            day = cal.date(from: DateComponents(year: Int(g[1]), month: Int(g[2]), day: Int(g[3])))
+        } else if let g = take("(\\d{1,2})\\s*월\\s*(\\d{1,2})\\s*일") ?? take("(?<![\\d:])(\\d{1,2})\\s*[/.]\\s*(\\d{1,2})(?![\\d:])") {
+            day = nextDate(month: Int(g[1]) ?? 1, day: Int(g[2]) ?? 1, cal: cal, today: today)
+        } else if let g = take("(다음\\s*주|다다음\\s*주|담주|이번\\s*주)?\\s*([월화수목금토일])요일") {
+            let wd = ["일": 1, "월": 2, "화": 3, "수": 4, "목": 5, "금": 6, "토": 7][g[2]] ?? 2
+            let w = g[1].replacingOccurrences(of: " ", with: "")
+            if w.isEmpty {
+                // 다가오는 그 요일 (오늘이 그 요일이면 오늘)
+                let cur = cal.component(.weekday, from: today)
+                day = cal.date(byAdding: .day, value: (wd - cur + 7) % 7, to: today)
+                bareWeekday = true
+            } else {
+                // 월요일 시작 주: 이번 주 = 0, 다음 주 = 1, 다다음 주 = 2
+                let shift = w.hasPrefix("다다음") ? 2 : (w.hasPrefix("이번") ? 0 : 1)
+                let cur = cal.component(.weekday, from: today)
+                let monday = cal.date(byAdding: .day, value: -((cur + 5) % 7), to: today)!
+                day = cal.date(byAdding: .day, value: shift * 7 + (wd + 5) % 7, to: monday)
+            }
+        } else if let g = take("(?<![\\d/])(\\d{1,2})\\s*일(?![간])") {
+            let d = Int(g[1]) ?? 1
+            var c = cal.dateComponents([.year, .month], from: today); c.day = d
+            if let x = cal.date(from: c), x >= today { day = x }
+            else if let x = cal.date(from: c), let nx = cal.date(byAdding: .month, value: 1, to: x) { day = nx }
+        }
+        // 시간
+        if let g = take("(\\d{1,2})\\s*시간(?:\\s*(반))?") { durMin = (Int(g[1]) ?? 1) * 60 + (g[2].isEmpty ? 0 : 30) }
+        if let g = take("(\\d{1,3})\\s*분\\s*(?:동안|간)") { durMin = Int(g[1]) ?? 60 }
+        let mer = "(오전|오후|아침|점심|저녁|밤|새벽)?\\s*"
+        if let g = take(mer + "(\\d{1,2})\\s*:\\s*(\\d{2})") {
+            hour = Int(g[2]); minute = Int(g[3]) ?? 0; hour = adjust(hour!, g[1])
+        } else if let g = take(mer + "(\\d{1,2})\\s*시(?:\\s*(\\d{1,2})\\s*분|\\s*(반))?") {
+            hour = Int(g[2]); minute = !g[3].isEmpty ? (Int(g[3]) ?? 0) : (!g[4].isEmpty ? 30 : 0); hour = adjust(hour!, g[1])
+        } else if take("정오") != nil { hour = 12 }
+        guard day != nil || hour != nil else { return nil }
+        let title = s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: " ,·-~에").union(.whitespaces))
+        if let h = hour {
+            var base = day ?? today
+            var start = cal.date(bySettingHour: min(h, 23), minute: min(minute, 59), second: 0, of: base)!
+            if day == nil && start < now { base = cal.date(byAdding: .day, value: 1, to: base)!; start = cal.date(byAdding: .day, value: 1, to: start)! }
+            if bareWeekday && start < now { start = cal.date(byAdding: .day, value: 7, to: start)! }
+            return KoreanWhen(start: start, end: start.addingTimeInterval(TimeInterval(durMin * 60)), allDay: false, title: title)
+        }
+        let d = day!
+        return KoreanWhen(start: d, end: cal.date(byAdding: .day, value: 1, to: d)!, allDay: true, title: title)
+    }
+    private static func adjust(_ h: Int, _ m: String) -> Int {
+        switch m {
+        case "오후", "저녁", "밤": return h < 12 ? h + 12 : h
+        case "점심": return h < 6 ? h + 12 : h
+        case "오전", "아침", "새벽": return h == 12 ? 0 : h
+        default: return (1...7).contains(h) ? h + 12 : h        // '3시' 처럼 오전·오후 없이 1~7시면 오후로
+        }
+    }
+    private static func nextDate(month: Int, day: Int, cal: Calendar, today: Date) -> Date? {
+        let y = cal.component(.year, from: today)
+        guard let d = cal.date(from: DateComponents(year: y, month: month, day: day)) else { return nil }
+        return d < today ? cal.date(from: DateComponents(year: y + 1, month: month, day: day)) : d
+    }
+}
+
+// MARK: - 화면
+
+// @State 는 Xcode 없이(swiftc 만으로) 빌드하면 매크로 플러그인이 없어 못 쓴다 → 작은 ObservableObject 로
+final class HoverBox: ObservableObject { @Published var on = false }
+
+struct BottomRounded: Shape {
+    var r: CGFloat
+    var animatableData: CGFloat { get { r } set { r = newValue } }
+    func path(in b: CGRect) -> Path {
+        var p = Path()
+        let r = min(r, b.height / 2, b.width / 2)
+        p.move(to: CGPoint(x: b.minX, y: b.minY))
+        p.addLine(to: CGPoint(x: b.maxX, y: b.minY))
+        p.addLine(to: CGPoint(x: b.maxX, y: b.maxY - r))
+        p.addQuadCurve(to: CGPoint(x: b.maxX - r, y: b.maxY), control: CGPoint(x: b.maxX, y: b.maxY))
+        p.addLine(to: CGPoint(x: b.minX + r, y: b.maxY))
+        p.addQuadCurve(to: CGPoint(x: b.minX, y: b.maxY - r), control: CGPoint(x: b.minX, y: b.maxY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+private let fg = Color(white: 0.96)
+private let fg2 = Color(white: 0.96).opacity(0.62)
+private let fg3 = Color(white: 0.96).opacity(0.36)
+private let fill = Color.white.opacity(0.08)
+
+struct NotchRoot: View {
+    @ObservedObject var model: NotchModel
+    let id: Int
+    var open: Bool { model.expanded && model.screenID == id }
+    var body: some View {
+        GeometryReader { g in
+            // 접혀 있으면 노치 자리 크기(투명), 펼치면 패널 크기 — 이 사이를 스프링으로
+            let full = model.openSize
+            let closed = CGSize(width: min(g.size.width, 200), height: max(18, min(g.size.height, 32)))
+            let size = open ? full : closed
+            ZStack(alignment: .top) {
+                BottomRounded(r: open ? 30 : 14)
+                    .fill(Color.black)
+                    .frame(width: size.width, height: size.height)
+                    .shadow(color: .black.opacity(open ? 0.45 : 0), radius: 24, y: 12)
+                    .opacity(open ? 1 : 0)
+                if open {
+                    NotchContent(model: model)
+                        .frame(width: full.width, height: full.height, alignment: .top)
+                        .clipped()
+                        .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.18).delay(0.06)),
+                                                removal: .opacity.animation(.easeIn(duration: 0.08))))
+                } else if model.toast != nil {
+                    Toast(model: model)
+                        .frame(width: g.size.width, height: g.size.height)
+                        .transition(.opacity)
+                }
+            }
+            .frame(width: g.size.width, height: g.size.height, alignment: .top)
+        }
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+// 노트·일정을 만든 뒤 잠깐 (평소엔 위쪽에 아무것도 그리지 않는다)
+struct Toast: View {
+    @ObservedObject var model: NotchModel
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "checkmark.circle.fill").font(.system(size: 12)).foregroundColor(Color(red: 0.2, green: 0.84, blue: 0.29))
+            Text(model.toast ?? "").font(.system(size: 12, weight: .medium)).foregroundColor(fg).lineLimit(1)
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(BottomRounded(r: 12).fill(Color.black))
+    }
+}
+
+struct NotchContent: View {
+    @ObservedObject var model: NotchModel
+    var body: some View {
+        VStack(spacing: 12) {
+            ZStack {
+                Picker("", selection: Binding(get: { model.tab }, set: { model.setTab($0) })) {
+                    Text("폴더").tag(0)
+                    Text("추가").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 140)
+                if model.tab == 0 {
+                    HStack(spacing: 2) {
+                        Spacer()
+                        RoundIcon(symbol: "plus", help: "폴더 고정하기") { model.addPin() }
+                        RoundIcon(symbol: "arrow.clockwise", help: "새로 고침") { model.refresh() }
+                    }
+                }
+            }
+            .padding(.top, 8)
+            if model.tab == 0 { FolderView(model: model) } else { AddView(model: model) }
+        }
+        .padding(.horizontal, 18)
+        .padding(.bottom, 16)
+    }
+}
+
+struct RoundIcon: View {
+    let symbol: String
+    var help: String = ""
+    var tint: Color = fg2
+    let action: () -> Void
+    @StateObject private var hb = HoverBox()
+    private var hover: Bool { hb.on }
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 12.5, weight: .medium)).foregroundColor(tint)
+                .frame(width: 28, height: 26)
+                .background(RoundedRectangle(cornerRadius: 7).fill(hover ? Color.white.opacity(0.1) : .clear))
+        }
+        .buttonStyle(.plain)
+        .onHover { hb.on = $0 }
+        .help(help)
+    }
+}
+
+// MARK: 폴더
+
+struct FolderView: View {
+    @ObservedObject var model: NotchModel
+    var body: some View {
+        HStack(alignment: .top, spacing: 16) {
+            Sidebar(model: model).frame(width: 150)
+            VStack(alignment: .leading, spacing: 8) {
+                Crumbs(model: model)
+                FileGrid(model: model)
+                Footer(model: model)
+            }
+        }
+    }
+}
+
+struct Sidebar: View {
+    @ObservedObject var model: NotchModel
+    var body: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 1) {
+                SideRow(symbol: "clock", title: "최근 항목", on: model.place == nil && model.stack.isEmpty) { model.go(nil) }
+                ForEach(model.pins, id: \.self) { u in
+                    SideRow(symbol: model.symbol(u), title: model.label(u), on: model.place == u && model.stack.isEmpty) { model.go(u) }
+                        .onDrop(of: [UTType.fileURL], isTargeted: nil) { model.drop($0, into: u) }
+                        .contextMenu {
+                            Button("Finder에서 열기") { NSWorkspace.shared.open(u) }
+                            Button("고정 해제") { model.unpin(u) }
+                        }
+                }
+                SideRow(symbol: "plus", title: "폴더 추가", on: false, faint: true) { model.addPin() }
+            }
+        }
+    }
+}
+
+struct SideRow: View {
+    let symbol: String, title: String, on: Bool
+    var faint = false
+    let action: () -> Void
+    @StateObject private var hb = HoverBox()
+    private var hover: Bool { hb.on }
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Image(systemName: symbol).font(.system(size: 13)).frame(width: 18)
+                    .foregroundColor(faint ? fg3 : Color(red: 0.04, green: 0.52, blue: 1))
+                Text(title).font(.system(size: 13)).foregroundColor(faint ? fg3 : (on ? fg : fg2)).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 9).padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 7).fill(on ? Color.white.opacity(0.11) : (hover ? Color.white.opacity(0.05) : .clear)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hb.on = $0 }
+    }
+}
+
+struct Crumbs: View {
+    @ObservedObject var model: NotchModel
+    var body: some View {
+        HStack(spacing: 5) {
+            if model.place == nil && model.stack.isEmpty {
+                Text("최근 항목").font(.system(size: 12, weight: .medium)).foregroundColor(fg)
+            } else if let p = model.place {
+                Button(model.label(p)) { model.up(to: 0) }.buttonStyle(.plain)
+                    .font(.system(size: 12, weight: model.stack.isEmpty ? .medium : .regular))
+                    .foregroundColor(model.stack.isEmpty ? fg : fg3)
+                ForEach(Array(model.stack.enumerated()), id: \.offset) { i, u in
+                    Image(systemName: "chevron.right").font(.system(size: 8.5, weight: .semibold)).foregroundColor(fg3)
+                    Button(u.lastPathComponent) { model.up(to: i + 1) }.buttonStyle(.plain)
+                        .font(.system(size: 12, weight: i == model.stack.count - 1 ? .medium : .regular))
+                        .foregroundColor(i == model.stack.count - 1 ? fg : fg3)
+                        .lineLimit(1)
+                }
+            }
+            Spacer()
+            if model.loading { ProgressView().controlSize(.small).scaleEffect(0.6) }
+        }
+        .frame(height: 18)
+    }
+}
+
+struct FileGrid: View {
+    @ObservedObject var model: NotchModel
+    let cols = Array(repeating: GridItem(.flexible(), spacing: 4), count: 6)
+    var body: some View {
+        ScrollView(.vertical, showsIndicators: true) {
+            if model.items.isEmpty && !model.loading {
+                VStack(spacing: 6) {
+                    Image(systemName: "tray").font(.system(size: 22, weight: .light)).foregroundColor(fg3)
+                    Text(model.dir == nil ? "최근 파일이 없어요" : "비어 있어요 — 파일을 여기로 끌어 놓으면 옮겨져요").font(.system(size: 12)).foregroundColor(fg3)
+                }.frame(maxWidth: .infinity).padding(.top, 70)
+            }
+            LazyVGrid(columns: cols, spacing: 6) {
+                ForEach(model.items) { it in FileCell(model: model, it: it) }
+            }
+            .padding(.vertical, 2)
+        }
+        .frame(height: 296)
+        .contentShape(Rectangle())
+        .onTapGesture { model.selected = nil; model.renaming = nil }
+        .onDrop(of: [UTType.fileURL], isTargeted: nil) { model.drop($0, into: nil) }
+    }
+}
+
+struct FileCell: View {
+    @ObservedObject var model: NotchModel
+    let it: FileItem
+    @FocusState private var focus: Bool
+    var sel: Bool { model.selected == it.url }
+    var body: some View {
+        VStack(spacing: 6) {
+            Group {
+                if let img = model.icons[it.url] {
+                    Image(nsImage: img).resizable().aspectRatio(contentMode: .fit)
+                } else { Color.clear }
+            }
+            .frame(width: 50, height: 50)
+            .padding(5)
+            .background(RoundedRectangle(cornerRadius: 8).fill(sel ? Color.white.opacity(0.12) : .clear))
+            if model.renaming == it.url {
+                TextField("", text: $model.renameText)
+                    .onSubmit { model.commitRename() }
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11.5))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 4).padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.14)))
+                    .focused($focus)
+                    .onAppear { DispatchQueue.main.async { focus = true } }
+            } else {
+                Text(it.name)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(sel ? .white : fg.opacity(0.9))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .padding(.horizontal, 4).padding(.vertical, 1)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(sel ? Color(red: 0.04, green: 0.39, blue: 0.85) : .clear))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { model.open(it.url) }
+        .simultaneousGesture(TapGesture().onEnded { if model.renaming != it.url { model.renaming = nil }; model.selected = it.url })
+        .onDrag { model.selected = it.url; return NSItemProvider(object: it.url as NSURL) }
+        .onDrop(of: [UTType.fileURL], isTargeted: nil) { it.isDir ? model.drop($0, into: it.url) : model.drop($0, into: nil) }
+        .contextMenu { FileMenu(model: model, url: it.url, isDir: it.isDir) }
+        .help(it.name)
+    }
+}
+
+struct FileMenu: View {
+    @ObservedObject var model: NotchModel
+    let url: URL
+    let isDir: Bool
+    var body: some View {
+        Button(isDir ? "열기" : "열기") { model.open(url) }
+        Button("훑어보기") { model.selected = url; model.quickLook() }
+        Button("Finder에서 보기") { model.reveal(url) }
+        Divider()
+        Button("이름 바꾸기") { model.startRename(url) }
+        Menu("옮기기") {
+            ForEach(model.pins.filter { $0 != url.deletingLastPathComponent() }, id: \.self) { p in
+                Button(model.label(p)) { model.selected = url; model.moveSelected(to: p) }
+            }
+        }
+        if !isDir { Button("옵시디언 노트에 붙이기") { model.attachToNote(url) } }
+        Divider()
+        Button("휴지통으로") { model.trash(url) }
+    }
+}
+
+struct Footer: View {
+    @ObservedObject var model: NotchModel
+    var body: some View {
+        HStack(spacing: 2) {
+            Text(model.selected == nil ? "\(model.total)개 항목" : "\(model.total)개 항목 · 1개 선택됨")
+                .font(.system(size: 11.5)).foregroundColor(fg3)
+            Spacer()
+            if let u = model.selected {
+                RoundIcon(symbol: "eye", help: "훑어보기 (스페이스)") { model.quickLook() }
+                ShareButton(url: u).frame(width: 28, height: 26).help("공유")
+                RoundIcon(symbol: "trash", help: "휴지통으로 (⌘⌫)") { model.trash() }
+                Menu {
+                    FileMenu(model: model, url: u, isDir: model.items.first { $0.url == u }?.isDir ?? false)
+                } label: {
+                    Image(systemName: "ellipsis").font(.system(size: 12.5, weight: .medium)).foregroundColor(fg2)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: 28, height: 26)
+                .fixedSize()
+            }
+        }
+        .frame(height: 26)
+        .animation(.easeOut(duration: 0.15), value: model.selected)
+    }
+}
+
+struct ShareButton: NSViewRepresentable {
+    let url: URL
+    final class Coord: NSObject {
+        var url: URL?
+        @objc func tap(_ b: NSButton) {
+            guard let u = url else { return }
+            NSSharingServicePicker(items: [u]).show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
+        }
+    }
+    func makeCoordinator() -> Coord { Coord() }
+    func makeNSView(context: Context) -> NSButton {
+        let b = NSButton(image: NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: "공유")!,
+                         target: context.coordinator, action: #selector(Coord.tap(_:)))
+        b.isBordered = false
+        b.contentTintColor = NSColor(white: 0.96, alpha: 0.62)
+        b.symbolConfiguration = .init(pointSize: 12.5, weight: .medium)
+        return b
+    }
+    func updateNSView(_ b: NSButton, context: Context) { context.coordinator.url = url }
+}
+
+// MARK: 추가
+
+struct AddView: View {
+    @ObservedObject var model: NotchModel
+    @FocusState private var focus: Bool
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7).fill(model.kind.color)
+                    Image(systemName: model.kind.symbol).font(.system(size: 13, weight: .semibold)).foregroundColor(.black.opacity(0.82))
+                }
+                .frame(width: 26, height: 26)
+                TextField(model.kind.placeholder, text: $model.text)
+                    .onSubmit { model.submit() }
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 16))
+                    .foregroundColor(fg)
+                    .focused($focus)
+                HStack(spacing: 4) {
+                    Image(systemName: model.kind == .event ? "calendar" : (model.kind == .task ? "checklist" : (model.kind == .meeting ? "record.circle" : "tray")))
+                        .font(.system(size: 11))
+                    Text(model.whereLabel).font(.system(size: 12)).lineLimit(1)
+                }
+                .foregroundColor(fg3)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .background(RoundedRectangle(cornerRadius: 12).fill(fill))
+
+            HStack(spacing: 4) {
+                ForEach(AddKind.allCases, id: \.rawValue) { k in
+                    Button { model.pick(k); focus = true } label: {
+                        HStack(spacing: 7) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 6).fill(k.color)
+                                Image(systemName: k.symbol).font(.system(size: 10, weight: .bold)).foregroundColor(.black.opacity(0.8))
+                            }.frame(width: 20, height: 20)
+                            Text(k.label).font(.system(size: 12.5)).foregroundColor(model.kind == k ? fg : fg2)
+                        }
+                        .padding(.leading, 6).padding(.trailing, 11).padding(.vertical, 5)
+                        .background(Capsule().fill(model.kind == k ? Color.white.opacity(0.12) : .clear))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer()
+                HStack(spacing: 5) {
+                    Keycap("⇥"); Text("바꾸기")
+                    Keycap("↩").padding(.leading, 4); Text("만들기")
+                }
+                .font(.system(size: 11.5)).foregroundColor(fg3)
+            }
+
+            if model.kind == .event {
+                let pv = model.eventPreview
+                HStack(spacing: 7) {
+                    Image(systemName: pv.ok ? "calendar.badge.clock" : "text.cursor").font(.system(size: 12))
+                    Text(pv.text).font(.system(size: 12.5)).lineLimit(1)
+                }
+                .foregroundColor(pv.ok ? fg : fg3)
+                .padding(.horizontal, 4)
+            }
+            if let e = model.addError {
+                Text(e).font(.system(size: 12)).foregroundColor(Color(red: 1, green: 0.45, blue: 0.4)).padding(.horizontal, 4)
+            } else if !model.recent.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1).padding(.bottom, 8)
+                    Text("최근 만든 것").font(.system(size: 11)).foregroundColor(fg3).padding(.horizontal, 4).padding(.bottom, 2)
+                    ForEach(Array(model.recent.prefix(2).enumerated()), id: \.offset) { _, r in
+                        let k = AddKind(rawValue: Int(r["kind"] ?? "0") ?? 0) ?? .note
+                        HStack(spacing: 10) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 5).fill(k.color)
+                                Image(systemName: k.symbol).font(.system(size: 8.5, weight: .bold)).foregroundColor(.black.opacity(0.8))
+                            }.frame(width: 18, height: 18)
+                            Text(r["title"] ?? "").font(.system(size: 12.5)).foregroundColor(fg.opacity(0.85)).lineLimit(1)
+                            Spacer()
+                            Text(ago(r["at"])).font(.system(size: 11.5)).foregroundColor(fg3)
+                        }
+                        .padding(.horizontal, 4).padding(.vertical, 4)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focus = true } }
+        .onChange(of: model.text) { _ in if model.addError != nil { model.addError = nil } }
+    }
+    func ago(_ s: String?) -> String {
+        guard let s = s, let d = ISO8601DateFormatter().date(from: s) else { return "" }
+        let m = Int(Date().timeIntervalSince(d) / 60)
+        if m < 1 { return "방금" }
+        if m < 60 { return "\(m)분 전" }
+        if m < 60 * 24 { return "\(m / 60)시간 전" }
+        return Calendar.current.isDateInYesterday(d) ? "어제" : "\(m / 1440)일 전"
+    }
+}
+
+struct Keycap: View {
+    let t: String
+    init(_ t: String) { self.t = t }
+    var body: some View {
+        Text(t).font(.system(size: 10.5, weight: .medium)).foregroundColor(fg2)
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.1)))
+    }
+}

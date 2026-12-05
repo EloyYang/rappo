@@ -255,6 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var dayItems: [NSMenuItem] = []
 
     var setupWC: SetupWindow?
+    var notch: NotchController?      // 화면 위쪽 가운데의 노치 패널 (Notch.swift)
     var accountsWC: AccountsWindow?
 
     // MARK: 서버 모드 — 이 맥이 볼트를 들고, 다른 기기는 브라우저로 접속 (server.sh → server.py)
@@ -353,6 +354,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var isViewer: Bool { s.base["RAPPO_ROLE"] == "viewer" }
 
     func startServices() {
+        if notch == nil { notch = NotchController(app: self) }
+        notch?.apply()
         // AI·보기만으로 설치한 맥: 녹음·카톡 정리와 캘린더 반영은 다른 맥이 한다 (겹치지 않게 여기서는 아무것도 돌리지 않음)
         if isViewer {
             statusLine.title = "● AI·보기 전용"
@@ -509,6 +512,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if running == nil, let why = busyNow, busyArgs != nil { t = "⏸ 바빠서 미룸 (\(why))" }
         if !lastRun.isEmpty { t += " · \(lastRun) 정리함" + (lastError ? " ⚠️" : "") }
         statusLine.title = t
+        notch?.model.busy = running != nil
         statusLine.toolTip = lastError ? "마지막 정리에 문제가 있었어요 — 설정 › 로그 에서 확인" : nil
     }
 
@@ -1645,6 +1649,7 @@ final class SettingsWindow: NSWindowController {
     let awakeCheck = NSSwitch()
     let serverCheck = NSSwitch()
     let hotkeyCheck = NSSwitch()
+    let notchCheck = NSSwitch()
     let hotkeyBtn = NSButton(title: "⌥L", target: nil, action: nil)
     let hotkeyState = SettingsWindow.note("")
     var hotkeyMonitor: Any?
@@ -1875,7 +1880,7 @@ final class SettingsWindow: NSWindowController {
 
     func build() {
         for c in [skipOldCheck, summaryCheck, loginCheck, kakaoCheck, calCheck, busyCheck] { c.target = self; c.action = #selector(changed) }
-        for c in [skipOldCheck, summaryCheck, loginCheck, kakaoCheck, calCheck, busyCheck, awakeCheck, serverCheck, hotkeyCheck] { c.controlSize = .small }
+        for c in [skipOldCheck, summaryCheck, loginCheck, kakaoCheck, calCheck, busyCheck, awakeCheck, serverCheck, hotkeyCheck, notchCheck] { c.controlSize = .small }
         runSeg.target = self; runSeg.action = #selector(changed)
         for p in [startPopup, endPopup] { p.addItems(withTitles: (0..<24).map { "\($0)시" }) }
         for p in [startPopup, endPopup] { p.target = self; p.action = #selector(changed) }
@@ -1903,6 +1908,7 @@ final class SettingsWindow: NSWindowController {
         for p in [busyCpuPopup, busyGpuPopup] { p.target = self; p.action = #selector(changed) }
         awakeCheck.target = self; awakeCheck.action = #selector(toggleAwake)
         hotkeyCheck.target = self; hotkeyCheck.action = #selector(toggleHotkey)
+        notchCheck.target = self; notchCheck.action = #selector(toggleNotch)
         hotkeyBtn.target = self; hotkeyBtn.action = #selector(recordHotkey); hotkeyBtn.bezelStyle = .rounded
         hotkeyBtn.toolTip = "누르고 새 키 조합을 누르세요"
         hotkeyBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 70).isActive = true
@@ -1932,6 +1938,9 @@ final class SettingsWindow: NSWindowController {
                 line(SettingsWindow.tile("moon.fill", .systemIndigo), "화면 끄기 단축키",
                      info: "어느 앱에서든 누르면 화면이 꺼져요. 키 단추를 누르고 새 조합(⌘·⌥·⌃ + 키)을 누르면 바뀌어요. ⌥ 조합이면 그 키로 치던 특수문자는 입력되지 않아요.",
                      [hotkeyBtn, iconButton("arrow.counterclockwise", "기본값 (⌥L)", #selector(resetHotkey)), hotkeyCheck]),
+                line(SettingsWindow.tile("rectangle.topthird.inset.filled", .black), "노치 패널",
+                     info: "화면 위쪽 가운데에 마우스를 잠깐 올리면 내 폴더와 새 노트·회의·할 일·일정 추가가 펼쳐져요. 노치가 없는 모니터는 같은 자리예요.",
+                     [notchCheck]),
             ]),
             hotkeyState,
             card([
@@ -2122,6 +2131,7 @@ final class SettingsWindow: NSWindowController {
         recordPopup.toolTip = "지금: " + app.recordLine.title.replacingOccurrences(of: "녹취: ", with: "")
         awakeCheck.state = app.awakeID != 0 ? .on : .off
         loadHotkey()
+        notchCheck.state = NotchController.enabled ? .on : .off
         if let d = smsDir {
             let n = ((try? FileManager.default.contentsOfDirectory(atPath: d)) ?? []).filter { $0.lowercased().hasSuffix(".xml") }.count
             setState(smsState, "✓ 문자 \(n)개 · 메일 자동", tip: "문자 폴더: \((d as NSString).lastPathComponent)")
@@ -2272,6 +2282,10 @@ final class SettingsWindow: NSWindowController {
         hotkeyState.textColor = .systemOrange
         hotkeyState.stringValue = app.hotkeyError.map { "⚠️ " + $0 } ?? ""
         hotkeyState.isHidden = hotkeyState.stringValue.isEmpty
+    }
+    @objc func toggleNotch() {
+        UserDefaults.standard.set(notchCheck.state == .on, forKey: "notchOn")
+        app?.notch?.apply()
     }
     @objc func toggleHotkey() {
         UserDefaults.standard.set(hotkeyCheck.state == .on, forKey: "hotkeyOn")
@@ -2695,9 +2709,3 @@ final class SetupWindow: NSWindowController {
     @objc func closeWin() { close() }
     @objc func quitApp() { NSApp.terminate(nil) }
 }
-
-let app = NSApplication.shared
-let delegate = AppDelegate()
-app.delegate = delegate
-app.setActivationPolicy(.accessory)
-app.run()
