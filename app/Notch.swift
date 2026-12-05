@@ -1009,7 +1009,6 @@ struct NotchContent: View {
                 if model.tab == 0 {
                     HStack(spacing: 2) {
                         Spacer()
-                        RoundIcon(symbol: "plus", help: "폴더 고정하기") { model.addPin() }
                         RoundIcon(symbol: "arrow.clockwise", help: "새로 고침") { model.refresh() }
                     }
                 }
@@ -1109,18 +1108,16 @@ struct Sidebar: View {
                                 }
                         }
                     }
+                    if model.editingPins {
+                        AddPinRow { model.addPin() }
+                            .transition(.opacity)
+                    }
                 }
             }
-            HStack(spacing: 0) {
-                SideRow(symbol: "plus", title: "폴더 추가", on: false, faint: true) { model.addPin() }
-                Button(model.editingPins ? "완료" : "편집") { model.toggleEditPins() }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12, weight: model.editingPins ? .semibold : .regular))
-                    .foregroundColor(model.editingPins ? Color(red: 0.04, green: 0.52, blue: 1) : fg3)
-                    .padding(.horizontal, 8).padding(.vertical, 6)
-                    .contentShape(Rectangle())
-                    .help(model.editingPins ? "편집 끝내기" : "폴더 빼기 · 순서 바꾸기 · 이름 바꾸기")
-            }
+            // 편집 하나로: 누르면 폴더 추가 · 빼기 · 순서 · 이름
+            SideRow(symbol: model.editingPins ? "checkmark" : "slider.horizontal.3",
+                    title: model.editingPins ? "완료" : "편집", on: false, faint: !model.editingPins) { model.toggleEditPins() }
+                .help(model.editingPins ? "편집 끝내기" : "폴더 추가 · 빼기 · 순서 바꾸기 · 이름 바꾸기")
         }
     }
 }
@@ -1161,6 +1158,27 @@ struct PinEditRow: View {
         .padding(.horizontal, 9).padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.05)))
         .contentShape(Rectangle())
+    }
+}
+
+// 편집 중 목록 끝: ⊕ 폴더 추가
+struct AddPinRow: View {
+    let action: () -> Void
+    @StateObject private var hb = HoverBox()
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: "plus.circle.fill").font(.system(size: 13))
+                    .foregroundColor(Color(red: 0.2, green: 0.78, blue: 0.35))
+                Text("폴더 추가").font(.system(size: 13)).foregroundColor(fg2)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 9).padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(hb.on ? 0.08 : 0.03)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hb.on = $0 }
     }
 }
 
