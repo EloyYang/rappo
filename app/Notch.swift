@@ -401,7 +401,7 @@ final class NotchModel: ObservableObject {
     static let maxSize = CGSize(width: 740, height: 444 + 44)     // 창 크기 (메뉴 막대가 더 높은 노치 맥북까지)
     var openSize: CGSize {
         let extra = topInset - 4
-        return tab == 0 ? CGSize(width: 740, height: 444 + extra) : CGSize(width: 580, height: (kind == .event || kind == .task ? 262 : 236) + extra)
+        return tab == 0 ? CGSize(width: 740, height: 424 + extra) : CGSize(width: 580, height: (kind == .event || kind == .task ? 262 : 236) + extra)
     }
     var holdOpen: Bool { renaming != nil || menuOpen || (tab == 1 && !text.isEmpty) || (tab == 0 && !query.isEmpty) }
     var dir: URL? { stack.last ?? place }
@@ -836,6 +836,29 @@ struct KoreanWhen {
 // @State 는 Xcode 없이(swiftc 만으로) 빌드하면 매크로 플러그인이 없어 못 쓴다 → 작은 ObservableObject 로
 final class HoverBox: ObservableObject { @Published var on = false }
 
+// 패널 모양: 위·아래 모서리 모두 둥글게 (위는 작게, 아래는 크게)
+struct PanelShape: Shape {
+    var top: CGFloat, bottom: CGFloat
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(top, bottom) } set { top = newValue.first; bottom = newValue.second }
+    }
+    func path(in b: CGRect) -> Path {
+        let t = min(top, b.height / 2, b.width / 2), r = min(bottom, b.height / 2, b.width / 2)
+        var p = Path()
+        p.move(to: CGPoint(x: b.minX + t, y: b.minY))
+        p.addLine(to: CGPoint(x: b.maxX - t, y: b.minY))
+        p.addQuadCurve(to: CGPoint(x: b.maxX, y: b.minY + t), control: CGPoint(x: b.maxX, y: b.minY))
+        p.addLine(to: CGPoint(x: b.maxX, y: b.maxY - r))
+        p.addQuadCurve(to: CGPoint(x: b.maxX - r, y: b.maxY), control: CGPoint(x: b.maxX, y: b.maxY))
+        p.addLine(to: CGPoint(x: b.minX + r, y: b.maxY))
+        p.addQuadCurve(to: CGPoint(x: b.minX, y: b.maxY - r), control: CGPoint(x: b.minX, y: b.maxY))
+        p.addLine(to: CGPoint(x: b.minX, y: b.minY + t))
+        p.addQuadCurve(to: CGPoint(x: b.minX + t, y: b.minY), control: CGPoint(x: b.minX, y: b.minY))
+        p.closeSubpath()
+        return p
+    }
+}
+
 struct BottomRounded: Shape {
     var r: CGFloat
     var animatableData: CGFloat { get { r } set { r = newValue } }
@@ -866,7 +889,7 @@ struct NotchRoot: View {
     var body: some View {
         let full = model.openSize
         let size = open ? full : zone
-        let shape = BottomRounded(r: open ? 30 : 10)
+        let shape = PanelShape(top: open ? 16 : 6, bottom: open ? 30 : 10)
         ZStack(alignment: .top) {
             // 배경(시안 B): 맨 위는 노치처럼 검정, 아래로 갈수록 뒤가 비치는 유리.
             // 유리·그라데이션은 늘 펼친 크기로 두고 모양으로만 잘라서, 움직이는 동안 크기를 다시 계산하지 않는다
