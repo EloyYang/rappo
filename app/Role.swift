@@ -212,8 +212,8 @@ extension AppDelegate {
     var isClient: Bool { role == .client }
 
     // 공유 폴더 state/macs — 맥마다 한 파일
-    var macsDir: String { serverDir + "/state/macs" }
-    var mainSettingsPath: String { serverDir + "/state/main-settings.json" }
+    var macsDir: String { stateDir + "/macs" }
+    var mainSettingsPath: String { stateDir + "/main-settings.json" }
     func knownMacs() -> [[String: Any]] {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: macsDir) else { return [] }
@@ -252,7 +252,7 @@ extension AppDelegate {
     }
     func saveMainSettings() {
         guard role == .main, let d = try? JSONSerialization.data(withJSONObject: exportSettings(), options: [.prettyPrinted]) else { return }
-        try? FileManager.default.createDirectory(atPath: serverDir + "/state", withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(atPath: stateDir, withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: mainSettingsPath + ".tmp", contents: d, attributes: [.posixPermissions: 0o600])
         _ = rename(mainSettingsPath + ".tmp", mainSettingsPath)
     }

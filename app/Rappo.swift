@@ -225,8 +225,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let d = Bundle.main.infoDictionary?["CNServerDir"] as? String ?? ""
         return !d.isEmpty && FileManager.default.fileExists(atPath: d + "/server.sh") ? d : codeDir
     }
+    // 맥끼리 함께 쓰는 state 폴더 (접속 계정·로그인·맥 목록·정리 설정 넘겨주기).
+    // 동기화 폴더의 코드로 빌드한 앱은 그 폴더의 state. dmg 로 설치한 앱은 코드가 이 맥에만 있어서
+    // (Application Support/Rappo/code) Synology 의 1.Short/Rappo…/state 를 찾아 함께 쓴다 → 맥마다 계정이 달라지지 않게.
+    // 직접 정하려면: defaults write app.rappo.mac sharedStateDir <폴더>
+    var stateDir: String {
+        let fm = FileManager.default
+        let own = serverDir + "/state"
+        let pick = UserDefaults.standard.string(forKey: "sharedStateDir") ?? ""
+        if !pick.isEmpty, fm.fileExists(atPath: pick) { return pick }
+        guard serverDir == AppDelegate.supportCode else { return own }
+        let cloud = NSHomeDirectory() + "/Library/CloudStorage"
+        let bases = ((try? fm.contentsOfDirectory(atPath: cloud)) ?? []).filter { $0.hasPrefix("SynologyDrive-") }.sorted()
+        var cands: [String] = []
+        for b in bases { for d in ["Rappo-server-mode", "Rappo"] { cands.append("\(cloud)/\(b)/1.Short/\(d)/state") } }
+        if let c = cands.first(where: { fm.fileExists(atPath: $0 + "/server-users.json") }) ?? cands.first(where: { fm.fileExists(atPath: $0 + "/macs") }) {
+            return c
+        }
+        return own
+    }
     // server.sh 에 넘길 환경: 앱 설정 + config.sh 위치(서버 폴더에 config.sh 가 없을 때 씀)
-    var serverEnv: [String: String] { s.env.merging(["RAPPO_CONFIG": codeDir + "/config.sh", "RAPPO_BRIDGE": bridgeDir,
+    var serverEnv: [String: String] { s.env.merging(["RAPPO_CONFIG": codeDir + "/config.sh", "RAPPO_BRIDGE": bridgeDir, "RAPPO_STATE": stateDir,
                                                      "RAPPO_MAC_NAME": ThisMac.name, "RAPPO_MAC_ID": ThisMac.id]) { $1 } }
     var s: Settings!
     var settingsWC: SettingsWindow?
@@ -321,6 +340,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         s = Settings(codeDir: codeDir)
         buildMenu()
         setIcon(busy: false)
+        startUpdater()                               // 메인·접속 맥 모두 (dmg 로 설치한 앱만 실제로 함)
         // 예전 'AI·보기만'으로 설치한 맥 = 이제 접속 맥 (정리는 메인 맥이 하고, 이 맥은 노치·메뉴로 메인에 붙는다)
         if isViewer && UserDefaults.standard.string(forKey: "rappoRole") != Role.client.rawValue {
             UserDefaults.standard.set(Role.client.rawValue, forKey: "rappoRole")
@@ -376,6 +396,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.publishMac(); self?.saveMainSettings(); self?.refreshRoleMenu() }
         // 시작 직후 한 번 (동기화가 붙을 시간을 조금 준다)
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.request(["--kakao-db"]) }
+        startKakaoFinder()                           // 카톡 내보내기 파일 자동으로 찾아 가져오기 — KakaoFind.swift
         // 챙길 날 알림: 시작 30초 뒤, 그다음 1시간마다 (7·3·1일 전과 당일, 한 번씩)
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.checkDays() }
         dayTimer = Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { [weak self] _ in self?.checkDays(); self?.syncCalendar(); self?.exportEvents() }
@@ -498,6 +519,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         displayOffItem.image = AppDelegate.symbol("moon")
         menu.addItem(displayOffItem)
         menu.addItem(.separator())
+        if canSelfUpdate { menu.addItem(buildUpdateMenu()) }      // 자동 업데이트 (dmg 설치) — Update.swift
         add("설정", #selector(openSettings), ",", icon: "gearshape")
         add("종료", #selector(quit), "q", icon: "power")
         item.menu = menu
@@ -1071,7 +1093,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             UserDefaults.standard.set(true, forKey: "serverOn")
             startServer()
             // 처음이면(계정 없음) 계정 관리 창을 열어 첫 계정부터 만들게
-            let users = serverDir + "/state/server-users.json"
+            let users = stateDir + "/server-users.json"
             if !FileManager.default.fileExists(atPath: users) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
                     self?.openAccounts()
@@ -1640,6 +1662,77 @@ final class AccountsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
 }
 // END 계정 관리 창
 
+// 이 맥에 받아 둔 로컬 AI 모델 — MLX 는 허깅페이스 캐시(~/.cache/huggingface/hub), Ollama 는 서버 목록
+enum LocalModels {
+    struct Item { let id: String; let bytes: Int64; let complete: Bool }
+    static var hubDir: String {
+        let env = ProcessInfo.processInfo.environment["HF_HOME"] ?? ""
+        return (env.isEmpty ? NSHomeDirectory() + "/.cache/huggingface" : env) + "/hub"
+    }
+    static var mlxReady: Bool { FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.venvs/mlx-llm/bin/python") }
+    static let defaultMLX = "mlx-community/Qwen3.5-4B-MLX-4bit"
+    static let defaultOllama = "qwen3.5:4b"
+
+    // 받아 둔 MLX 글 모델 (음성 인식 whisper 는 뺌). 받다 만 것은 complete=false
+    static func mlx() -> [Item] {
+        let fm = FileManager.default
+        guard let dirs = try? fm.contentsOfDirectory(atPath: hubDir) else { return [] }
+        var out: [Item] = []
+        for d in dirs where d.hasPrefix("models--") {
+            let rest = String(d.dropFirst("models--".count))
+            guard let r = rest.range(of: "--") else { continue }
+            let id = rest.replacingCharacters(in: r, with: "/")
+            if id.lowercased().contains("whisper") { continue }
+            let snaps = hubDir + "/" + d + "/snapshots"
+            guard let names = try? fm.contentsOfDirectory(atPath: snaps), !names.isEmpty else { continue }
+            // 가장 최근 스냅샷
+            let snap = names.map { snaps + "/" + $0 }.max {
+                ((try? fm.attributesOfItem(atPath: $0)[.modificationDate] as? Date) ?? .distantPast)
+                    < ((try? fm.attributesOfItem(atPath: $1)[.modificationDate] as? Date) ?? .distantPast)
+            }!
+            guard let files = try? fm.contentsOfDirectory(atPath: snap) else { continue }
+            let weights = files.filter { $0.hasSuffix(".safetensors") }
+            if weights.isEmpty && !files.contains("model.safetensors.index.json") { continue }
+            // 글을 만드는 모델만 (BERT 같은 분류·임베딩 모델은 뺌). config.json 이 아직 없으면 mlx 저장소만 받는 중으로 봄
+            if let data = fm.contents(atPath: snap + "/config.json"),
+               let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let arch = o["architectures"] as? [String] ?? []
+                if !arch.contains(where: { $0.hasSuffix("ForCausalLM") || $0.hasSuffix("ForConditionalGeneration") }) { continue }
+            } else if !id.lowercased().contains("mlx") { continue }
+            var complete = !weights.isEmpty && files.contains("config.json")
+            // 여러 조각이면 색인에 적힌 조각이 다 있어야 함 (fileExists 는 링크를 따라가서 실제 파일을 봄)
+            if let data = fm.contents(atPath: snap + "/model.safetensors.index.json"),
+               let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let map = o["weight_map"] as? [String: String] {
+                for f in Set(map.values) where !fm.fileExists(atPath: snap + "/" + f) { complete = false }
+            }
+            var bytes: Int64 = 0
+            for f in files {
+                let p = URL(fileURLWithPath: snap + "/" + f).resolvingSymlinksInPath().path
+                bytes += (try? fm.attributesOfItem(atPath: p)[.size] as? Int64) ?? 0
+            }
+            out.append(Item(id: id, bytes: bytes, complete: complete))
+        }
+        return out.sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
+    }
+
+    // 모델 칸이 비었을 때 실제로 쓰는 모델: config.sh 의 RAPPO_AI_MODEL > 기본
+    static func automatic(codeDir: String) -> String {
+        if let t = try? String(contentsOfFile: codeDir + "/config.sh", encoding: .utf8) {
+            for l in t.split(separator: "\n") where l.hasPrefix("export RAPPO_AI_MODEL=") {
+                let v = l.dropFirst("export RAPPO_AI_MODEL=".count).trimmingCharacters(in: CharacterSet(charactersIn: "\" '"))
+                if mlxReady ? v.contains("/") : !v.isEmpty && !v.contains("/") { return v }
+            }
+        }
+        return mlxReady ? defaultMLX : defaultOllama
+    }
+
+    static func size(_ b: Int64) -> String {
+        b >= 1_000_000_000 ? String(format: "%.1fGB", Double(b) / 1e9) : String(format: "%.0fMB", Double(b) / 1e6)
+    }
+    static func short(_ id: String) -> String { id.components(separatedBy: "/").last ?? id }
+}
+
 final class SettingsWindow: NSWindowController {
     let s: Settings
     weak var app: AppDelegate?
@@ -1651,7 +1744,8 @@ final class SettingsWindow: NSWindowController {
     let summaryCheck = NSSwitch()
     // AI·캘린더
     let aiPopup = NSPopUpButton()
-    let modelField = NSTextField()
+    let modelPopup = NSPopUpButton()
+    var ollamaNames: [String]? = nil          // Ollama 서버에 있는 모델 (MLX 가 없는 맥에서만)
     let aiState = SettingsWindow.state()
     let calCheck = NSSwitch()
     let calPopup = NSPopUpButton()
@@ -1915,9 +2009,8 @@ final class SettingsWindow: NSWindowController {
         for p in [startPopup, endPopup] { p.target = self; p.action = #selector(changed) }
         aiPopup.addItems(withTitles: ["자동", "로컬 (Ollama)", "Claude Code"])
         aiPopup.target = self; aiPopup.action = #selector(changed)
-        modelField.placeholderString = "자동 (Qwen3.5-4B)"
-        modelField.widthAnchor.constraint(equalToConstant: 160).isActive = true
-        modelField.target = self; modelField.action = #selector(changed)
+        modelPopup.widthAnchor.constraint(equalToConstant: 230).isActive = true
+        modelPopup.target = self; modelPopup.action = #selector(changed)
         calPopup.target = self; calPopup.action = #selector(changed)
         calPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 220).isActive = true
         sincePicker.datePickerStyle = .textFieldAndStepper
@@ -1996,8 +2089,8 @@ final class SettingsWindow: NSWindowController {
                 line(SettingsWindow.tile("message.fill", .systemYellow), "카카오톡", info: "맥 카톡 앱의 대화를 자동으로 읽어요.", [kakaoCheck]),
                 line(nil, "가져오기", indent: true, [modePopup, intervalField, intervalUnit]),
                 line(nil, "내 이름", indent: true, [meField]),
-                line(nil, "내보내기 폴더", info: "카톡 ‘대화 내보내기’ 파일을 이 폴더에 넣으면 함께 정리해요. 없어도 돼요.",
-                     indent: true, [kakaoField, button("변경", #selector(pickKakao))]),
+                line(nil, "내보내기 폴더", info: "카톡 ‘대화 내보내기’ 파일을 함께 정리해요. 다운로드·데스크탑·문서·iCloud·클라우드 폴더에 저장한 내보내기 파일을 라포가 알아서 찾아 이 폴더로 가져와요 (6시간마다). ‘찾기’는 지금 바로 찾아요.",
+                     indent: true, [kakaoField, button("찾기", #selector(findKakao)), button("변경", #selector(pickKakao))]),
             ]),
             card([
                 line(SettingsWindow.tile("envelope.fill", .systemBlue), "문자 · 메일",
@@ -2019,7 +2112,8 @@ final class SettingsWindow: NSWindowController {
             card([
                 line(SettingsWindow.tile("sparkles", .systemPurple), "통화 요약", info: "통화마다 요약 · 할 일 · 정한 일정을 만들어요.", [summaryCheck]),
                 line(SettingsWindow.tile("cpu", .systemGray), "AI", [aiState, aiPopup]),
-                line(nil, "로컬 모델", indent: true, [modelField, button("빈 요약 채우기", #selector(resummarize))]),
+                line(nil, "로컬 모델", info: "이 맥에 받아 둔 모델이 크기와 함께 보여요. ‘자동’은 설치할 때 고른 모델(없으면 Qwen3.5-4B)을 써요.",
+                     indent: true, [modelPopup, button("빈 요약 채우기", #selector(resummarize))]),
             ]),
             card([
                 line(SettingsWindow.tile("gamecontroller.fill", .systemOrange), "바쁠 땐 미루기",
@@ -2108,7 +2202,7 @@ final class SettingsWindow: NSWindowController {
         startPopup.selectItem(at: s.winStart)
         endPopup.selectItem(at: s.winEnd)
         aiPopup.selectItem(at: s.aiEngine)
-        modelField.stringValue = s.aiModel
+        fillModels()
         calCheck.state = s.calOn ? .on : .off
         busyCheck.state = LoadMonitor.enabled ? .on : .off
         busyCpuPopup.selectItem(at: SettingsWindow.cpuSteps.firstIndex(of: Int(LoadMonitor.cpuMax)) ?? 2)
@@ -2203,19 +2297,93 @@ final class SettingsWindow: NSWindowController {
         calAllowBtn.isHidden = access
         setState(calState, !access ? "⚠️ 허용 필요" : !s.calOn ? "" :
             "✓ \((UserDefaults.standard.dictionary(forKey: "calAdded") ?? [:]).count)개 넣음")
-        let mlxPy = NSHomeDirectory() + "/.venvs/mlx-llm/bin/python"
-        if FileManager.default.fileExists(atPath: mlxPy) {
-            setState(aiState, "✓ 로컬 준비됨", tip: "MLX · " + (s.aiModel.isEmpty ? "Qwen3.5-4B" : s.aiModel))
+        let model = s.aiModel.isEmpty ? LocalModels.automatic(codeDir: app.codeDir) : s.aiModel
+        if LocalModels.mlxReady {
+            let all = LocalModels.mlx()
+            let list = all.map { "\($0.complete ? "•" : "…") \(LocalModels.short($0.id))  \(LocalModels.size($0.bytes))" }.joined(separator: "\n")
+            let tip = "MLX · 쓰는 모델: \(model)\n\n이 맥에 받은 모델 \(all.count)개\n" + list
+            if all.contains(where: { $0.id == model && $0.complete }) { setState(aiState, "✓ 로컬 준비됨", tip: tip) }
+            else { setState(aiState, "⚠️ 모델 없음", tip: tip + "\n\n\(model) 을(를) 아직 받지 않았어요. 옵시디언 Rappo AI 의 🧠 모델 → 받기로 받을 수 있어요.") }
         } else {
             setState(aiState, "확인 중…")
-            let model = s.aiModel.isEmpty ? "qwen3.5:4b" : s.aiModel
             app.ollamaState { [weak self] up, names in
                 guard let self = self else { return }
+                self.ollamaNames = up ? names : nil
+                self.fillModels()
+                let tip = "Ollama · 쓰는 모델: \(model)\n\n이 맥에 받은 모델 \(names.count)개\n" + names.map { "• " + $0 }.joined(separator: "\n")
                 if !up { self.setState(self.aiState, "⚠️ 로컬 모델 없음", tip: "터미널: bash ~/Documents/Rappo/install.sh 에서 로컬 AI 설치를 골라 주세요") }
-                else if names.contains(where: { $0 == model || $0 == model + ":latest" }) { self.setState(self.aiState, "✓ 로컬 준비됨", tip: "Ollama · \(model)") }
-                else { self.setState(self.aiState, "⚠️ 모델 없음", tip: "터미널: ollama pull \(model)") }
+                else if names.contains(where: { $0 == model || $0 == model + ":latest" }) { self.setState(self.aiState, "✓ 로컬 준비됨", tip: tip) }
+                else { self.setState(self.aiState, "⚠️ 모델 없음", tip: tip + "\n\n터미널: ollama pull \(model)") }
             }
         }
+    }
+
+    // 로컬 모델 고르기: 자동 / 이 맥에 받은 모델(크기) / 고른 모델이 없으면 '이 맥에 없음' / 직접 입력 · 모델 폴더 열기
+    func fillModels() {
+        let auto = LocalModels.automatic(codeDir: app?.codeDir ?? "")
+        let m = modelPopup.menu ?? NSMenu()
+        m.removeAllItems()
+        func add(_ title: String, _ id: String?, enabled: Bool = true) {
+            let it = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            it.representedObject = id
+            it.isEnabled = enabled
+            m.addItem(it)
+        }
+        modelPopup.autoenablesItems = false
+        add("자동 — \(LocalModels.short(auto))", "")
+        m.addItem(.separator())
+        var ids: [String] = []
+        if LocalModels.mlxReady {
+            let all = LocalModels.mlx()
+            add(all.isEmpty ? "받은 모델이 없어요" : "이 맥에 받은 모델 \(all.count)개", nil, enabled: false)
+            for x in all {
+                add("\(LocalModels.short(x.id))  ·  \(LocalModels.size(x.bytes))\(x.complete ? "" : "  (덜 받음)")", x.id, enabled: x.complete)
+                if x.complete { ids.append(x.id) }
+            }
+        } else if let names = ollamaNames {
+            add(names.isEmpty ? "받은 모델이 없어요" : "Ollama 모델 \(names.count)개", nil, enabled: false)
+            for n in names { add(n, n); ids.append(n) }
+        } else {
+            add("모델 목록 확인 중…", nil, enabled: false)
+        }
+        if !s.aiModel.isEmpty && !ids.contains(s.aiModel) && !ids.contains(s.aiModel + ":latest") {
+            add("\(LocalModels.short(s.aiModel))  (이 맥에 없음)", s.aiModel)
+        }
+        m.addItem(.separator())
+        let custom = NSMenuItem(title: "직접 입력…", action: #selector(customModel), keyEquivalent: ""); custom.target = self
+        m.addItem(custom)
+        if LocalModels.mlxReady {
+            let open = NSMenuItem(title: "모델 폴더 열기", action: #selector(openModelFolder), keyEquivalent: ""); open.target = self
+            m.addItem(open)
+        }
+        modelPopup.menu = m
+        let cur = s.aiModel
+        if let i = m.items.firstIndex(where: { ($0.representedObject as? String) == cur || (!cur.isEmpty && ($0.representedObject as? String) == cur + ":latest") }) {
+            modelPopup.selectItem(at: i)
+        } else { modelPopup.selectItem(at: 0) }
+    }
+
+    @objc func customModel() {
+        let a = NSAlert()
+        a.messageText = "로컬 모델 직접 입력"
+        a.informativeText = LocalModels.mlxReady
+            ? "허깅페이스 저장소 이름을 적어 주세요 (예: mlx-community/Qwen3.5-9B-MLX-4bit). 비우면 자동이에요."
+            : "Ollama 모델 이름을 적어 주세요 (예: qwen3.5:4b). 비우면 자동이에요."
+        let f = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        f.stringValue = s.aiModel
+        a.accessoryView = f
+        a.addButton(withTitle: "확인"); a.addButton(withTitle: "취소")
+        a.window.initialFirstResponder = f
+        if a.runModal() == .alertFirstButtonReturn {
+            s.aiModel = f.stringValue.trimmingCharacters(in: .whitespaces)
+            app?.applySettings()
+        }
+        fillModels(); refreshStatus()
+    }
+
+    @objc func openModelFolder() {
+        fillModels()
+        NSWorkspace.shared.open(URL(fileURLWithPath: LocalModels.hubDir))
     }
 
     // 화면 → 설정 값 (바꾸면 바로 적용)
@@ -2232,8 +2400,7 @@ final class SettingsWindow: NSWindowController {
         s.winStart = startPopup.indexOfSelectedItem
         s.winEnd = endPopup.indexOfSelectedItem
         s.aiEngine = aiPopup.indexOfSelectedItem
-        let m = modelField.stringValue.trimmingCharacters(in: .whitespaces)
-        s.aiModel = m
+        if let m = modelPopup.selectedItem?.representedObject as? String { s.aiModel = m }
         s.calOn = calCheck.state == .on
         let ud = UserDefaults.standard
         ud.set(busyCheck.state == .on, forKey: "busyCheck")
@@ -2272,6 +2439,22 @@ final class SettingsWindow: NSWindowController {
     @objc func pickVault() {
         pick("옵시디언 볼트 폴더를 고르세요", s.vaultDir) { [self] path in
             s.vaultDir = store(path, "RAPPO_VAULT"); load()
+        }
+    }
+    @objc func findKakao(_ sender: NSButton) {
+        guard let app = app else { return }
+        sender.isEnabled = false; sender.title = "찾는 중…"
+        app.findKakaoExports(manual: true) { [weak self] total, new in
+            sender.isEnabled = true; sender.title = "찾기"
+            guard let self = self else { return }
+            self.load()
+            if total == 0 {
+                app.alert("카톡 내보내기 파일을 못 찾았어요",
+                          "카톡에서 대화방 ≡ › 대화 내보내기로 저장한 뒤 다시 눌러 주세요. 다운로드·데스크탑·문서·iCloud·클라우드 폴더 어디에 두어도 돼요.\n(맥 카톡 앱의 대화는 내보내지 않아도 자동으로 읽어요.)")
+            } else {
+                app.alert("카톡 내보내기 \(total)개를 찾았어요",
+                          new > 0 ? "새 파일 \(new)개를 \(app.kakaoImportDir) 로 가져와 정리할게요." : "모두 이미 가져온 파일이에요.")
+            }
         }
     }
     @objc func pickKakao() {
