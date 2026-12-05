@@ -739,8 +739,13 @@ struct NotchRoot: View {
         let size = open ? full : zone
         let shape = BottomRounded(r: open ? 30 : 10)
         ZStack(alignment: .top) {
-            shape.fill(Color.black)
-                .frame(width: size.width, height: size.height)
+            // 배경(시안 B): 맨 위는 노치처럼 검정, 아래로 갈수록 뒤가 비치는 유리.
+            // 유리·그라데이션은 늘 펼친 크기로 두고 모양으로만 잘라서, 움직이는 동안 크기를 다시 계산하지 않는다
+            NotchGlass(full: full, top: zone.height)
+                .frame(width: full.width, height: full.height)
+                .frame(width: size.width, height: size.height, alignment: .top)
+                .clipShape(shape)
+                .overlay(shape.stroke(Color.white.opacity(open ? 0.09 : 0), lineWidth: 0.5))
                 .opacity(open ? 1 : 0)
             // 내용은 늘 만들어 둔다(열 때 새로 그리지 않게) — 커지는 모양 안쪽만 보인다
             NotchContent(model: model)
@@ -759,6 +764,37 @@ struct NotchRoot: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .environment(\.colorScheme, .dark)
     }
+}
+
+struct NotchGlass: View {
+    let full: CGSize
+    let top: CGFloat               // 메뉴 막대(노치) 높이 — 이만큼은 완전한 검정
+    var body: some View {
+        let h = max(full.height, 1)
+        let a = min(0.5, top / h), b = min(0.8, (top + 70) / h)
+        ZStack {
+            BlurView()
+            LinearGradient(stops: [
+                .init(color: .black, location: 0),
+                .init(color: .black, location: a),
+                .init(color: Color(white: 0.04).opacity(0.80), location: b),
+                .init(color: Color(white: 0.08).opacity(0.62), location: 1),
+            ], startPoint: .top, endPoint: .bottom)
+        }
+    }
+}
+
+// 뒤쪽 창·바탕화면을 흐리게 비추는 macOS 유리 (알림 센터와 같은 재질)
+struct BlurView: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.material = .hudWindow
+        v.blendingMode = .behindWindow
+        v.state = .active                     // 라포가 앞에 있지 않아도 늘 유리로
+        v.appearance = NSAppearance(named: .darkAqua)
+        return v
+    }
+    func updateNSView(_ v: NSVisualEffectView, context: Context) {}
 }
 
 // 노트·일정을 만든 뒤 잠깐 (평소엔 위쪽에 아무것도 그리지 않는다)
