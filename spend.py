@@ -12,6 +12,7 @@ import re
 import sys
 from datetime import datetime
 from pathlib import Path
+from vaultfs import ensure_dir
 
 # 분류: 생활 · 의료 · 사치 · 여가 · 사교 (모르면 기타). 옵시디언 소비 화면에서 건별·가게별로 바꿀 수 있다.
 CATS = [
@@ -91,8 +92,7 @@ Rappo 가 현대카드 승인 문자·이용내역 파일에서 모은 내역이
 
 def save(root: Path, pays: list[dict]) -> int:
     """월별 노트에 새 결제만 추가 (^p<id> 로 중복 확인)."""
-    d = root / "소비"
-    d.mkdir(parents=True, exist_ok=True)
+    d = ensure_dir(root / "소비")
     by_month: dict[str, list[dict]] = {}
     for p in pays:
         by_month.setdefault(f"{p['dt']:%Y-%m}", []).append(p)
@@ -242,8 +242,7 @@ def parse_statement(rows: list[list[str]], card: str) -> list[dict]:
 
 
 def import_files(root: Path) -> int:
-    d = root / "소비" / "가져오기"
-    d.mkdir(parents=True, exist_ok=True)
+    d = ensure_dir(root / "소비" / "가져오기")
     done_f = d / ".가져온 파일.json"
     done = json.loads(done_f.read_text(encoding="utf-8")) if done_f.exists() else {}
     total = 0

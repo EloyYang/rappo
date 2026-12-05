@@ -23,6 +23,7 @@ from pathlib import Path
 
 NOTE = "할 일.md"
 import llm  # noqa: E402
+from vaultfs import ensure_dir
 WEEK = "월화수목금토일"
 PRIO = {"높음": "⏫", "보통": "🔼", "낮음": "🔽"}
 # 카톡: 이런 말이 있는 날만 AI 에 물어본다 (요청·수락·약속)
@@ -519,7 +520,7 @@ def _new_para(vault: Path, kind: str, name: str) -> str:
     """새 프로젝트·영역 노트 (템플릿이 있으면 그걸로) — '1. Projects/이름/이름.md' 처럼"""
     name = _safe_name(name)[:40]
     folder = vault / ("1. Projects" if kind == "project" else "2. Areas") / name
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = ensure_dir(folder)
     f = folder / f"{name}.md"
     if not f.exists():
         tpl = vault / "_Templates" / ("프로젝트.md" if kind == "project" else "영역.md")
@@ -615,7 +616,7 @@ def load_state(path: Path) -> dict:
 
 
 def save_state(path: Path, st: dict):
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = ensure_dir(path.parent) / path.name
     path.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
 
 

@@ -33,6 +33,7 @@ def unquote(u: str) -> str:
 import unicodedata
 
 import tasks
+from vaultfs import ensure_dir
 
 MAIL_ROOT = Path(os.environ.get("RAPPO_MAIL_DIR") or Path.home() / "Library/Mail")
 MAIL_DAYS = 7          # 최근 며칠 메일까지 볼지 (카톡과 같게)
@@ -304,8 +305,7 @@ def _save_note(root: Path, thread: list[dict], new: list[dict]) -> tuple[str, st
     """할 일이 나온 대화를 메일 노트에 남긴다 → (노트 이름, 제목 칸)"""
     first = new[-1]
     d = first["when"]
-    folder = root / "메일"
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = ensure_dir(root / "메일")
     name = f"메일 {d:%Y-%m}"
     p = folder / f"{name}.md"
     head = f"{d:%m-%d} {_safe(re.sub(r'^(?:(?:re|fw|fwd|회신|전달)\s*:\s*)+', '', first['subject'], flags=re.I))}"

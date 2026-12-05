@@ -1009,6 +1009,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         c.queryItems = [URLQueryItem(name: "path", value: dashboardPath)]
         if let u = c.url { NSWorkspace.shared.open(u) }
     }
+    // 설정 화면 '읽는 곳' — 맥 카톡 앱 대화를 자동으로 읽고 있는지
+    func kakaoReadState() -> (text: String, tip: String?) {
+        if !s.kakaoOn { return ("꺼짐", nil) }
+        if isClient { return ("메인 맥이 읽어요", "카톡은 메인 맥의 카톡 앱에서 읽어 볼트에 정리해요") }
+        let container = NSHomeDirectory() + "/Library/Containers/com.kakao.KakaoTalkMac"
+        if !FileManager.default.fileExists(atPath: container) {
+            return ("⚠️ 이 맥에 카톡 앱이 없어요", "맥용 카카오톡을 설치하고 로그인하면 자동으로 읽어요")
+        }
+        if !hasFullDiskAccess { return ("⚠️ 전체 디스크 접근 권한이 필요해요", "위 ‘전체 디스크 접근 권한’에서 허용해 주세요") }
+        // 마지막 정리 기록에서 읽은 방 수
+        var rooms: String?, when: String?, cur: String?
+        if let h = FileHandle(forReadingAtPath: s.homeDir + "/logs/rappo.log") {
+            let size = (try? h.seekToEnd()) ?? 0
+            try? h.seek(toOffset: size > 400_000 ? size - 400_000 : 0)
+            let t = String(decoding: (try? h.readToEnd()) ?? Data(), as: UTF8.self)
+            try? h.close()
+            for l in t.split(separator: "\n") {
+                if l.hasPrefix("────────") { cur = String(l.dropFirst(9).prefix(16)) }
+                if let r = l.range(of: #"카카오톡 DB: 사람·단체방 (\d+)개"#, options: .regularExpression) {
+                    rooms = l[r].components(separatedBy: CharacterSet.decimalDigits.inverted).filter { !$0.isEmpty }.first
+                    when = cur
+                }
+            }
+        }
+        let tip = "카톡 앱 대화 저장 위치: " + container + "/Data/Library/Application Support/com.kakao.KakaoTalkMac"
+        if let n = rooms, n != "0" {
+            return ("✓ 자동으로 읽는 중 · 대화방 \(n)개" + (when.map { " (\($0.suffix(11)))" } ?? ""), tip)
+        }
+        return ("✓ 자동으로 읽는 중 (다음 정리 때 읽어요)", tip)
+    }
     // 카카오톡 데이터 폴더를 읽을 수 있으면 전체 디스크 접근 권한이 있는 것
     var hasFullDiskAccess: Bool {
         (try? FileManager.default.contentsOfDirectory(atPath: NSHomeDirectory() + "/Library/Containers/com.kakao.KakaoTalkMac/Data/Library")) != nil
@@ -1875,6 +1905,7 @@ final class SettingsWindow: NSWindowController {
         return sc
     }
     let smsState = SettingsWindow.state()
+    let kakaoState = SettingsWindow.state()
     func gap(_ h: CGFloat = 6) -> NSView { let v = NSView(); v.heightAnchor.constraint(equalToConstant: h).isActive = true; return v }
 
     // MARK: 화면 — 줄마다 [색 아이콘] 이름 ⓘ ······ [조작]. 긴 설명은 ⓘ 안에
@@ -2086,10 +2117,12 @@ final class SettingsWindow: NSWindowController {
                      indent: true, [button("등록…", #selector(enroll))]),
             ]),
             card([
-                line(SettingsWindow.tile("message.fill", .systemYellow), "카카오톡", info: "맥 카톡 앱의 대화를 자동으로 읽어요.", [kakaoCheck]),
+                line(SettingsWindow.tile("message.fill", .systemYellow), "카카오톡", info: "이 맥의 카톡 앱 대화를 자동으로 읽어요. 따로 지정할 폴더는 없어요.", [kakaoCheck]),
+                line(nil, "읽는 곳", info: "맥 카톡 앱이 대화를 저장하는 곳(~/Library/Containers/com.kakao.KakaoTalkMac)을 라포가 직접 읽어요. 전체 디스크 접근 권한이 필요해요.",
+                     indent: true, [kakaoState]),
                 line(nil, "가져오기", indent: true, [modePopup, intervalField, intervalUnit]),
                 line(nil, "내 이름", indent: true, [meField]),
-                line(nil, "내보내기 폴더", info: "카톡 ‘대화 내보내기’ 파일을 함께 정리해요. 다운로드·데스크탑·문서·iCloud·클라우드 폴더에 저장한 내보내기 파일을 라포가 알아서 찾아 이 폴더로 가져와요 (6시간마다). ‘찾기’는 지금 바로 찾아요.",
+                line(nil, "내보내기 파일 (선택)", info: "필요할 때만 쓰세요. 휴대폰 카톡의 ‘대화 내보내기’ 파일처럼 맥 카톡 앱에 없는 대화를 더 넣고 싶을 때, 폴더를 지정하거나 ‘찾기’를 누르면 그 파일들도 함께 정리해요. 지정하지 않아도 맥 카톡 앱 대화는 자동으로 읽어요.",
                      indent: true, [kakaoField, button("찾기", #selector(findKakao)), button("변경", #selector(pickKakao))]),
             ]),
             card([
@@ -2187,7 +2220,7 @@ final class SettingsWindow: NSWindowController {
     func load() {
         recordField.stringValue = s.recordDir
         vaultField.stringValue = s.vaultDir
-        kakaoField.stringValue = s.kakaoDir.isEmpty ? "(지정 안 함)" : s.kakaoDir
+        kakaoField.stringValue = s.kakaoDir.isEmpty ? "안 씀 (필요할 때만)" : s.kakaoDir
         let since = SettingsWindow.fmt.date(from: s.since)
         skipOldCheck.state = since == nil ? .off : .on
         sincePicker.dateValue = since ?? Date()
@@ -2262,6 +2295,8 @@ final class SettingsWindow: NSWindowController {
             setState(smsState, "문자 폴더 없음 · 메일 자동", tip: "녹취 폴더 옆에 ‘문자’ 폴더를 만들어 백업 파일을 넣어 주세요")
         }
         smsBtn.isHidden = smsDir == nil
+        let kr = app.kakaoReadState()
+        setState(kakaoState, kr.text, tip: kr.tip)
         let on = app.server?.isRunning == true
         serverCheck.state = on ? .on : .off
         homeRow.isHidden = !on
