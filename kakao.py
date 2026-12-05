@@ -27,7 +27,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from rappo import q, read_fm, safe
+from rappo import ensure_dir, q, read_fm, safe
 
 WEEK = "월화수목금토일"
 
@@ -224,8 +224,7 @@ def render_room(kdir: Path, room: str, msgs: list, me: set[str], names: dict[str
     others = sorted({m[1] for m in msgs} - me)
     kind = "1:1" if len(others) <= 1 else "단체"
     title = safe(room)
-    mdir = kdir / title
-    mdir.mkdir(parents=True, exist_ok=True)
+    mdir = ensure_dir(kdir / title)  # 네트워크 드라이브에서 이름 정규화가 달라도 멈추지 않게
 
     months: dict[str, list] = {}
     for m in msgs:

@@ -390,10 +390,47 @@ def set_fm(t: str, key: str, val: str, after: str = "") -> str:
     return head + sep + body
 
 
+def _key(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def find_entry(d: Path, name: str) -> Path | None:
+    """d 안에서 name 과 같은 이름의 항목 (한글 NFC/NFD·대소문자 무시).
+    네트워크 드라이브(SMB)는 이름 정규화가 달라 exists() 가 없다고 하는데 만들면 '이미 있음'이 날 때가 있다."""
+    k = _key(name)
+    try:
+        for n in os.listdir(d):
+            if _key(n) == k:
+                return d / n
+    except OSError:
+        pass
+    return None
+
+
+def taken(p: Path, current: Path | None = None) -> bool:
+    """p 이름을 다른 파일이 이미 쓰고 있나 (current 자신은 빼고)."""
+    e = p if p.exists() else find_entry(p.parent, p.name)
+    return e is not None and (current is None or _key(e.name) != _key(current.name))
+
+
+def ensure_dir(p: Path) -> Path:
+    """폴더를 만들거나 있는 것을 쓴다. 같은 이름의 파일이 있거나 이름 정규화가 달라 막히면 비슷한 이름으로."""
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+    except FileExistsError:
+        e = find_entry(p.parent, p.name)
+        if e is not None and e.is_dir():
+            return e
+        alt = p.with_name(p.name + " 방")
+        alt.mkdir(parents=True, exist_ok=True)
+        return alt
+
+
 def contact_stem(name: str, phone: str, cdir: Path, current: Path | None) -> str:
     stem = safe(name) if name else safe(phone)
     p = cdir / f"{stem}.md"
-    if p.exists() and p != current:  # 같은 이름이 이미 있으면 번호를 붙여 구분
+    if taken(p, current):  # 같은 이름이 이미 있으면 번호를 붙여 구분
         stem = safe(f"{name} {phone}")
     return stem
 
@@ -463,9 +500,16 @@ def sync_names(root: Path, cdir: Path, call_dir: Path, rec_names: dict[str, str]
         if n != t:
             p.write_text(n, encoding="utf-8")
         stem = contact_stem(name, phone, cdir, p)
-        if stem != p.stem:
+        if stem != p.stem and _key(stem) != _key(p.stem):
             new = p.with_name(f"{stem}.md")
-            p.rename(new)
+            if taken(new, p):
+                print(f"  ! 이름 정리 건너뜀: {stem}.md 가 이미 있어요 ({p.name} 그대로)")
+                continue
+            try:
+                p.rename(new)
+            except OSError as e:
+                print(f"  ! 이름 정리 건너뜀: {p.name} → {new.name} ({e.strerror})")
+                continue
             renames[p.stem] = stem
             idx[phone] = new
     for c in sorted(call_dir.glob("*.md")):
@@ -494,9 +538,12 @@ def sync_names(root: Path, cdir: Path, call_dir: Path, rec_names: dict[str, str]
             want = safe(f"{dt[:10]} {dt[11:13]}{dt[14:16]} {disp}")
             if want != c.stem:
                 new = c.with_name(f"{want}.md")
-                if not new.exists():
-                    c.rename(new)
-                    renames[c.stem] = want
+                if not taken(new, c):
+                    try:
+                        c.rename(new)
+                        renames[c.stem] = want
+                    except OSError as e:
+                        print(f"  ! 이름 정리 건너뜀: {c.name} → {new.name} ({e.strerror})")
     relink(root, renames)
     for phone, p in idx.items():
         refresh_contact_calls(p, call_dir, phone)
@@ -597,6 +644,36 @@ def catch_up(a, root: Path, call_dir: Path, cdir: Path):
     print(f"문자 할 일 {sms.from_sms(root, TASK_STATE, limit=10_000)}개")
 
 
+def use_shared_task_state(root: Path):
+    """'이미 할 일을 찾아본 통화·카톡·메일·문자' 기록을 볼트 안(.kakao 옆 .rappo/tasks.json)에 둔다.
+    맥마다 따로 두면 메인 역할을 다른 맥이 넘겨받을 때 최근 대화를 처음부터 다시 보게 되므로 (AI 다시 돌고, 비슷한 할 일이 또 생길 수 있음).
+    예전 이 맥의 기록이 있으면 처음 한 번 합쳐서 옮긴다."""
+    global TASK_STATE
+    shared = root / ".rappo" / "tasks.json"
+    local = TASK_STATE
+    if local.exists() and local != shared:
+        try:
+            st = tasks.load_state(shared) if shared.exists() else {}
+            old = tasks.load_state(local)
+            for k, v in old.items():
+                if isinstance(v, dict):
+                    cur = st.setdefault(k, {})
+                    for kk, vv in v.items():
+                        if isinstance(vv, list) and isinstance(cur.get(kk), list):
+                            cur[kk] = sorted(set(cur[kk]) | set(vv))
+                        else:
+                            cur.setdefault(kk, vv)
+                else:
+                    st.setdefault(k, v)
+            tasks.save_state(shared, st)
+            local.rename(local.with_name("tasks.json.moved-to-vault"))
+            print(f"할 일 기록을 볼트로 옮김: {shared}")
+        except Exception as e:
+            print(f"  ! 할 일 기록 옮기기 실패 (이 맥 것 계속 씀): {e}")
+            return
+    TASK_STATE = shared
+
+
 def main():
     ap = argparse.ArgumentParser(description="녹취 → 옵시디언 통화 기록")
     ap.add_argument("--src", type=Path, default=RECORD_DIR)
@@ -640,6 +717,7 @@ def main():
     cdir, call_dir = root / "연락처", root / "통화"
     cdir.mkdir(parents=True, exist_ok=True)
     call_dir.mkdir(parents=True, exist_ok=True)
+    use_shared_task_state(root)
     if a.enroll:
         return enroll(a.enroll)
     if a.resummarize:
