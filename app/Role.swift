@@ -273,7 +273,15 @@ extension AppDelegate {
     // 역할을 바꾸고 앱을 다시 연다 (시작할 때 역할에 맞게 켠다 — 반쯤 바뀐 상태가 남지 않게)
     func switchRole(_ r: Role) {
         UserDefaults.standard.set(r.rawValue, forKey: "rappoRole")
-        if r == .main { UserDefaults.standard.set(true, forKey: "serverOn") }
+        if r == .main {
+            UserDefaults.standard.set(true, forKey: "serverOn")
+            // 예전 'AI·보기만' 표시를 지운다 (남아 있으면 다시 접속 맥으로 돌아감)
+            let cfg = codeDir + "/config.sh"
+            if let t = try? String(contentsOfFile: cfg, encoding: .utf8), t.contains("RAPPO_ROLE") {
+                let kept = t.components(separatedBy: "\n").filter { !$0.contains("RAPPO_ROLE") }.joined(separator: "\n")
+                try? kept.write(toFile: cfg, atomically: true, encoding: .utf8)
+            }
+        }
         publishMac()
         relaunch()
     }
