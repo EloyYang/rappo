@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 import tasks
+from vaultfs import ensure_dir
 
 AUDIO = {".webm", ".m4a", ".mp4", ".mp3", ".wav", ".ogg", ".aac"}
 CHUNK = 5000
@@ -190,7 +191,7 @@ def run(vault: Path, root: Path, state_path: Path, no_ai: bool = False) -> int:
                     for a in acts if a["owner"] == "나"]
             tasks.add(root, mine, proj or title, note.stem, f"회의 {when.month}/{when.day}")
         added = acts
-        note.parent.mkdir(parents=True, exist_ok=True)
+        note = ensure_dir(note.parent) / note.name
         _write(note, fm_text, title, mins, segs, dur, p.name, acts)
         seen[p.name] = note.stem
         tasks.save_state(state_path, st)

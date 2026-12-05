@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import tasks
+from vaultfs import ensure_dir
 
 SMS_DAYS = 7          # 최근 며칠 문자까지 볼지 (카톡·메일과 같게)
 MAX_CHATS = 10        # 한 번 실행할 때 AI 에 물어볼 대화·날짜 묶음 수 (나머지는 다음 실행에)
@@ -104,8 +105,7 @@ def _fmt(ms: list[dict], who: str) -> str:
 
 
 def _save_note(root: Path, who: str, day: str, new: list[dict]) -> tuple[str, str]:
-    folder = root / "문자"
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = ensure_dir(root / "문자")
     name = f"문자 {day[:7]}"
     p = folder / f"{name}.md"
     head = day[5:] + " " + re.sub(r"[#^|\[\]]", " ", who).strip()

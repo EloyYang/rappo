@@ -107,14 +107,15 @@ enum KakaoFind {
 extension AppDelegate {
     var kakaoImportDir: String { s.kakaoDir.isEmpty ? KakaoFind.defaultDest : s.kakaoDir }
 
-    // 자동: 켠 뒤 40초, 그다음 6시간마다 (카톡 가져오기를 켰을 때만, 조용히)
+    // 자동: 켠 뒤 40초, 그다음 6시간마다 (카톡 가져오기를 켜고 내보내기 폴더를 지정했을 때만, 조용히)
     func startKakaoFinder() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 40) { [weak self] in self?.findKakaoExports(manual: false) }
         Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in self?.findKakaoExports(manual: false) }
     }
 
     func findKakaoExports(manual: Bool, done: ((Int, Int) -> Void)? = nil) {
-        if !manual && (!s.kakaoOn || isClient) { return }
+        // 자동 찾기는 사용자가 '내보내기 파일' 폴더를 직접 지정했을 때만 (맥 카톡 앱 대화는 이것 없이도 자동으로 읽음)
+        if !manual && (!s.kakaoOn || isClient || s.kakaoDir.isEmpty) { return }
         let dest = kakaoImportDir
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let found = KakaoFind.scan(excluding: dest)

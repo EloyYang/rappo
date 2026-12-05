@@ -23,6 +23,8 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from vaultfs import _key, ensure_dir, find_entry, real  # noqa: F401  (kakao.py 등이 rappo 에서 가져다 씀)
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tasks  # noqa: E402
 
@@ -82,7 +84,14 @@ def parse(path: Path):
 
 # ---------- frontmatter ----------
 def read_fm(path: Path) -> dict:
-    text = path.read_text(encoding="utf-8")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        # 네트워크 드라이브의 한글 이름 형식 차이 → 실제 이름으로 한 번 더. 그사이 지워졌으면 빈 값
+        try:
+            text = real(path).read_text(encoding="utf-8")
+        except OSError:
+            return {}
     if not text.startswith("---\n"):
         return {}
     end = text.find("\n---", 4)
@@ -390,41 +399,10 @@ def set_fm(t: str, key: str, val: str, after: str = "") -> str:
     return head + sep + body
 
 
-def _key(name: str) -> str:
-    return unicodedata.normalize("NFC", name).casefold()
-
-
-def find_entry(d: Path, name: str) -> Path | None:
-    """d 안에서 name 과 같은 이름의 항목 (한글 NFC/NFD·대소문자 무시).
-    네트워크 드라이브(SMB)는 이름 정규화가 달라 exists() 가 없다고 하는데 만들면 '이미 있음'이 날 때가 있다."""
-    k = _key(name)
-    try:
-        for n in os.listdir(d):
-            if _key(n) == k:
-                return d / n
-    except OSError:
-        pass
-    return None
-
-
 def taken(p: Path, current: Path | None = None) -> bool:
     """p 이름을 다른 파일이 이미 쓰고 있나 (current 자신은 빼고)."""
     e = p if p.exists() else find_entry(p.parent, p.name)
     return e is not None and (current is None or _key(e.name) != _key(current.name))
-
-
-def ensure_dir(p: Path) -> Path:
-    """폴더를 만들거나 있는 것을 쓴다. 같은 이름의 파일이 있거나 이름 정규화가 달라 막히면 비슷한 이름으로."""
-    try:
-        p.mkdir(parents=True, exist_ok=True)
-        return p
-    except FileExistsError:
-        e = find_entry(p.parent, p.name)
-        if e is not None and e.is_dir():
-            return e
-        alt = p.with_name(p.name + " 방")
-        alt.mkdir(parents=True, exist_ok=True)
-        return alt
 
 
 def contact_stem(name: str, phone: str, cdir: Path, current: Path | None) -> str:
@@ -536,7 +514,7 @@ def sync_names(root: Path, cdir: Path, call_dir: Path, rec_names: dict[str, str]
         dt = fm.get("datetime", "")
         if re.match(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", dt):
             want = safe(f"{dt[:10]} {dt[11:13]}{dt[14:16]} {disp}")
-            if want != c.stem:
+            if want != c.stem and _key(want) != _key(c.stem):
                 new = c.with_name(f"{want}.md")
                 if not taken(new, c):
                     try:
@@ -549,6 +527,8 @@ def sync_names(root: Path, cdir: Path, call_dir: Path, rec_names: dict[str, str]
         refresh_contact_calls(p, call_dir, phone)
     if renames:
         print(f"이름 정리: 노트 {len(renames)}개 이름 변경")
+        for a, b in list(renames.items())[:8]:
+            print(f"  {a} → {b}")
     return idx
 
 
@@ -715,8 +695,7 @@ def main():
 
     root = a.vault / BASE_DIR
     cdir, call_dir = root / "연락처", root / "통화"
-    cdir.mkdir(parents=True, exist_ok=True)
-    call_dir.mkdir(parents=True, exist_ok=True)
+    cdir, call_dir = ensure_dir(cdir), ensure_dir(call_dir)  # 실제 이름으로 (NAS 한글 형식 차이)
     use_shared_task_state(root)
     if a.enroll:
         return enroll(a.enroll)

@@ -27,7 +27,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from rappo import ensure_dir, q, read_fm, safe
+from rappo import ensure_dir, q, read_fm, real, safe
 
 WEEK = "월화수목금토일"
 
@@ -135,7 +135,7 @@ def merge(store: Path, room: str, msgs: list, meta: dict | None = None) -> list:
     for m in old["messages"] + [list(x) for x in msgs]:
         order.setdefault(tuple(m), len(order))
     merged = sorted((list(k) for k, c in keep.items() for _ in range(c)), key=lambda m: (m[0], order[tuple(m)]))
-    store.parent.mkdir(parents=True, exist_ok=True)
+    store = ensure_dir(store.parent) / store.name
     meta = meta or old.get("meta") or {}
     store.write_text(json.dumps({"room": room, "messages": merged, "meta": meta}, ensure_ascii=False), encoding="utf-8")
     return merged
@@ -210,7 +210,7 @@ def drop_stale(kdir: Path, titles: dict[str, str], trash: Path):
         if not key or key not in titles or safe(titles[key]) == stem:
             continue
         dest = trash / "카톡 이전 방 이름"
-        dest.mkdir(parents=True, exist_ok=True)
+        dest = ensure_dir(dest)
         for src in (kdir / note.stem, note):
             if src.exists():
                 target = dest / src.name
@@ -242,7 +242,7 @@ def render_room(kdir: Path, room: str, msgs: list, me: set[str], names: dict[str
             who_s = "나" if who in me else link(who, names)
             text = text.replace("\n", "<br>")
             body.append(f"`{ts[11:16]}` **{who_s}**: {text}\n")
-        (mdir / f"{title} {ym}.md").write_text(
+        real(mdir / f"{title} {ym}.md").write_text(
             "---\n"
             f"room: {q(room)}\n"
             + (f"chat_key: {q(key)}\n" if key else "")
@@ -261,7 +261,7 @@ def render_room(kdir: Path, room: str, msgs: list, me: set[str], names: dict[str
         f"| [[{title} {ym}\\|{ym}]] | {len(months[ym])} |" for ym in sorted(months, reverse=True)
     )
     first, last = (msgs[0][0][:10], msgs[-1][0][:10]) if msgs else ("", "")
-    (kdir / f"{title}.md").write_text(
+    real(kdir / f"{title}.md").write_text(
         "---\n"
         f"room: {q(room)}\n"
         + (f"chat_key: {q(key)}\n" if key else "")
@@ -314,7 +314,7 @@ def run(src: Path, root: Path, me_names: list[str], from_db: bool = False, min_m
     if not files and not store.exists() and not from_db:
         print(f"카카오톡: 내보내기 파일 없음 ({src})")
         return
-    kdir.mkdir(parents=True, exist_ok=True)
+    kdir = ensure_dir(kdir)  # 실제 이름으로 (NAS 한글 형식 차이)
 
     for f in files:
         for room, msgs in load_export(f):
