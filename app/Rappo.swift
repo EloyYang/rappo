@@ -226,7 +226,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return !d.isEmpty && FileManager.default.fileExists(atPath: d + "/server.sh") ? d : codeDir
     }
     // server.sh 에 넘길 환경: 앱 설정 + config.sh 위치(서버 폴더에 config.sh 가 없을 때 씀)
-    var serverEnv: [String: String] { s.env.merging(["RAPPO_CONFIG": codeDir + "/config.sh", "RAPPO_BRIDGE": bridgeDir]) { $1 } }
+    var serverEnv: [String: String] { s.env.merging(["RAPPO_CONFIG": codeDir + "/config.sh", "RAPPO_BRIDGE": bridgeDir,
+                                                     "RAPPO_MAC_NAME": ThisMac.name, "RAPPO_MAC_ID": ThisMac.id]) { $1 } }
     var s: Settings!
     var settingsWC: SettingsWindow?
 
@@ -257,6 +258,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var setupWC: SetupWindow?
     var notch: NotchController?      // 화면 위쪽 가운데의 노치 패널 (Notch.swift)
     var accountsWC: AccountsWindow?
+    // 역할 (Role.swift): 메인 / 접속
+    var client: ClientLink?
+    let roleMenuItem = NSMenuItem(title: "역할", action: nil, keyEquivalent: "")
+    let roleMenu = NSMenu()
+    var yieldingTo: [String: Any]? = nil      // 다른 맥에 메인을 넘겨주는 중
+    var handover: [String: Any]? = nil        // 넘겨줄 정리 설정 (준비되면)
 
     // MARK: 서버 모드 — 이 맥이 볼트를 들고, 다른 기기는 브라우저로 접속 (server.sh → server.py)
     let serverMenuItem = NSMenuItem(title: "다른 기기 접속", action: nil, keyEquivalent: "")
@@ -314,6 +321,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         s = Settings(codeDir: codeDir)
         buildMenu()
         setIcon(busy: false)
+        // 처음 여는 맥: 다른 맥이 이미 메인으로 돌고 있으면 접속 모드로 시작 (메인 두 대 막기)
+        if UserDefaults.standard.string(forKey: "rappoRole") == nil {
+            UserDefaults.standard.set(otherMain() != nil ? Role.client.rawValue : Role.main.rawValue, forKey: "rappoRole")
+            buildRoleMenu(); serverMenuItem.isHidden = isClient
+        }
+        // 접속 모드: 정리·서버는 메인 맥이 한다 — 여기서는 노치·메뉴만
+        if isClient { startClient(); return }
         // 아직 설치 전(config.sh 없음)이면 설치 창부터
         if !FileManager.default.fileExists(atPath: codeDir + "/config.sh") {
             statusLine.title = "⚠️ 설치 필요 — Rappo 를 다시 여세요"
@@ -366,6 +380,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         load.start()
         setAwake(UserDefaults.standard.bool(forKey: "keepAwake"))
         startBridge()
+        // 메인: 이 맥 정보·정리 설정을 공유 폴더에 (다른 맥이 메인을 찾고, 넘겨받을 때 씀)
+        publishMac(); saveMainSettings(); refreshRoleMenu()
+        Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.publishMac(); self?.saveMainSettings(); self?.refreshRoleMenu() }
         // 시작 직후 한 번 (동기화가 붙을 시간을 조금 준다)
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.request(["--kakao-db"]) }
         // 챙길 날 알림: 시작 30초 뒤, 그다음 1시간마다 (7·3·1일 전과 당일, 한 번씩)
@@ -381,6 +398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // 이미 실행 중일 때 앱을 다시 열면(Finder 더블클릭 등) 설정 창
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if isClient { if client?.connected != true { connectMain() } else { openSettings() }; return false }
         if !FileManager.default.fileExists(atPath: codeDir + "/config.sh") { openSetup(); return false }
         openSettings()
         return false
@@ -466,6 +484,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("라포 홈", #selector(openDashboard), "d", icon: "house")
         menu.addItem(.separator())
         // 다른 기기 접속: 켜기 · 주소 복사 · 웹 열기 · 계정 은 하위 메뉴로
+        // 역할: 메인 / 접속 · 역할 바꾸기
+        buildRoleMenu()
+        menu.addItem(roleMenuItem)
         serverMenuItem.image = AppDelegate.symbol("antenna.radiowaves.left.and.right")
         serverMenuItem.submenu = serverMenu
         menu.addItem(serverMenuItem)
@@ -490,6 +511,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("종료", #selector(quit), "q", icon: "power")
         item.menu = menu
         refreshServerMenu()
+        serverMenuItem.isHidden = isClient        // 접속 맥은 서버를 돌리지 않음
         updateStatus()
     }
 
@@ -503,6 +525,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var lastRun = ""
     var lastError = false
     func updateStatus(_ now: String? = nil) {
+        if isClient { statusLine.title = now ?? clientStatus; statusLine.toolTip = client?.base; notch?.model.busy = false; return }
         let state = now ?? (running != nil ? "정리 중…" : "대기")
         var t = "● " + state
         if s.kakaoOn && !hasFullDiskAccess { t = "⚠️ 권한 필요 — 카톡 못 읽음" }
@@ -611,6 +634,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: 실행
 
     func request(_ args: [String], manual: Bool = false) {
+        if isClient { return }                       // 접속 맥은 정리하지 않음 (지금 정리 → 메인 맥에)
+        if yieldingTo != nil { return }              // 메인을 넘겨주는 중: 새 정리는 시작하지 않음
         if isViewer { alert("이 맥은 AI·보기만이에요", "녹음·카톡 정리는 다른 맥에서 해요. 이 맥에서도 정리하려면 Rappo 를 다시 설치하며 '이 맥에서 정리하기'를 골라 주세요."); return }
         var args = args
         // 정리 시간: 정해진 시간 밖이면 미루거나(모두) AI 만 미룬다. 직접 누른 '지금 정리하기'는 바로.
@@ -691,6 +716,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func runNow() {
+        if isClient {                                // 접속 맥: 메인 맥에 '지금 정리'
+            client?.call("POST", "/api/mac", body: ["op": "run"]) { [weak self] j, err in
+                self?.notify(err == nil ? "메인 맥에 정리를 부탁했어요" : "정리를 부탁하지 못했어요", err ?? (j?["msg"] as? String ?? ""), header: "Rappo 접속")
+            }
+            return
+        }
         // 지금 정리하기: 미뤄 둔 AI 정리까지 한꺼번에
         request(["--kakao-db"], manual: true)
         if s.runMode != 0 || deferredWork { catchUpQueued = true; deferredWork = false }
@@ -953,6 +984,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func openDashboard() {
+        if isClient {                                // 접속 맥: 메인 맥의 라포 웹
+            if let b = client?.base, let u = URL(string: b) { NSWorkspace.shared.open(u) } else { connectMain() }
+            return
+        }
         guard FileManager.default.fileExists(atPath: dashboardPath) else {
             alert("대시보드가 아직 없어요", "설정… → 일반 → '옵시디언에 설치'를 눌러 주세요.")
             return
@@ -1344,6 +1379,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "run": runNow(); msg = running != nil ? "정리를 시작했어요" : "정리를 예약했어요"
             case "runRecord": request([], manual: true); msg = running != nil ? "녹취 정리를 시작했어요" : "녹취 정리를 예약했어요"
             case "displayOff": ok = displaySleep(); msg = ok ? "화면을 껐어요" : "화면을 끄지 못했어요"
+            case "yield": msg = handleYield(j["to"] as? [String: Any] ?? [:]); ok = role == .main
+            case "release": msg = handleRelease(j["token"] as? String ?? ""); ok = msg == "접속 모드로 바꿔요"
             case "keepAwake":
                 if let on = j["on"] as? Bool { setAwake(on); msg = on ? "잠자기 막기를 켰어요" : "잠자기 막기를 껐어요" } else { ok = false; msg = "값이 없어요" }
             case "set":
@@ -1385,7 +1422,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "busyReason": busy ?? "", "statusLine": statusLine.title, "lastRun": lastRun, "lastError": lastError,
             "load": ["cpu": load.cpuAvg as Any, "gpu": load.gpuAvg as Any, "pressure": load.pressure, "cpuMax": LoadMonitor.cpuMax, "gpuMax": LoadMonitor.gpuMax],
             "keepAwake": awakeID != 0, "fullDiskAccess": hasFullDiskAccess, "server": server?.isRunning == true,
-            "settings": settings, "logTail": tail, "acks": acks]
+            "settings": settings, "logTail": tail, "acks": acks,
+            "handover": handover ?? [:], "yielding": yieldingTo != nil]
         guard JSONSerialization.isValidJSONObject(st), let data = try? JSONSerialization.data(withJSONObject: st) else { return }
         let path = bridgeDir + "/app-status.json", tmp = path + ".tmp"
         if FileManager.default.createFile(atPath: tmp, contents: data, attributes: [.posixPermissions: 0o600]) {

@@ -215,6 +215,10 @@ final class NotchController {
         model.screenID = id
         model.topInset = NotchController.barHeight(p.screen)
         if model.items.isEmpty { model.refresh() }
+        if model.isClient {
+            if model.kind == .meeting { model.kind = .note }
+            model.loadRemote()
+        }
         // 창은 늘 그 크기 그대로(투명) — 안의 검은 패널만 노치 자리 가운데에서 스프링으로 펼쳐진다
         p.panel.ignoresMouseEvents = false
         p.panel.makeKey()
@@ -425,9 +429,29 @@ final class NotchModel: ObservableObject {
         controller?.resize()
         if t == 0 { refresh() }
     }
+    // 접속 맥(메인 맥에 붙어서 쓰는 맥): 추가는 메인 맥 서버로. 회의 녹음은 아직 메인 맥에서만
+    var isClient: Bool { app?.isClient == true }
+    var kinds: [AddKind] { isClient ? AddKind.allCases.filter { $0 != .meeting } : AddKind.allCases }
+    @Published var remoteProjects: [String] = []
+    @Published var remoteAreas: [String] = []
+    @Published var remoteCals: [(id: String, title: String)] = []
+    @Published var sending = false
+    func loadRemote() {
+        guard isClient, let c = app?.client else { return }
+        c.call("GET", "/api/paranames") { [weak self] j, _ in
+            guard let self = self, let j = j else { return }
+            self.remoteProjects = j["projects"] as? [String] ?? self.remoteProjects
+            self.remoteAreas = j["areas"] as? [String] ?? self.remoteAreas
+        }
+        c.call("GET", "/api/calendar") { [weak self] j, _ in
+            guard let self = self, let cs = j?["calendars"] as? [[String: Any]] else { return }
+            self.remoteCals = cs.compactMap { d in (d["id"] as? String).map { (id: $0, title: d["title"] as? String ?? "") } }
+        }
+    }
     func cycleKind(back: Bool) {
-        let all = AddKind.allCases
-        let i = (kind.rawValue + (back ? all.count - 1 : 1)) % all.count
+        let all = kinds
+        let cur = all.firstIndex(of: kind) ?? 0
+        let i = (cur + (back ? all.count - 1 : 1)) % all.count
         let wasEvent = kind == .event
         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { kind = all[i]; addError = nil }
         if wasEvent != (kind == .event) { controller?.resize() }
@@ -675,12 +699,14 @@ final class NotchModel: ObservableObject {
         case .task: return "할 일"
         case .meeting: return meetPlace.isEmpty ? "연결 안 함" : (meetPlace as NSString).lastPathComponent
         case .event:
+            if isClient { return remoteCals.first { $0.id == calID }?.title ?? (remoteCals.isEmpty ? "캘린더" : "기본 캘린더") }
             return eventCalendar?.title ?? "캘린더"
         }
     }
 
     // 노트 저장할 곳 고르기: 프로젝트·영역 폴더 (볼트에서 그때그때 읽는다)
     func placeChoices(_ top: String) -> [String] {
+        if isClient { return top.hasPrefix("1.") ? remoteProjects : remoteAreas }
         let d = (vaultDir as NSString).appendingPathComponent(top)
         let names = (try? FileManager.default.contentsOfDirectory(atPath: d)) ?? []
         return names.filter { n in
@@ -721,6 +747,10 @@ final class NotchModel: ObservableObject {
 
     // 최근 만든 것 다시 열기
     func openRecent(_ r: [String: String]) {
+        if isClient {                                    // 접속 맥: 메인 맥의 라포 웹
+            if let b = app?.client?.base, let u = URL(string: b) { NSWorkspace.shared.open(u) }
+            controller?.collapse(); return
+        }
         let k = AddKind(rawValue: Int(r["kind"] ?? "0") ?? 0) ?? .note
         if k == .event {
             NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Calendar.app"))
@@ -735,6 +765,7 @@ final class NotchModel: ObservableObject {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty || kind == .meeting else { return }
         addError = nil
+        if isClient { remoteSubmit(t); return }
         switch kind {
         case .note, .project:
             var q = ["kind": kind == .note ? "note" : "project", "title": t]
@@ -756,6 +787,50 @@ final class NotchModel: ObservableObject {
             done(t.isEmpty ? "회의" : t, "회의 녹음을 시작했어요")
         case .event:
             addEvent(t)
+        }
+    }
+    // 접속 맥: 메인 맥 서버로 (노트·프로젝트 /api/note/new · 할 일 /api/tasks · 일정 /api/calendar/edit)
+    private func remoteSubmit(_ t: String) {
+        guard !sending else { return }
+        guard let c = app?.client, c.connected else { addError = "메인 맥에 연결돼 있지 않아요 — 메뉴바 라포 › 역할 에서 확인해 주세요"; return }
+        var path = "", body: [String: Any] = [:], title = t, msg = ""
+        switch kind {
+        case .note, .project:
+            path = "/api/note/new"
+            body = ["kind": kind == .note ? "note" : "project", "name": t, "auto": true]
+            if kind == .note {
+                body["status"] = "시작 전"
+                if !notePlace.isEmpty {
+                    let n = (notePlace as NSString).lastPathComponent
+                    body[notePlace.hasPrefix("1.") ? "project" : "area"] = n
+                }
+            }
+            msg = kind == .note ? "노트를 만들었어요" : "프로젝트를 만들었어요"
+        case .task:
+            path = "/api/tasks"
+            if let w = taskWhen {
+                title = w.title
+                body = ["text": w.title, "due": w.due, "time": w.time, "prio": "보통"]
+                msg = "할 일에 넣었어요 · " + String(w.due.dropFirst(5)).replacingOccurrences(of: "-", with: "/") + (w.time.isEmpty ? "" : " " + w.time) + "까지"
+            } else { body = ["text": t, "prio": "보통"]; msg = "할 일에 넣었어요" }
+        case .event:
+            guard let p = KoreanWhen.parse(t, now: Date()), !p.title.isEmpty else { addError = "언제, 무엇인지 함께 적어 주세요 (예: 내일 오후 3시 치과)"; return }
+            let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd'T'HH:mm"
+            path = "/api/calendar/edit"
+            title = p.title
+            body = ["op": "add", "title": p.title, "start": f.string(from: p.start), "end": f.string(from: p.end), "allDay": p.allDay]
+            if !calID.isEmpty && remoteCals.contains(where: { $0.id == calID }) { body["calId"] = calID }
+            let g = DateFormatter(); g.locale = Locale(identifier: "ko_KR"); g.dateFormat = p.allDay ? "M/d" : "M/d a h:mm"
+            msg = "일정을 넣었어요 · " + g.string(from: p.start)
+        case .meeting:
+            addError = "회의 녹음은 지금은 메인 맥에서만 돼요"; return
+        }
+        sending = true
+        c.call("POST", path, body: body) { [weak self] _, err in
+            guard let self = self else { return }
+            self.sending = false
+            if let e = err { self.addError = e; return }
+            self.done(title, msg)
         }
     }
     private func done(_ title: String, _ msg: String) {
@@ -1501,6 +1576,24 @@ struct AddView: View {
                     .menuIndicator(.hidden)
                     .fixedSize()
                     .help(model.kind == .note ? "노트를 저장할 곳" : "회의를 이어 둘 프로젝트·영역")
+                } else if model.kind == .event && model.isClient && !model.remoteCals.isEmpty {
+                    Menu {
+                        ForEach(model.remoteCals, id: \.id) { c in
+                            Button { model.calID = c.id; UserDefaults.standard.set(c.id, forKey: "notchCalId") } label: {
+                                if model.calID == c.id { Label(c.title, systemImage: "checkmark") } else { Text(c.title) }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "calendar").font(.system(size: 11))
+                            Text(model.whereLabel).font(.system(size: 12)).lineLimit(1)
+                        }
+                        .foregroundColor(fg3)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("일정을 넣을 캘린더 (메인 맥)")
                 } else if model.kind == .event && !model.calendars.isEmpty {
                     Menu {
                         ForEach(model.calendars, id: \.calendarIdentifier) { c in
@@ -1533,7 +1626,7 @@ struct AddView: View {
             .background(RoundedRectangle(cornerRadius: 12).fill(fill))
 
             HStack(spacing: 4) {
-                ForEach(AddKind.allCases, id: \.rawValue) { k in
+                ForEach(model.kinds, id: \.rawValue) { k in
                     Button { model.pick(k); focus = true } label: {
                         HStack(spacing: 7) {
                             ZStack {

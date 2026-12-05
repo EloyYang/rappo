@@ -16,7 +16,7 @@ APP="$TMP/dmg/Rappo.app"
 mkdir -p "$OUT" "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 echo "앱 컴파일 중… (버전 $VER)"
-swiftc -O -o "$APP/Contents/MacOS/Rappo" app/Rappo.swift
+swiftc -O -o "$APP/Contents/MacOS/Rappo" app/main.swift app/Rappo.swift app/Notch.swift app/Role.swift
 cp app/icon/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 # 프로그램 코드 (배포 zip 과 같은 기준으로 개인 파일 제외)
