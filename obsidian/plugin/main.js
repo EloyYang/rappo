@@ -2867,6 +2867,9 @@ class SpendView {
       const t = x.createDiv({ cls: 'rd-text sp-what' });
       shopEl(t, P, p.merchant, () => this.render(), p);
       if (p.item && p.item !== '-') t.createSpan({ cls: 'rd-muted', text: ` · ${p.item}` });
+      { const pm = payMemoOf(P, p);   // 뭘 샀는지 메모: 있으면 글, 없으면 마우스 올릴 때 📝
+        const e = t.createSpan({ cls: pm ? 'sp-paymemo' : 'sp-paymemo-add', text: pm ? `📝 ${pm}` : '📝', attr: { 'aria-label': pm ? '메모 고치기' : '뭘 샀는지 메모' } });
+        e.onclick = (ev) => { ev.stopPropagation(); askMemos(P, p.merchant, p, () => this.render(), 'pay'); }; }
       // 같은 달 같은 금액 결제와 취소를 짝지어 보여 준다
       const md = (d) => d.slice(5).replace('-', '/');
       if (p.canceledBy) t.createSpan({ cls: 'sp-canceled', text: `취소됨 ${md(p.canceledBy.date)}`, attr: { 'aria-label': `${md(p.canceledBy.date)} ${p.canceledBy.time || ''}에 같은 금액이 취소됐어요` } });
@@ -2909,9 +2912,6 @@ class SpendView {
     const total = cur.reduce((s, p) => s + p.amount, 0);
     const cutMD = isNow ? today().slice(5) : '12-31';
     const lastSame = all.filter((p) => p.date.startsWith(`${y - 1}-`) && p.date.slice(5) <= cutMD).reduce((s, p) => s + p.amount, 0);
-      { const pm = payMemoOf(P, p);   // 뭘 샀는지 메모: 있으면 글, 없으면 마우스 올릴 때 📝
-        const e = t.createSpan({ cls: pm ? 'sp-paymemo' : 'sp-paymemo-add', text: pm ? `📝 ${pm}` : '📝', attr: { 'aria-label': pm ? '메모 고치기' : '뭘 샀는지 메모' } });
-        e.onclick = (ev) => { ev.stopPropagation(); askMemos(P, p.merchant, p, () => this.render(), 'pay'); }; }
     const months = isNow ? Number(today().slice(5, 7)) : 12;
     const byM = new Array(13).fill(0), cnt = new Array(13).fill(0);
     for (const p of cur) { const mm = Number(p.date.slice(5, 7)); byM[mm] += p.amount; if (p.amount > 0 && !p.canceledBy) cnt[mm]++; }
