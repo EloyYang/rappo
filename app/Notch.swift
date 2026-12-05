@@ -134,7 +134,7 @@ final class NotchController {
         panels = []
         model.expanded = false; model.screenID = -1
         for (i, s) in NSScreen.screens.enumerated() {
-            let p = NotchPanel(contentRect: idleFrame(s), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            let p = NotchPanel(contentRect: fullFrame(s), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             p.isOpaque = false
             p.backgroundColor = .clear
             p.hasShadow = false
@@ -146,7 +146,7 @@ final class NotchController {
             p.isReleasedWhenClosed = false
             p.ignoresMouseEvents = true                 // 접혀 있을 땐 메뉴 막대를 가리지 않게
             p.acceptsMouseMovedEvents = true
-            p.contentView = HoverHost(rootView: NotchRoot(model: model, id: i))
+            p.contentView = HoverHost(rootView: NotchRoot(model: model, id: i, zone: NotchController.zone(s).size))
             p.orderFrontRegardless()
             panels.append((p, s, i))
         }
@@ -195,13 +195,19 @@ final class NotchController {
         shrink?.cancel(); shrink = nil
         if let t = tab { model.tab = t }
         model.screenID = id
-        model.refresh()
-        // 창은 한 번에 크게(투명), 안의 검은 패널이 노치 자리에서 스프링으로 펼쳐진다
-        p.panel.setFrame(fullFrame(p.screen), display: false)
+        if model.items.isEmpty { model.refresh() }
+        // 창은 늘 그 크기 그대로(투명) — 안의 검은 패널만 노치 자리 가운데에서 스프링으로 펼쳐진다
         p.panel.ignoresMouseEvents = false
         p.panel.makeKey()
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) { model.expanded = true }
+        withAnimation(NotchController.openAnim) { model.expanded = true }
+        // 파일 목록은 펼쳐진 뒤에 새로 (움직이는 동안 목록이 바뀌면 끊겨 보인다)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self = self, self.model.expanded else { return }
+            self.model.refresh()
+        }
     }
+    static let openAnim = Animation.spring(response: 0.36, dampingFraction: 0.84)
+    static let closeAnim = Animation.spring(response: 0.28, dampingFraction: 1)
 
     func collapse(animated: Bool = true) {
         closer?.invalidate(); closer = nil
@@ -210,30 +216,26 @@ final class NotchController {
         model.menuOpen = false
         p.panel.ignoresMouseEvents = true
         if animated {
-            withAnimation(.spring(response: 0.26, dampingFraction: 0.95)) { model.expanded = false }
+            withAnimation(NotchController.closeAnim) { model.expanded = false }
         } else {
             var t = Transaction(); t.disablesAnimations = true
             withTransaction(t) { model.expanded = false }
         }
         p.panel.resignKey()
-        // 닫히는 움직임이 끝난 뒤 창을 노치 자리 크기로 되돌린다
+        // 닫히는 움직임이 끝난 뒤 '어느 화면' 표시를 지운다
         let work = DispatchWorkItem { [weak self] in
-            guard let self = self, !(self.model.expanded && self.model.screenID == p.id) else { return }
-            p.panel.setFrame(self.idleFrame(p.screen), display: true)
-            if self.model.screenID == p.id { self.model.screenID = -1 }
+            guard let self = self, !self.model.expanded, self.model.screenID == p.id else { return }
+            var t = Transaction(); t.disablesAnimations = true
+            withTransaction(t) { self.model.screenID = -1 }
         }
         shrink = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + (animated ? 0.3 : 0), execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (animated ? 0.4 : 0), execute: work)
     }
 
     // 탭·종류가 바뀌면: 창은 그대로, 패널 크기만 SwiftUI 가 움직인다 (NotchModel.openSize)
     func resize() {}
     // 잠깐 알림이 뜨고 질 때 접힌 창 크기
-    func refitPills() {
-        for p in panels where !(model.expanded && model.screenID == p.id) {
-            p.panel.setFrame(idleFrame(p.screen), display: true)
-        }
-    }
+    func refitPills() {}
 
     private func key(_ e: NSEvent) -> NSEvent? {
         guard model.expanded, let w = e.window, panels.contains(where: { $0.panel === w }) else { return e }
@@ -730,33 +732,31 @@ private let fill = Color.white.opacity(0.08)
 struct NotchRoot: View {
     @ObservedObject var model: NotchModel
     let id: Int
+    let zone: CGSize               // 노치 자리 크기 — 여기서 펼쳐지기 시작한다
     var open: Bool { model.expanded && model.screenID == id }
     var body: some View {
-        GeometryReader { g in
-            // 접혀 있으면 노치 자리 크기(투명), 펼치면 패널 크기 — 이 사이를 스프링으로
-            let full = model.openSize
-            let closed = CGSize(width: min(g.size.width, 200), height: max(18, min(g.size.height, 32)))
-            let size = open ? full : closed
-            ZStack(alignment: .top) {
-                BottomRounded(r: open ? 30 : 14)
-                    .fill(Color.black)
-                    .frame(width: size.width, height: size.height)
-                    .shadow(color: .black.opacity(open ? 0.45 : 0), radius: 24, y: 12)
-                    .opacity(open ? 1 : 0)
-                if open {
-                    NotchContent(model: model)
-                        .frame(width: full.width, height: full.height, alignment: .top)
-                        .clipped()
-                        .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.18).delay(0.06)),
-                                                removal: .opacity.animation(.easeIn(duration: 0.08))))
-                } else if model.toast != nil {
-                    Toast(model: model)
-                        .frame(width: g.size.width, height: g.size.height)
-                        .transition(.opacity)
-                }
+        let full = model.openSize
+        let size = open ? full : zone
+        let shape = BottomRounded(r: open ? 30 : 10)
+        ZStack(alignment: .top) {
+            shape.fill(Color.black)
+                .frame(width: size.width, height: size.height)
+                .opacity(open ? 1 : 0)
+            // 내용은 늘 만들어 둔다(열 때 새로 그리지 않게) — 커지는 모양 안쪽만 보인다
+            NotchContent(model: model)
+                .frame(width: full.width, height: full.height, alignment: .top)
+                .opacity(open ? 1 : 0)
+                .animation(open ? .easeOut(duration: 0.2).delay(0.07) : .easeIn(duration: 0.08), value: open)
+                .frame(width: size.width, height: size.height, alignment: .top)
+                .clipShape(shape)
+                .allowsHitTesting(open)
+            if !open && model.toast != nil {
+                Toast(model: model)
+                    .frame(width: 280, height: zone.height)
+                    .transition(.opacity)
             }
-            .frame(width: g.size.width, height: g.size.height, alignment: .top)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .environment(\.colorScheme, .dark)
     }
 }
@@ -1132,6 +1132,7 @@ struct AddView: View {
             Spacer(minLength: 0)
         }
         .onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focus = true } }
+        .onChange(of: model.expanded) { v in if v { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focus = true } } }
         .onChange(of: model.text) { _ in if model.addError != nil { model.addError = nil } }
     }
     func ago(_ s: String?) -> String {
