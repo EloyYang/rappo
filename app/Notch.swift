@@ -10,7 +10,23 @@ import UniformTypeIdentifiers
 
 // MARK: - 창
 
+// 시험용 기록 (defaults write app.rappo.mac notchDebug -bool true 일 때만) → ~/Library/Logs/Rappo-notch.log
+func notchLog(_ m: String) {
+    guard UserDefaults.standard.bool(forKey: "notchDebug") else { return }
+    let f = DateFormatter(); f.dateFormat = "HH:mm:ss.SSS"
+    let line = f.string(from: Date()) + " " + m + "\n"
+    let u = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Rappo-notch.log")
+    if let h = try? FileHandle(forWritingTo: u) { h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); try? h.close() }
+    else { try? line.data(using: .utf8)!.write(to: u) }
+}
+
 final class NotchPanel: NSPanel {
+    override func sendEvent(_ e: NSEvent) {
+        if e.type == .leftMouseDown || e.type == .leftMouseUp {
+            notchLog("\(e.type == .leftMouseDown ? "down" : "up  ") loc=\(Int(e.locationInWindow.x)),\(Int(e.locationInWindow.y)) clicks=\(e.clickCount) key=\(isKeyWindow) ignores=\(ignoresMouseEvents)")
+        }
+        super.sendEvent(e)
+    }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     // 기본은 메뉴 막대 아래로 밀어 내린다 — 노치·메뉴 막대 자리에 그대로 두기
@@ -191,11 +207,13 @@ final class NotchController {
     }
 
     func expand(_ id: Int, tab: Int? = nil) {
+        notchLog("expand \(id)")
         guard let p = panels.first(where: { $0.id == id }) else { return }
         if model.expanded, model.screenID != id { collapse(animated: false) }
         shrink?.cancel(); shrink = nil
         if let t = tab { model.tab = t }
         model.screenID = id
+        model.topInset = NotchController.barHeight(p.screen)
         if model.items.isEmpty { model.refresh() }
         // 창은 늘 그 크기 그대로(투명) — 안의 검은 패널만 노치 자리 가운데에서 스프링으로 펼쳐진다
         p.panel.ignoresMouseEvents = false
@@ -228,6 +246,7 @@ final class NotchController {
     static let closeAnim = Animation.spring(response: 0.28, dampingFraction: 1)
 
     func collapse(animated: Bool = true) {
+        notchLog("collapse")
         closer?.invalidate(); closer = nil
         guard model.expanded, let p = panels.first(where: { $0.id == model.screenID }) else { model.expanded = false; return }
         model.renaming = nil
@@ -377,13 +396,19 @@ final class NotchModel: ObservableObject {
     }
 
     // 패널 크기 (탭·종류마다) — 창은 maxSize 로 두고 이 크기만 움직인다
-    static let maxSize = CGSize(width: 740, height: 444)
-    var openSize: CGSize { tab == 0 ? NotchModel.maxSize : CGSize(width: 580, height: kind == .event || kind == .task ? 262 : 236) }
+    // 메뉴 막대(노치) 높이 — 이 줄 안을 누르면 메뉴 막대가 클릭을 가져가서, 버튼은 모두 이 아래에 둔다
+    @Published var topInset: CGFloat = 30
+    static let maxSize = CGSize(width: 740, height: 444 + 44)     // 창 크기 (메뉴 막대가 더 높은 노치 맥북까지)
+    var openSize: CGSize {
+        let extra = topInset - 4
+        return tab == 0 ? CGSize(width: 740, height: 444 + extra) : CGSize(width: 580, height: (kind == .event || kind == .task ? 262 : 236) + extra)
+    }
     var holdOpen: Bool { renaming != nil || menuOpen || (tab == 1 && !text.isEmpty) || (tab == 0 && !query.isEmpty) }
     var dir: URL? { stack.last ?? place }
     var vaultDir: String { app?.s?.vaultDir ?? "" }
 
     func setTab(_ t: Int) {
+        notchLog("setTab \(t) (was \(tab))")
         guard t != tab else { return }
         withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { tab = t }
         controller?.resize()
@@ -929,7 +954,7 @@ struct NotchContent: View {
                     }
                 }
             }
-            .padding(.top, 8)
+            .padding(.top, model.topInset + 4)
             if model.tab == 0 { FolderView(model: model) } else { AddView(model: model) }
         }
         .padding(.horizontal, 18)
@@ -954,7 +979,8 @@ struct TabSwitch: View {
                         .foregroundColor(model.tab == i ? fg : fg2)
                         .frame(width: TabSwitch.w, height: 28)
                         .contentShape(Rectangle())
-                        .onTapGesture { model.setTab(i) }
+                        // 빠르게 여러 번 눌러도(더블클릭으로 묶여도) 매번 바뀌게: 누르는 순간 바로
+                        .gesture(DragGesture(minimumDistance: 0).onChanged { _ in if model.tab != i { model.setTab(i) } })
                 }
             }
         }
