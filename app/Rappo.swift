@@ -283,6 +283,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let roleMenu = NSMenu()
     var yieldingTo: [String: Any]? = nil      // 다른 맥에 메인을 넘겨주는 중
     var handover: [String: Any]? = nil        // 넘겨줄 정리 설정 (준비되면)
+    var takingOver = false                    // 접속 맥: 메인을 넘겨받는 중
+    var offerTo: [String: Any]? = nil         // 메인 → 접속으로 바꾸며 새 메인으로 고른 접속 맥 (그 맥이 받아 가기를 기다림)
 
     // MARK: 서버 모드 — 이 맥이 볼트를 들고, 다른 기기는 브라우저로 접속 (server.sh → server.py)
     let serverMenuItem = NSMenuItem(title: "다른 기기 접속", action: nil, keyEquivalent: "")
@@ -1466,7 +1468,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "load": ["cpu": load.cpuAvg as Any, "gpu": load.gpuAvg as Any, "pressure": load.pressure, "cpuMax": LoadMonitor.cpuMax, "gpuMax": LoadMonitor.gpuMax],
             "keepAwake": awakeID != 0, "fullDiskAccess": hasFullDiskAccess, "server": server?.isRunning == true,
             "settings": settings, "logTail": tail, "acks": acks,
-            "handover": handover ?? [:], "yielding": yieldingTo != nil]
+            "handover": handover ?? [:], "yielding": yieldingTo != nil, "offer": offerTo ?? [:]]
         guard JSONSerialization.isValidJSONObject(st), let data = try? JSONSerialization.data(withJSONObject: st) else { return }
         let path = bridgeDir + "/app-status.json", tmp = path + ".tmp"
         if FileManager.default.createFile(atPath: tmp, contents: data, attributes: [.posixPermissions: 0o600]) {

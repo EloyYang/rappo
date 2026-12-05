@@ -36,7 +36,7 @@ from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 HERE = Path(__file__).resolve().parent
 VAULT = Path(os.path.expanduser(os.environ.get("RAPPO_VAULT", ""))).resolve() if os.environ.get("RAPPO_VAULT") else None
@@ -869,6 +869,45 @@ def mac_command(d: dict) -> dict:
             if a.get("id") == cmd["id"]:
                 return {"ok": bool(a.get("ok")), "msg": a.get("msg", ""), "status": st}
     return {"ok": True, "queued": True, "msg": "보냈어요 — 앱이 곧 처리해요"}
+
+
+# 지금 이 메인에 붙어 있는 접속 맥들 (접속 맥 앱이 30초마다 /api/me 를 부르며 X-Rappo-Mac-Id·Name 을 보냄)
+# → bridge/clients.json 에 적어 두면, 메인 맥 앱이 '접속 모드로' 바꿀 때 새 메인으로 고를 수 있게 보여 준다
+_CLIENTS: dict = {}
+_CLIENTS_LOCK = threading.Lock()
+
+
+def note_client(mac_id: str, name: str, ip: str, uid: str) -> None:
+    mac_id = re.sub(r"[^A-Za-z0-9\-]", "", mac_id)[:64]
+    if not mac_id or mac_id == os.environ.get("RAPPO_MAC_ID", ""):
+        return
+    name = re.sub(r"[\x00-\x1f]", "", name)[:60] or "이름 없는 맥"
+    with _CLIENTS_LOCK:
+        now = time.time()
+        _CLIENTS[mac_id] = {"id": mac_id, "name": name, "ip": ip.split("%")[0].replace("::ffff:", ""),
+                            "user": uid, "admin": is_admin(uid), "at": now}
+        for k in [k for k, v in _CLIENTS.items() if now - v["at"] > 600]:
+            _CLIENTS.pop(k, None)
+        try:
+            BRIDGE.mkdir(parents=True, exist_ok=True)
+            tmp = BRIDGE / ".clients.json.tmp"
+            tmp.write_text(json.dumps({"clients": list(_CLIENTS.values()), "at": now}, ensure_ascii=False), encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            tmp.replace(BRIDGE / "clients.json")
+        except Exception:
+            pass
+
+
+def offered_to(mac_id: str) -> bool:
+    """메인 맥 앱이 '이 맥을 새 메인으로' 고른 접속 맥인가 (app-status.json 의 offer, 5분 안)."""
+    if not mac_id:
+        return False
+    try:
+        st = json.loads((BRIDGE / "app-status.json").read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    o = st.get("offer") or {}
+    return o.get("id") == mac_id and time.time() - float(o.get("at") or 0) < 300
 
 
 _STAMP = {"t": 0.0, "v": ""}
@@ -2256,7 +2295,13 @@ class H(BaseHTTPRequestHandler):
             # 앱을 열 때마다: 유지하는 로그인이면 서버 만료와 쿠키를 다시 1년으로 (자동 로그인)
             if uid and not self.headers.get("Authorization", "").startswith("Bearer ") and renew_session(self.sid()):
                 extra = {"Set-Cookie": f"{COOKIE}={self.sid()}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_DAYS * 86400}"}
-            return self.json({"ok": bool(uid), "user": uid, "setup": not users(), "local": self.local(), "admin": is_admin(uid) if uid else False}, extra=extra)
+            out = {"ok": bool(uid), "user": uid, "setup": not users(), "local": self.local(), "admin": is_admin(uid) if uid else False}
+            mid = self.headers.get("X-Rappo-Mac-Id", "")
+            if uid and mid:                # 접속 맥 앱: 붙어 있다고 적어 두고, 새 메인으로 골랐으면 알려 줌
+                note_client(mid, unquote(self.headers.get("X-Rappo-Mac-Name", "")), self.client_address[0], uid)
+                if offered_to(mid) and is_admin(uid):
+                    out["offer"] = True
+            return self.json(out, extra=extra)
         if not self.authed():
             return self.json({"error": "login"}, 401)
         q = parse_qs(u.query)

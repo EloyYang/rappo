@@ -59,6 +59,7 @@ final class ClientLink {
     private(set) var needLogin = false
     private(set) var checking = false
     var onChange: (() -> Void)?
+    var onOffer: (() -> Void)?          // 메인 맥이 이 맥을 새 메인으로 골랐을 때
     private var timer: Timer?
     private let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
@@ -139,6 +140,7 @@ final class ClientLink {
             self.call("GET", "/api/me", base: f.0) { j, _ in
                 let ok = (j?["ok"] as? Bool) == true
                 self.finish(f.0, f.1, f.2, ok, needLogin: !ok)
+                if ok && (j?["offer"] as? Bool) == true { self.onOffer?() }
                 done?()
             }
         }
@@ -189,6 +191,9 @@ final class ClientLink {
         r.timeoutInterval = timeout
         if let t = token { r.setValue("Bearer " + t, forHTTPHeaderField: "Authorization") }
         r.setValue("1", forHTTPHeaderField: "X-Rappo")
+        // 이 맥이 누구인지 (메인 맥이 '지금 붙어 있는 접속 맥' 목록을 만들고, 새 메인으로 고를 때 씀)
+        r.setValue(ThisMac.id, forHTTPHeaderField: "X-Rappo-Mac-Id")
+        r.setValue(ThisMac.name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "", forHTTPHeaderField: "X-Rappo-Mac-Name")
         if let body = body {
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
             r.httpBody = try? JSONSerialization.data(withJSONObject: body)
@@ -301,6 +306,7 @@ extension AppDelegate {
         setAwake(UserDefaults.standard.bool(forKey: "keepAwake"))
         client = ClientLink(app: self)
         client?.onChange = { [weak self] in self?.refreshRoleMenu(); self?.updateStatus(); self?.writeClientStatus() }
+        client?.onOffer = { [weak self] in self?.acceptOffer() }
         client?.start()
         publishMac()
         Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in self?.publishMac() }
@@ -408,7 +414,8 @@ extension AppDelegate {
                 a.informativeText = "\(c.mainName.isEmpty ? "지금 메인 맥" : c.mainName)이 하던 정리를 마치면, 정리 설정을 넘겨받고 이 맥이 메인이 돼요. 그 맥은 자동으로 이 맥에 접속해요.\n정리 중이면 끝날 때까지 몇 분 걸릴 수 있어요." + extra
                 a.addButton(withTitle: "메인으로 바꾸기"); a.addButton(withTitle: "취소")
                 NSApp.activate(ignoringOtherApps: true)
-                guard a.runModal() == .alertFirstButtonReturn else { return }
+                guard a.runModal() == .alertFirstButtonReturn, !self.takingOver else { return }
+                self.takingOver = true
                 self.takeOver(from: b)
             } else {
                 let a = NSAlert()
@@ -431,6 +438,7 @@ extension AppDelegate {
         c.call("POST", "/api/mac", body: ["op": "yield", "to": to], base: b, timeout: 15) { [weak self] j, err in
             guard let self = self else { return }
             if let e = err ?? ((j?["ok"] as? Bool) == false ? (j?["msg"] as? String ?? "거절됐어요") : nil) {
+                self.takingOver = false
                 self.alert("메인을 넘겨받지 못했어요", e); self.updateStatus(); return
             }
             self.waitHandover(b, started: Date())
@@ -451,6 +459,7 @@ extension AppDelegate {
                 return
             }
             if Date().timeIntervalSince(started) > 900 {
+                self.takingOver = false
                 self.alert("메인을 넘겨받지 못했어요", "15분을 기다려도 지금 메인 맥이 정리를 끝내지 않았어요. 잠시 뒤 다시 해 주세요." + (err.map { "\n(\($0))" } ?? ""))
                 self.updateStatus(); return
             }
@@ -460,23 +469,83 @@ extension AppDelegate {
         }
     }
 
-    // MARK: 이 맥을 접속 모드로 (메인 → 접속, 직접)
+    // MARK: 이 맥을 접속 모드로 (메인 → 접속) — 지금 붙어 있는 접속 맥 중 하나를 새 메인으로 고를 수 있다
+    // 서버가 접속 맥들의 /api/me (30초마다) 를 bridge/clients.json 에 적어 둔다
+    func connectedClients() -> [[String: Any]] {
+        guard let d = FileManager.default.contents(atPath: bridgeDir + "/clients.json"),
+              let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let list = j["clients"] as? [[String: Any]] else { return [] }
+        let now = Date().timeIntervalSince1970
+        return list.filter { now - (($0["at"] as? Double) ?? 0) < 90 && ($0["id"] as? String) != ThisMac.id }
+            .sorted { ($0["name"] as? String ?? "") < ($1["name"] as? String ?? "") }
+    }
+    static func netLabel(_ ip: String) -> String {
+        if ip.hasPrefix("100.") { return "Tailscale" }
+        if ip.hasPrefix("192.168.") || ip.hasPrefix("10.") || ip.hasPrefix("172.") || ip.hasPrefix("fe80") || ip.hasPrefix("fd") { return "같은 와이파이" }
+        return "다른 망"
+    }
     @objc func becomeClient() {
+        let clients = connectedClients()
         let a = NSAlert()
         a.messageText = "이 맥을 접속 모드로 바꿀까요?"
-        a.informativeText = "이 맥은 통화·카톡·메일 정리와 서버를 멈추고, 다른 메인 맥에 접속해서 써요.\n다른 맥을 메인으로 바꿀 때는 그 맥에서 '이 맥을 메인으로'를 누르면 이 맥은 자동으로 바뀌어요. 지금 바꾸면 다른 맥이 메인이 될 때까지 정리가 멈춰요."
+        var pop: NSPopUpButton? = nil
+        if clients.isEmpty {
+            a.informativeText = "이 맥은 통화·카톡·메일 정리와 서버를 멈추고, 다른 메인 맥에 접속해서 써요.\n지금 이 맥에 접속해 있는 다른 맥이 없어요. 바꾸면 다른 맥에서 '이 맥을 메인으로'를 누를 때까지 정리가 멈춰요."
+        } else {
+            a.informativeText = "이 맥은 정리와 서버를 멈추고 접속 맥이 돼요. 지금 접속해 있는 맥 중 하나를 새 메인으로 고르면, 그 맥이 정리 설정을 넘겨받아 바로 메인이 돼요 (30초쯤 걸려요)."
+            let p = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 340, height: 26), pullsDown: false)
+            p.autoenablesItems = false
+            for c in clients {
+                let ip = c["ip"] as? String ?? ""
+                let admin = (c["admin"] as? Bool) == true
+                p.addItem(withTitle: "\(c["name"] as? String ?? "맥") — \(AppDelegate.netLabel(ip)) \(ip)" + (admin ? "" : " (관리자 계정 아님)"))
+                p.lastItem?.representedObject = c
+                p.lastItem?.isEnabled = admin
+            }
+            p.menu?.addItem(.separator())
+            p.addItem(withTitle: "새 메인 없이 접속 모드로만 (정리 멈춤)")
+            if let i = p.itemArray.firstIndex(where: { $0.isEnabled && $0.representedObject != nil }) { p.selectItem(at: i) }
+            else { p.selectItem(at: p.numberOfItems - 1) }
+            a.accessoryView = p
+            pop = p
+        }
         a.addButton(withTitle: "접속 모드로"); a.addButton(withTitle: "취소")
         NSApp.activate(ignoringOtherApps: true)
         guard a.runModal() == .alertFirstButtonReturn else { return }
         guard running == nil else { alert("지금 정리 중이에요", "정리가 끝난 뒤 다시 해 주세요."); return }
         saveMainSettings()
-        switchRole(.client)
+        if let c = pop?.selectedItem?.representedObject as? [String: Any], let id = c["id"] as? String {
+            sendOffer(id: id, name: c["name"] as? String ?? "다른 맥")
+        } else {
+            switchRole(.client)
+        }
+    }
+    // 고른 접속 맥이 다음 확인(30초 안)에 받아 가서 '넘겨받기'를 시작한다 → handleYield · handleRelease 로 이어짐
+    func sendOffer(id: String, name: String) {
+        let at = Date().timeIntervalSince1970
+        offerTo = ["id": id, "name": name, "at": at]
+        statusLine.title = "⏳ \(name)이(가) 메인을 받아 가기를 기다리는 중…"
+        writeStatus()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 150) { [weak self] in
+            guard let self = self, let o = self.offerTo, (o["at"] as? Double) == at, self.yieldingTo == nil, self.role == .main else { return }
+            self.offerTo = nil; self.updateStatus(); self.writeStatus()
+            self.alert("\(name)이(가) 응답하지 않아요", "그 맥에서 Rappo 가 켜져 있고 이 맥에 연결돼 있는지 확인해 주세요. 이 맥은 그대로 메인이에요.")
+        }
+    }
+
+    // MARK: 접속 맥 쪽 — 메인 맥이 이 맥을 새 메인으로 골랐을 때
+    func acceptOffer() {
+        guard isClient, let b = client?.base, !takingOver else { return }
+        takingOver = true
+        notify("이 맥이 메인이 돼요", "\(client?.mainName ?? "메인 맥")에서 이 맥을 새 메인으로 골랐어요. 정리 설정을 넘겨받는 중…", header: "Rappo 역할")
+        takeOver(from: b)
     }
 
     // MARK: 메인 쪽 — 다른 맥이 넘겨받으려 할 때 (server.py → 브리지 명령 yield · release)
     func handleYield(_ to: [String: Any]) -> String {
         guard role == .main else { return "이 맥은 메인이 아니에요" }
         yieldingTo = to
+        offerTo = nil
         handover = nil
         checkYield()
         return running != nil ? "지금 정리를 마치면 넘겨줄게요" : "넘겨줄 준비를 했어요"
