@@ -581,6 +581,26 @@ final class NotchModel: ObservableObject {
         }
         return any
     }
+    // 폴더를 왼쪽 목록 빈 곳에 끌어다 놓으면 목록에 추가
+    func pinDrop(_ providers: [NSItemProvider]) -> Bool {
+        var any = false
+        for p in providers where p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            any = true
+            _ = p.loadObject(ofClass: URL.self) { url, _ in
+                guard let url = url else { return }
+                let v = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+                DispatchQueue.main.async {
+                    guard v?.isDirectory == true, v?.isPackage != true else { self.show("폴더만 목록에 넣을 수 있어요"); return }
+                    let u = url.standardizedFileURL
+                    if self.pins.contains(u) { self.show("이미 목록에 있어요 · " + self.label(u)); return }
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) { self.pins.append(u) }
+                    self.savePins()
+                    self.show("목록에 추가했어요 · " + self.label(u))
+                }
+            }
+        }
+        return any
+    }
     func attachToNote(_ u: URL) {
         obsidian(["kind": "attach", "path": u.path], activate: true)
         controller?.collapse()
@@ -944,7 +964,8 @@ struct NotchRoot: View {
                 .frame(width: size.width, height: size.height, alignment: .top)
                 .clipShape(shape)
                 .allowsHitTesting(open)
-            if !open && model.toast != nil {
+            // 알림: 접혀 있을 땐 모든 화면 위쪽에, 펼쳐져 있을 땐 그 패널 맨 위 검은 띠 안에
+            if model.toast != nil && (open || !model.expanded) {
                 Toast(model: model)
                     .frame(width: 280, height: zone.height)
                     .transition(.opacity)
@@ -1084,6 +1105,7 @@ struct FolderView: View {
 
 struct Sidebar: View {
     @ObservedObject var model: NotchModel
+    @StateObject private var drop = HoverBox()      // 폴더를 끌고 빈 곳 위에 있을 때
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             ScrollView(.vertical, showsIndicators: false) {
@@ -1112,8 +1134,24 @@ struct Sidebar: View {
                         AddPinRow { model.addPin() }
                             .transition(.opacity)
                     }
+                    if drop.on {
+                        HStack(spacing: 8) {
+                            Image(systemName: "plus.circle.fill").font(.system(size: 13))
+                            Text("놓으면 목록에 추가").font(.system(size: 12.5))
+                            Spacer(minLength: 0)
+                        }
+                        .foregroundColor(Color(red: 0.04, green: 0.52, blue: 1))
+                        .padding(.horizontal, 9).padding(.vertical, 6)
+                        .background(RoundedRectangle(cornerRadius: 7).strokeBorder(Color(red: 0.04, green: 0.52, blue: 1).opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                        .transition(.opacity)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            // 폴더 줄 위에 놓으면 그 폴더 안으로 옮기고, 빈 곳에 놓으면 목록에 추가
+            .onDrop(of: [UTType.fileURL], isTargeted: Binding(get: { drop.on }, set: { v in withAnimation(.easeOut(duration: 0.12)) { drop.on = v } })) { model.pinDrop($0) }
             // 편집 하나로: 누르면 폴더 추가 · 빼기 · 순서 · 이름
             SideRow(symbol: model.editingPins ? "checkmark" : "slider.horizontal.3",
                     title: model.editingPins ? "완료" : "편집", on: false, faint: !model.editingPins) { model.toggleEditPins() }
