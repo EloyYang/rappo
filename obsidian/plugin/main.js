@@ -4323,9 +4323,14 @@ module.exports = class RappoSearch extends Plugin {
     else if (app.vault.getAbstractFileByPath(path)) { new Notice('같은 이름의 프로젝트가 이미 있어요: ' + safe); return; }
     await ensureFolder(app, folder);
     const f = await app.vault.create(path, body);
-    if (placeOk) {
-      const key = place.startsWith('1.') ? 'project' : 'area', name = place.split('/').pop();
-      try { await app.fileManager.processFrontMatter(f, (fm) => { fm[key] = [`[[${name}]]`]; }); } catch (e) { console.warn('Rappo: 노트 위치', e); }
+    // 노치에서 만든 새 노트: 상태는 '시작 전', 고른 프로젝트·영역에 연결
+    if (kind === 'note') {
+      try {
+        await app.fileManager.processFrontMatter(f, (fm) => {
+          fm.status = '시작 전';
+          if (placeOk) fm[place.startsWith('1.') ? 'project' : 'area'] = [`[[${place.split('/').pop()}]]`];
+        });
+      } catch (e) { console.warn('Rappo: 새 노트 정보', e); }
     }
     await app.workspace.getLeaf(false).openFile(f);
   }

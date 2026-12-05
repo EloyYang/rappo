@@ -251,6 +251,8 @@ final class NotchController {
         guard model.expanded, let p = panels.first(where: { $0.id == model.screenID }) else { model.expanded = false; return }
         model.renaming = nil
         model.menuOpen = false
+        if model.renamingPin != nil { model.commitPinRename() }
+        if model.editingPins { model.editingPins = false; model.savePins() }
         p.panel.ignoresMouseEvents = true
         if animated {
             withAnimation(NotchController.closeAnim) { model.expanded = false }
@@ -279,12 +281,14 @@ final class NotchController {
         let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
         let typing = (w.firstResponder as? NSTextView)?.isFieldEditor == true
         if typing && model.tab == 0 && [49, 36, 51].contains(e.keyCode) {
-            if e.keyCode == 36, model.renaming == nil, let first = model.shown.first { model.selected = first.url; model.open(first.url); return nil }
+            if e.keyCode == 36, model.renaming == nil, model.renamingPin == nil, let first = model.shown.first { model.selected = first.url; model.open(first.url); return nil }
             return e
         }
         switch e.keyCode {
         case 53:                                           // esc
             if model.renaming != nil { model.renaming = nil; return nil }
+            if model.renamingPin != nil { model.renamingPin = nil; return nil }
+            if model.editingPins { model.toggleEditPins(); return nil }
             if model.tab == 0 && !model.query.isEmpty { model.query = ""; return nil }
             collapse(); return nil
         case 48:                                           // tab: 추가 종류 바꾸기
@@ -359,7 +363,13 @@ final class NotchModel: ObservableObject {
     @Published var recent: [[String: String]] = []
     @Published var addError: String? = nil
     @Published var notePlace = ""             // 노트 저장할 곳 ("" = Inbox, "1. Projects/X", "2. Areas/Y")
-    @Published var meetPlace = ""             // 회의를 이어 둘 프로젝트·영역 ("" = 연결 안 함)
+    @Published var meetPlace = ""
+    // 폴더 목록 편집
+    @Published var editingPins = false
+    @Published var pinNames: [String: String] = [:]   // 경로 → 내가 붙인 이름
+    @Published var renamingPin: URL? = nil
+    @Published var pinText = ""
+    var dragPin: URL? = nil             // 회의를 이어 둘 프로젝트·영역 ("" = 연결 안 함)
     @Published var calID = ""                 // 일정 넣을 캘린더 ("" = 라포 설정의 캘린더)
     // 폴더 안 찾기
     @Published var query = ""
@@ -389,6 +399,7 @@ final class NotchModel: ObservableObject {
         recent = (ud.array(forKey: "notchRecent") as? [[String: String]]) ?? []
         notePlace = ud.string(forKey: "notchNotePlace") ?? ""
         meetPlace = ud.string(forKey: "notchMeetPlace") ?? ""
+        pinNames = (ud.dictionary(forKey: "notchPinNames") as? [String: String]) ?? [:]
         calID = ud.string(forKey: "notchCalId") ?? ""
         let fm = FileManager.default
         if !notePlace.isEmpty && !fm.fileExists(atPath: (vaultDir as NSString).appendingPathComponent(notePlace)) { notePlace = "" }
@@ -403,7 +414,7 @@ final class NotchModel: ObservableObject {
         let extra = topInset - 4
         return tab == 0 ? CGSize(width: 740, height: 424 + extra) : CGSize(width: 580, height: (kind == .event || kind == .task ? 262 : 236) + extra)
     }
-    var holdOpen: Bool { renaming != nil || menuOpen || (tab == 1 && !text.isEmpty) || (tab == 0 && !query.isEmpty) }
+    var holdOpen: Bool { renaming != nil || renamingPin != nil || menuOpen || (tab == 1 && !text.isEmpty) || (tab == 0 && !query.isEmpty) }
     var dir: URL? { stack.last ?? place }
     var vaultDir: String { app?.s?.vaultDir ?? "" }
 
@@ -430,6 +441,10 @@ final class NotchModel: ObservableObject {
     func savePins() { UserDefaults.standard.set(pins.map { $0.path }, forKey: "notchPins") }
 
     func label(_ u: URL) -> String {
+        if let n = pinNames[u.path], !n.isEmpty { return n }
+        return defaultLabel(u)
+    }
+    func defaultLabel(_ u: URL) -> String {
         let fm = FileManager.default
         if u == fm.urls(for: .downloadsDirectory, in: .userDomainMask).first { return "다운로드" }
         if u == fm.urls(for: .desktopDirectory, in: .userDomainMask).first { return "데스크탑" }
@@ -438,7 +453,7 @@ final class NotchModel: ObservableObject {
         return fm.displayName(atPath: u.path)
     }
     func symbol(_ u: URL) -> String {
-        switch label(u) {
+        switch defaultLabel(u) {
         case "다운로드": return "arrow.down.circle"
         case "데스크탑": return "menubar.dock.rectangle"
         case "문서": return "doc"
@@ -582,8 +597,30 @@ final class NotchModel: ObservableObject {
         }
     }
     func unpin(_ u: URL) {
-        pins.removeAll { $0 == u }; savePins()
+        withAnimation(.easeOut(duration: 0.18)) { pins.removeAll { $0 == u } }
+        savePins()
         if place == u { go(pins.first) }
+    }
+    // 끌어서 순서 바꾸기 (편집 중)
+    func movePin(_ from: URL, before to: URL) {
+        guard from != to, let i = pins.firstIndex(of: from), let j = pins.firstIndex(of: to) else { return }
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+            pins.remove(at: i)
+            pins.insert(from, at: j)
+        }
+    }
+    func startPinRename(_ u: URL) { pinText = label(u); renamingPin = u }
+    func commitPinRename() {
+        guard let u = renamingPin else { return }
+        let t = pinText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty || t == defaultLabel(u) { pinNames[u.path] = nil } else { pinNames[u.path] = t }
+        UserDefaults.standard.set(pinNames, forKey: "notchPinNames")
+        renamingPin = nil
+    }
+    func toggleEditPins() {
+        if renamingPin != nil { commitPinRename() }
+        withAnimation(.easeOut(duration: 0.18)) { editingPins.toggle() }
+        if !editingPins { savePins() }
     }
 
     // MARK: 알림 띠
@@ -1049,21 +1086,91 @@ struct FolderView: View {
 struct Sidebar: View {
     @ObservedObject var model: NotchModel
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 1) {
-                SideRow(symbol: "clock", title: "최근 항목", on: model.place == nil && model.stack.isEmpty) { model.go(nil) }
-                ForEach(model.pins, id: \.self) { u in
-                    SideRow(symbol: model.symbol(u), title: model.label(u), on: model.place == u && model.stack.isEmpty) { model.go(u) }
-                        .onDrop(of: [UTType.fileURL], isTargeted: nil) { model.drop($0, into: u) }
-                        .contextMenu {
-                            Button("Finder에서 열기") { NSWorkspace.shared.open(u) }
-                            Button("고정 해제") { model.unpin(u) }
+        VStack(alignment: .leading, spacing: 1) {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 1) {
+                    if !model.editingPins {
+                        SideRow(symbol: "clock", title: "최근 항목", on: model.place == nil && model.stack.isEmpty) { model.go(nil) }
+                    }
+                    ForEach(model.pins, id: \.self) { u in
+                        if model.editingPins {
+                            PinEditRow(model: model, url: u)
+                                .onDrag { model.dragPin = u; return NSItemProvider(object: u.path as NSString) }
+                                .onDrop(of: [UTType.text], delegate: PinDrop(model: model, target: u))
+                        } else {
+                            SideRow(symbol: model.symbol(u), title: model.label(u), on: model.place == u && model.stack.isEmpty) { model.go(u) }
+                                .onDrop(of: [UTType.fileURL], isTargeted: nil) { model.drop($0, into: u) }
+                                .contextMenu {
+                                    Button("Finder에서 열기") { NSWorkspace.shared.open(u) }
+                                    Button("이름 바꾸기") { model.editingPins = true; model.startPinRename(u) }
+                                    Button("목록 편집") { model.toggleEditPins() }
+                                    Divider()
+                                    Button("고정 해제") { model.unpin(u) }
+                                }
                         }
+                    }
                 }
+            }
+            HStack(spacing: 0) {
                 SideRow(symbol: "plus", title: "폴더 추가", on: false, faint: true) { model.addPin() }
+                Button(model.editingPins ? "완료" : "편집") { model.toggleEditPins() }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12, weight: model.editingPins ? .semibold : .regular))
+                    .foregroundColor(model.editingPins ? Color(red: 0.04, green: 0.52, blue: 1) : fg3)
+                    .padding(.horizontal, 8).padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                    .help(model.editingPins ? "편집 끝내기" : "폴더 빼기 · 순서 바꾸기 · 이름 바꾸기")
             }
         }
     }
+}
+
+// 편집 중 한 줄: ⊖ 빼기 · 이름(눌러서 바꾸기) · ≡ 끌어서 순서
+struct PinEditRow: View {
+    @ObservedObject var model: NotchModel
+    let url: URL
+    @FocusState private var focus: Bool
+    var body: some View {
+        HStack(spacing: 8) {
+            Button { model.unpin(url) } label: {
+                Image(systemName: "minus.circle.fill").font(.system(size: 13))
+                    .foregroundColor(Color(red: 1, green: 0.27, blue: 0.23))
+            }
+            .buttonStyle(.plain)
+            .help("목록에서 빼기 (폴더는 그대로)")
+            if model.renamingPin == url {
+                TextField("", text: $model.pinText)
+                    .onSubmit { model.commitPinRename() }
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .foregroundColor(fg)
+                    .padding(.horizontal, 4).padding(.vertical, 1)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.14)))
+                    .focused($focus)
+                    .onAppear { DispatchQueue.main.async { focus = true } }
+            } else {
+                Text(model.label(url)).font(.system(size: 13)).foregroundColor(fg2).lineLimit(1)
+                    .contentShape(Rectangle())
+                    .onTapGesture { model.startPinRename(url) }
+                    .help("눌러서 이름 바꾸기")
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "line.3.horizontal").font(.system(size: 11, weight: .medium)).foregroundColor(fg3)
+                .help("끌어서 순서 바꾸기")
+        }
+        .padding(.horizontal, 9).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.05)))
+        .contentShape(Rectangle())
+    }
+}
+
+struct PinDrop: DropDelegate {
+    let model: NotchModel
+    let target: URL
+    func validateDrop(info: DropInfo) -> Bool { model.dragPin != nil }
+    func dropEntered(info: DropInfo) { if let f = model.dragPin { model.movePin(f, before: target) } }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func performDrop(info: DropInfo) -> Bool { model.dragPin = nil; model.savePins(); return true }
 }
 
 struct SideRow: View {
