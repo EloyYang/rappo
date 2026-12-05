@@ -310,7 +310,7 @@ enum AddKind: Int, CaseIterable {
          Color(red: 0.39, green: 0.82, blue: 1), Color(red: 1, green: 0.62, blue: 0.04)][rawValue]
     }
     var placeholder: String {
-        ["새 노트 제목", "회의 이름 — ↩ 하면 녹음을 시작해요", "할 일 한 줄", "프로젝트 이름", "예: 내일 오후 3시 치과"][rawValue]
+        ["새 노트 제목", "회의 이름 — ↩ 하면 녹음을 시작해요", "할 일 — 예: 금요일까지 서류 내기", "프로젝트 이름", "예: 내일 오후 3시 치과"][rawValue]
     }
 }
 
@@ -340,6 +340,8 @@ final class NotchModel: ObservableObject {
     @Published var recent: [[String: String]] = []
     @Published var addError: String? = nil
     @Published var notePlace = ""             // 노트 저장할 곳 ("" = Inbox, "1. Projects/X", "2. Areas/Y")
+    @Published var meetPlace = ""             // 회의를 이어 둘 프로젝트·영역 ("" = 연결 안 함)
+    @Published var calID = ""                 // 일정 넣을 캘린더 ("" = 라포 설정의 캘린더)
     // 폴더 안 찾기
     @Published var query = ""
     @Published var searchFocus = 0
@@ -367,12 +369,16 @@ final class NotchModel: ObservableObject {
         place = pins.first
         recent = (ud.array(forKey: "notchRecent") as? [[String: String]]) ?? []
         notePlace = ud.string(forKey: "notchNotePlace") ?? ""
-        if !notePlace.isEmpty && !FileManager.default.fileExists(atPath: (vaultDir as NSString).appendingPathComponent(notePlace)) { notePlace = "" }
+        meetPlace = ud.string(forKey: "notchMeetPlace") ?? ""
+        calID = ud.string(forKey: "notchCalId") ?? ""
+        let fm = FileManager.default
+        if !notePlace.isEmpty && !fm.fileExists(atPath: (vaultDir as NSString).appendingPathComponent(notePlace)) { notePlace = "" }
+        if !meetPlace.isEmpty && !fm.fileExists(atPath: (vaultDir as NSString).appendingPathComponent(meetPlace)) { meetPlace = "" }
     }
 
     // 패널 크기 (탭·종류마다) — 창은 maxSize 로 두고 이 크기만 움직인다
     static let maxSize = CGSize(width: 740, height: 444)
-    var openSize: CGSize { tab == 0 ? NotchModel.maxSize : CGSize(width: 580, height: kind == .event ? 262 : 236) }
+    var openSize: CGSize { tab == 0 ? NotchModel.maxSize : CGSize(width: 580, height: kind == .event || kind == .task ? 262 : 236) }
     var holdOpen: Bool { renaming != nil || menuOpen || (tab == 1 && !text.isEmpty) || (tab == 0 && !query.isEmpty) }
     var dir: URL? { stack.last ?? place }
     var vaultDir: String { app?.s?.vaultDir ?? "" }
@@ -585,10 +591,9 @@ final class NotchModel: ObservableObject {
         case .note: return notePlace.isEmpty ? "Inbox" : (notePlace as NSString).lastPathComponent
         case .project: return "Projects"
         case .task: return "할 일"
-        case .meeting: return "녹음 시작"
+        case .meeting: return meetPlace.isEmpty ? "연결 안 함" : (meetPlace as NSString).lastPathComponent
         case .event:
-            guard let a = app, a.calAccess else { return "캘린더" }
-            return (a.events.calendar(withIdentifier: a.s.calId) ?? a.events.defaultCalendarForNewEvents)?.title ?? "캘린더"
+            return eventCalendar?.title ?? "캘린더"
         }
     }
 
@@ -603,7 +608,34 @@ final class NotchModel: ObservableObject {
         .map { $0.precomposedStringWithCanonicalMapping }
         .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
-    func setPlace(_ p: String) { notePlace = p; UserDefaults.standard.set(p, forKey: "notchNotePlace") }
+    func setPlace(_ p: String) {
+        if kind == .meeting { meetPlace = p; UserDefaults.standard.set(p, forKey: "notchMeetPlace") }
+        else { notePlace = p; UserDefaults.standard.set(p, forKey: "notchNotePlace") }
+    }
+    var curPlace: String { kind == .meeting ? meetPlace : notePlace }
+    // 일정 캘린더: 노치에서 고른 것 → 라포 설정의 것 → 기본
+    var calendars: [EKCalendar] { app?.writableCalendars() ?? [] }
+    var eventCalendar: EKCalendar? {
+        guard let a = app, a.calAccess else { return nil }
+        return (calID.isEmpty ? nil : a.events.calendar(withIdentifier: calID)) ?? a.events.calendar(withIdentifier: a.s.calId) ?? a.events.defaultCalendarForNewEvents
+    }
+    func setCal(_ c: EKCalendar) { calID = c.calendarIdentifier; UserDefaults.standard.set(calID, forKey: "notchCalId") }
+
+    // 할 일: '내일까지 보고서', '금요일 3시 서류 내기' → 마감 날짜·시간
+    var taskWhen: (title: String, due: String, time: String)? {
+        guard let p = KoreanWhen.parse(text, now: Date()) else { return nil }
+        let title = p.title.replacingOccurrences(of: "^까지\\s*|\\s*까지$", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        guard !title.isEmpty else { return nil }
+        let d = DateFormatter(); d.locale = Locale(identifier: "en_US_POSIX"); d.dateFormat = "yyyy-MM-dd"
+        let t = DateFormatter(); t.locale = Locale(identifier: "en_US_POSIX"); t.dateFormat = "HH:mm"
+        return (title, d.string(from: p.start), p.allDay ? "" : t.string(from: p.start))
+    }
+    var taskPreview: String? {
+        guard let w = taskWhen, let p = KoreanWhen.parse(text, now: Date()) else { return nil }
+        let f = DateFormatter(); f.locale = Locale(identifier: "ko_KR"); f.dateFormat = w.time.isEmpty ? "M월 d일 (E)까지" : "M월 d일 (E) a h:mm까지"
+        return f.string(from: p.start) + " · " + w.title
+    }
 
     // 최근 만든 것 다시 열기
     func openRecent(_ r: [String: String]) {
@@ -628,10 +660,17 @@ final class NotchModel: ObservableObject {
             obsidian(q, activate: true)
             done(t, kind == .note ? "노트를 만들었어요" : "프로젝트를 만들었어요")
         case .task:
-            obsidian(["kind": "task", "title": t], activate: false)
-            done(t, "할 일에 넣었어요")
+            if let w = taskWhen {
+                obsidian(["kind": "task", "title": w.title, "due": w.due, "time": w.time], activate: false)
+                done(w.title, "할 일에 넣었어요 · " + String(w.due.dropFirst(5)).replacingOccurrences(of: "-", with: "/") + (w.time.isEmpty ? "" : " " + w.time) + "까지")
+            } else {
+                obsidian(["kind": "task", "title": t], activate: false)
+                done(t, "할 일에 넣었어요")
+            }
         case .meeting:
-            obsidian(["kind": "meeting", "title": t], activate: true)
+            var q = ["kind": "meeting", "title": t]
+            if !meetPlace.isEmpty { q["place"] = meetPlace }
+            obsidian(q, activate: true)
             done(t.isEmpty ? "회의" : t, "회의 녹음을 시작했어요")
         case .event:
             addEvent(t)
@@ -659,7 +698,7 @@ final class NotchModel: ObservableObject {
         let ev = EKEvent(eventStore: a.events)
         ev.title = p.title
         ev.startDate = p.start; ev.endDate = p.end; ev.isAllDay = p.allDay
-        ev.calendar = a.events.calendar(withIdentifier: a.s.calId) ?? a.events.defaultCalendarForNewEvents
+        ev.calendar = eventCalendar
         do {
             try a.events.save(ev, span: .thisEvent, commit: true)
             let f = DateFormatter(); f.locale = Locale(identifier: "ko_KR"); f.dateFormat = p.allDay ? "M/d" : "M/d a h:mm"
@@ -1201,26 +1240,26 @@ struct AddView: View {
                     .font(.system(size: 16))
                     .foregroundColor(fg)
                     .focused($focus)
-                if model.kind == .note {
+                if model.kind == .note || model.kind == .meeting {
                     Menu {
-                        Button { model.setPlace("") } label: { Label("Inbox", systemImage: model.notePlace.isEmpty ? "checkmark" : "tray") }
+                        Button { model.setPlace("") } label: { Label(model.kind == .note ? "Inbox" : "연결 안 함", systemImage: model.curPlace.isEmpty ? "checkmark" : (model.kind == .note ? "tray" : "minus")) }
                         Menu("프로젝트") {
                             ForEach(model.placeChoices("1. Projects"), id: \.self) { n in
                                 Button { model.setPlace("1. Projects/" + n) } label: {
-                                    if model.notePlace == "1. Projects/" + n { Label(n, systemImage: "checkmark") } else { Text(n) }
+                                    if model.curPlace == "1. Projects/" + n { Label(n, systemImage: "checkmark") } else { Text(n) }
                                 }
                             }
                         }
                         Menu("영역") {
                             ForEach(model.placeChoices("2. Areas"), id: \.self) { n in
                                 Button { model.setPlace("2. Areas/" + n) } label: {
-                                    if model.notePlace == "2. Areas/" + n { Label(n, systemImage: "checkmark") } else { Text(n) }
+                                    if model.curPlace == "2. Areas/" + n { Label(n, systemImage: "checkmark") } else { Text(n) }
                                 }
                             }
                         }
                     } label: {
                         HStack(spacing: 4) {
-                            Image(systemName: model.notePlace.isEmpty ? "tray" : (model.notePlace.hasPrefix("1.") ? "shippingbox" : "square.stack"))
+                            Image(systemName: model.curPlace.isEmpty ? (model.kind == .note ? "tray" : "link") : (model.curPlace.hasPrefix("1.") ? "shippingbox" : "square.stack"))
                                 .font(.system(size: 11))
                             Text(model.whereLabel).font(.system(size: 12)).lineLimit(1)
                             Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
@@ -1230,7 +1269,26 @@ struct AddView: View {
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
-                    .help("노트를 저장할 곳")
+                    .help(model.kind == .note ? "노트를 저장할 곳" : "회의를 이어 둘 프로젝트·영역")
+                } else if model.kind == .event && !model.calendars.isEmpty {
+                    Menu {
+                        ForEach(model.calendars, id: \.calendarIdentifier) { c in
+                            Button { model.setCal(c) } label: {
+                                if model.eventCalendar?.calendarIdentifier == c.calendarIdentifier { Label(model.app?.calLabel(c) ?? c.title, systemImage: "checkmark") }
+                                else { Text(model.app?.calLabel(c) ?? c.title) }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "calendar").font(.system(size: 11))
+                            Text(model.whereLabel).font(.system(size: 12)).lineLimit(1)
+                        }
+                        .foregroundColor(fg3)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("일정을 넣을 캘린더")
                 } else {
                     HStack(spacing: 4) {
                         Image(systemName: model.kind == .event ? "calendar" : (model.kind == .task ? "checklist" : (model.kind == .meeting ? "record.circle" : "tray")))
@@ -1267,6 +1325,14 @@ struct AddView: View {
                 .font(.system(size: 11.5)).foregroundColor(fg3)
             }
 
+            if model.kind == .task, let tp = model.taskPreview {
+                HStack(spacing: 7) {
+                    Image(systemName: "calendar.badge.checkmark").font(.system(size: 12))
+                    Text(tp).font(.system(size: 12.5)).lineLimit(1)
+                }
+                .foregroundColor(fg)
+                .padding(.horizontal, 4)
+            }
             if model.kind == .event {
                 let pv = model.eventPreview
                 HStack(spacing: 7) {

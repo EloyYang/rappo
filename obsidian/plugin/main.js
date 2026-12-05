@@ -4276,8 +4276,22 @@ module.exports = class RappoSearch extends Plugin {
     const kind = String(p.kind || 'note'), title = String(p.title || '').trim();
     const app = this.app;
     if (p.open) return this.quickOpen(p);
-    if (kind === 'task') { if (title) { await this.tasks.add({ text: title }); new Notice('✅ 할 일에 넣었어요: ' + title); } return; }
-    if (kind === 'meeting') { if (this.recorder.on) { new Notice('이미 회의를 녹음하고 있어요'); return; } await this.recorder.start(title || '회의', null); return; }
+    if (kind === 'task') {
+      if (!title) return;
+      const due = /^\d{4}-\d{2}-\d{2}$/.test(String(p.due || '')) ? String(p.due) : '';
+      const time = due && /^\d{2}:\d{2}$/.test(String(p.time || '')) ? String(p.time) : '';
+      await this.tasks.add({ text: title, prio: '보통', due, time });
+      new Notice('✅ 할 일에 넣었어요: ' + title + (due ? ` · 📅 ${due}${time ? ' ' + time : ''}` : ''));
+      return;
+    }
+    if (kind === 'meeting') {
+      if (this.recorder.on) { new Notice('이미 회의를 녹음하고 있어요'); return; }
+      // 노치에서 고른 프로젝트·영역에 연결 (폴더 이름 = 그 노트 이름)
+      const name = String(p.place || '').split('/').pop();
+      const target = name ? paraTargets(app).find((t) => t.name === name) || null : null;
+      await this.recorder.start(title || '회의', target);
+      return;
+    }
     if (kind === 'attach') {
       const src = String(p.path || '');
       if (!src) return;
