@@ -495,3 +495,5 @@ div.ks-section-head { cursor: default; }
 .rappo-slash-ic { flex: none; width: 26px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; background: var(--background-modifier-hover); font-size: 12px; font-weight: 600; color: var(--text-muted); }
 .rappo-slash-label { font-weight: 500; }
 .rappo-slash-desc { margin-left: auto; padding-left: 12px; color: var(--text-faint); font-size: var(--font-ui-smaller); }
+.rd-donut-seg.is-dim { opacity: .25; }
+.rd-donut-row.is-on { background: var(--background-modifier-hover); }

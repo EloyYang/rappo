@@ -36,13 +36,22 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
 import java.net.InetAddress;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
     static final String PREFS = "rappo";
     static final String KEY_URL = "server";
+    static final String KEY_HOME = "home";     // 서버가 알려 준 집 와이파이 주소 — 같은 망이면 이것부터 (VPN 없이)
     static final int DEFAULT_PORT = 8790;
     static final int BG = Color.rgb(11, 11, 16), FG = Color.rgb(236, 236, 241), MUTED = Color.rgb(150, 150, 165),
             ACCENT = Color.rgb(142, 107, 240), FIELD = Color.rgb(24, 24, 32), LINE = Color.rgb(44, 44, 56), RED = Color.rgb(240, 100, 100);
@@ -50,8 +59,9 @@ public class MainActivity extends Activity {
 
     FrameLayout root;
     WebView web;
-    View setupView, errorView;
-    String server;            // 예: http://192.168.0.10:8790
+    View setupView, errorView, waitView;
+    String server;            // 지금 연결한 주소. 예: http://192.168.0.10:8790
+    int tries;                // 연결 시도 번호 — 늦게 끝난 예전 시도는 무시
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -68,7 +78,7 @@ public class MainActivity extends Activity {
         setContentView(root);
         server = prefs().getString(KEY_URL, null);
         if (server == null || normalize(server) == null) showSetup(null);
-        else openWeb(saved);
+        else connect(saved);
     }
 
     SharedPreferences prefs() { return getSharedPreferences(PREFS, Context.MODE_PRIVATE); }
@@ -165,7 +175,7 @@ public class MainActivity extends Activity {
             if (im != null) im.hideSoftInputFromWindow(in.getWindowToken(), 0);
             root.removeView(setupView);
             setupView = null;
-            openWeb(null);
+            connect(null);
         };
         go.setOnClickListener(v -> submit.run());
         in.setOnEditorActionListener((v, id, ev) -> { submit.run(); return true; });
@@ -204,6 +214,92 @@ public class MainActivity extends Activity {
         return g;
     }
 
+    // ---------- 연결: 집 와이파이 주소 먼저, 안 되면 넣어 둔 주소 (WireGuard·Tailscale) ----------
+    List<String> candidates() {
+        List<String> c = new ArrayList<>();
+        String home = normalize(prefs().getString(KEY_HOME, null));
+        String saved = normalize(prefs().getString(KEY_URL, null));
+        if (home != null) c.add(home);
+        if (saved != null && !c.contains(saved)) c.add(saved);
+        return c;
+    }
+
+    String addrList() {
+        List<String> c = candidates();
+        return c.isEmpty() ? String.valueOf(server) : String.join("\n", c);
+    }
+
+    /** 이 주소의 라포 서버가 1.5초 안에 답하면 서버가 알려 준 집 주소(없으면 "")를, 아니면 null. */
+    static String probe(String base) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(base + "/api/where").openConnection();
+            c.setConnectTimeout(1500);
+            c.setReadTimeout(2000);
+            c.setUseCaches(false);
+            c.setInstanceFollowRedirects(false);
+            if (c.getResponseCode() == 404) return "";          // 예전 서버 — 주소만 맞으면 됨
+            if (c.getResponseCode() != 200) return null;
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            try (InputStream in = c.getInputStream()) {
+                byte[] b = new byte[4096];
+                int n;
+                while ((n = in.read(b)) > 0 && out.size() < 16384) out.write(b, 0, n);
+            }
+            JSONObject j = new JSONObject(out.toString("UTF-8"));
+            String lan = j.optString("lan", "");
+            int port = j.optInt("port", DEFAULT_PORT);
+            if (lan.isEmpty()) return "";
+            String n = normalize("http://" + lan + ":" + port);
+            return n == null ? "" : n;
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    void connect(Bundle saved) { connect(saved, false); }
+
+    /** keep: 앱으로 돌아왔을 때 — 지금 주소가 그대로 되면 화면을 다시 불러오지 않는다. */
+    void connect(Bundle saved, boolean keep) {
+        if (!keep && errorView != null) { root.removeView(errorView); errorView = null; }
+        if (waitView != null) root.removeView(waitView);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setBackgroundColor(BG);
+        box.setClickable(true);
+        box.addView(text("연결하는 중…", 15, MUTED, false));
+        waitView = keep ? null : box;
+        if (!keep) root.addView(box, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        final int my = ++tries;
+        final List<String> list = candidates();
+        new Thread(() -> {
+            String ok = null, learned = null;
+            for (String base : list) {
+                String r = probe(base);
+                if (r != null) { ok = base; learned = r; break; }
+            }
+            final String pick = ok, home = learned;
+            runOnUiThread(() -> {
+                if (my != tries || isFinishing()) return;
+                if (waitView != null) { root.removeView(waitView); waitView = null; }
+                if (home != null && !home.isEmpty()) prefs().edit().putString(KEY_HOME, home).apply();
+                if (pick == null) {
+                    if (!list.isEmpty()) server = list.get(list.size() - 1);
+                    showError("메인 맥에 연결하지 못했어요", "");
+                    return;
+                }
+                boolean moved = !pick.equals(server);
+                if (keep && !moved && errorView == null && web != null && web.getUrl() != null) return;
+                if (errorView != null) { root.removeView(errorView); errorView = null; }
+                server = pick;
+                openWeb(moved ? null : saved);
+            });
+        }).start();
+    }
+
     // ---------- 라포 웹 ----------
     void openWeb(Bundle saved) {
         if (web == null) {
@@ -220,7 +316,7 @@ public class MainActivity extends Activity {
             s.setSupportMultipleWindows(false);
             s.setJavaScriptCanOpenWindowsAutomatically(false);
             s.setMediaPlaybackRequiresUserGesture(true);
-            s.setUserAgentString(s.getUserAgentString() + " RappoAndroid/0.1");
+            s.setUserAgentString(s.getUserAgentString() + " RappoAndroid/0.2");
             CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
             cm.setAcceptThirdPartyCookies(web, false);
@@ -264,7 +360,7 @@ public class MainActivity extends Activity {
         box.setPadding(dp(28), dp(28), dp(28), dp(28));
         box.setClickable(true);
         box.addView(text(title, 20, FG, true));
-        TextView t = text(server + "\n\n· 메인 맥이 켜져 있고 메뉴바 Rappo › 다른 기기에서 접속 허용 이 켜져 있는지\n· 집 주소(192.168…)면 폰이 같은 와이파이에 있는지\n· 밖에서는 폰의 Tailscale 이 켜져 있는지 확인해 주세요."
+        TextView t = text(addrList() + "\n\n· 메인 맥이 켜져 있고 메뉴바 Rappo › 다른 기기에서 접속 허용 이 켜져 있는지\n· 집에서는 폰이 같은 와이파이에 있는지\n· 밖에서는 폰의 WireGuard·Tailscale 이 켜져 있는지 확인해 주세요."
                 + (detail.isEmpty() ? "" : "\n\n(" + detail + ")"), 14, MUTED, false);
         t.setPadding(0, dp(10), 0, dp(24));
         box.addView(t);
@@ -273,7 +369,7 @@ public class MainActivity extends Activity {
         retry.setAllCaps(false);
         retry.setTextColor(Color.WHITE);
         retry.setBackground(round(ACCENT, ACCENT, 10));
-        retry.setOnClickListener(v -> { root.removeView(errorView); errorView = null; web.loadUrl(server + "/"); });
+        retry.setOnClickListener(v -> connect(null));
         Button change = new Button(this);
         change.setText("주소 바꾸기");
         change.setAllCaps(false);
@@ -298,8 +394,7 @@ public class MainActivity extends Activity {
         if (code == KeyEvent.KEYCODE_BACK && setupView != null && web != null && server != null && prefs().getString(KEY_URL, null) != null) {
             root.removeView(setupView);                       // 주소 바꾸기에서 뒤로 = 원래 주소로
             setupView = null;
-            if (web.getParent() == null) root.addView(web);
-            web.loadUrl(server + "/");
+            connect(null);
             return true;
         }
         return super.onKeyDown(code, ev);
@@ -309,6 +404,12 @@ public class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         if (web != null) web.saveState(out);
+    }
+
+    @Override
+    protected void onRestart() {
+        super.onRestart();                                   // 집 ↔ 밖을 오가면 맞는 주소로 다시 붙는다
+        if (setupView == null && server != null) connect(null, true);
     }
 
     @Override

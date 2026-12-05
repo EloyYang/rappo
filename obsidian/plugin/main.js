@@ -2044,33 +2044,7 @@ class ContactDash {
     else this.donut(sb2, byc, spent);
   }
   // 분류별 도넛 (웹 라포 홈과 같은 색) — 누르면 소비 대시보드
-  donut(box, byc, total) {
-    const COL = { 생활: '#5ea2ff', 의료: '#4cd387', 사치: '#b78cff', 여가: '#ffb340', 사교: '#ff7eb6', 기타: '#8a8a93', 업무: '#3fd1c7' };
-    const wrap = box.createDiv({ cls: 'rd-donut-wrap' });
-    const NS = 'http://www.w3.org/2000/svg', R = 54, C = 2 * Math.PI * R, sum = byc.reduce((a, x) => a + x[1], 0) || 1;
-    const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('viewBox', '0 0 140 140'); svg.setAttribute('class', 'rd-donut');
-    const circ = (cls, color, dash, off) => { const c = document.createElementNS(NS, 'circle'); c.setAttribute('cx', 70); c.setAttribute('cy', 70); c.setAttribute('r', R); c.setAttribute('class', cls); if (color) c.setAttribute('stroke', color); if (dash) { c.setAttribute('stroke-dasharray', dash); c.setAttribute('stroke-dashoffset', off); } svg.append(c); return c; };
-    circ('rd-donut-bg');
-    let off = 0;
-    for (const [c, v] of byc) {
-      const len = v / sum * C, seg = circ('rd-donut-seg', COL[c] || '#8a8a93', `${Math.max(0, len - 1.5)} ${C}`, String(-off));
-      const t = document.createElementNS(NS, 'title'); t.textContent = `${catLabel(c)} ${won(v)} (${Math.round(v / sum * 100)}%)`; seg.append(t);
-      seg.addEventListener('click', () => this.openSpend());
-      off += len;
-    }
-    const tx = (y, txt, cls) => { const e = document.createElementNS(NS, 'text'); e.setAttribute('x', 70); e.setAttribute('y', y); e.setAttribute('class', cls); e.textContent = txt; svg.append(e); };
-    tx(64, '이번 달', 'rd-donut-l'); tx(84, won(total), 'rd-donut-v');
-    wrap.appendChild(svg);
-    const leg = wrap.createDiv({ cls: 'rd-donut-legend' });
-    for (const [c, v] of byc) {
-      const x = leg.createDiv({ cls: 'sp-cat rd-donut-row' });
-      x.onclick = () => this.openSpend();
-      const dot = x.createSpan({ cls: 'rd-dot' }); dot.style.background = COL[c] || '#8a8a93';
-      x.createSpan({ cls: 'rd-text', text: catLabel(c) });
-      x.createSpan({ cls: 'sp-amt', text: won(v) });
-      x.createSpan({ cls: 'rd-muted', text: `${Math.round(v / sum * 100)}%` });
-    }
-  }
+  donut(box, byc, total) { catDonut(box, byc, total, { label: '이번 달', onPick: () => this.openSpend() }); }
   async calendarCard(r, before) {
     const P = this.plugin, app = this.app;
     let data = null;
@@ -2660,6 +2634,36 @@ function askMemos(plugin, merchant, p, onSaved, focus) {
 }
 const won = (n) => `${n < 0 ? '-' : ''}${Math.abs(Math.round(n)).toLocaleString()}원`;
 
+// 분류별 도넛 (라포 앱과 같은 색) — 조각·분류를 누르면 onPick(분류), sel 이면 그 분류만 진하게·가운데에 그 금액
+const CAT_COL = { 생활: '#5ea2ff', 의료: '#4cd387', 사치: '#b78cff', 여가: '#ffb340', 사교: '#ff7eb6', 기타: '#8a8a93', 업무: '#3fd1c7' };
+function catDonut(box, byc, total, { label = '이번 달', sel = '', onPick } = {}) {
+  const wrap = box.createDiv({ cls: 'rd-donut-wrap' });
+  const NS = 'http://www.w3.org/2000/svg', R = 54, C = 2 * Math.PI * R, sum = byc.reduce((a, x) => a + x[1], 0) || 1;
+  const col = (c) => CAT_COL[c] || '#8a8a93';
+  const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('viewBox', '0 0 140 140'); svg.setAttribute('class', 'rd-donut');
+  const circ = (cls, color, dash, off) => { const c = document.createElementNS(NS, 'circle'); c.setAttribute('cx', 70); c.setAttribute('cy', 70); c.setAttribute('r', R); c.setAttribute('class', cls); if (color) c.setAttribute('stroke', color); if (dash) { c.setAttribute('stroke-dasharray', dash); c.setAttribute('stroke-dashoffset', off); } svg.append(c); return c; };
+  circ('rd-donut-bg');
+  let off = 0;
+  for (const [c, v] of byc) {
+    const len = v / sum * C, seg = circ('rd-donut-seg' + (sel && sel !== c ? ' is-dim' : ''), col(c), `${Math.max(0, len - 1.5)} ${C}`, String(-off));
+    const t = document.createElementNS(NS, 'title'); t.textContent = `${catLabel(c)} ${won(v)} (${Math.round(v / sum * 100)}%)`; seg.append(t);
+    if (onPick) seg.addEventListener('click', () => onPick(c));
+    off += len;
+  }
+  const hit = sel && byc.find(([c]) => c === sel);
+  const tx = (y, txt, cls) => { const e = document.createElementNS(NS, 'text'); e.setAttribute('x', 70); e.setAttribute('y', y); e.setAttribute('class', cls); e.textContent = txt; svg.append(e); };
+  tx(64, hit ? catLabel(sel) : label, 'rd-donut-l'); tx(84, won(hit ? hit[1] : total), 'rd-donut-v');
+  wrap.appendChild(svg);
+  const leg = wrap.createDiv({ cls: 'rd-donut-legend' });
+  for (const [c, v] of byc) {
+    const x = leg.createDiv({ cls: 'sp-cat rd-donut-row' + (sel === c ? ' is-on' : '') });
+    if (onPick) x.onclick = () => onPick(c);
+    x.createSpan({ cls: 'rd-dot' }).style.background = col(c);
+    x.createSpan({ cls: 'rd-text', text: catLabel(c) });
+    x.createSpan({ cls: 'sp-amt', text: won(v) });
+    x.createSpan({ cls: 'rd-muted', text: `${Math.round(v / sum * 100)}%` });
+  }
+}
 class Spend {
   constructor(plugin) { this.plugin = plugin; this.app = plugin.app; }
   get dir() { return `${BASE}/소비`; }
@@ -2835,15 +2839,7 @@ class SpendView {
     for (const p of cur) bycat.set(p.cat, (bycat.get(p.cat) || 0) + p.amount);
     const cats = [...bycat].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
     if (!cats.length) cb.createDiv({ cls: 'rd-empty', text: '이 달 결제가 없어요' });
-    const cmax = Math.max(1, ...cats.map(([, v]) => v));
-    for (const [c, v] of cats) {
-      const x = cb.createDiv({ cls: 'sp-cat' + (this.cat === c ? ' is-on' : '') });
-      x.onclick = () => { this.cat = this.cat === c ? '' : c; this.shown = 15; this.render(); };
-      const t = x.createDiv({ cls: 'sp-cat-top' });
-      t.createSpan({ text: catLabel(c) });
-      t.createSpan({ cls: 'rd-muted', text: `${won(v)} · ${Math.round(v / Math.max(1, total) * 100)}%` });
-      x.createDiv({ cls: 'sp-bar' }).createDiv({ cls: 'sp-fill' }).style.width = (v / cmax * 100) + '%';
-    }
+    else catDonut(cb, cats, cats.reduce((a, x) => a + x[1], 0), { label: isNow ? '이번 달' : `${m}월`, sel: this.cat, onPick: (c) => { this.cat = this.cat === c ? '' : c; this.shown = 15; this.render(); } });
 
     const row2 = r.createDiv({ cls: 'rd-row' });
     // 많이 쓴 곳
@@ -2871,6 +2867,9 @@ class SpendView {
       const t = x.createDiv({ cls: 'rd-text sp-what' });
       shopEl(t, P, p.merchant, () => this.render(), p);
       if (p.item && p.item !== '-') t.createSpan({ cls: 'rd-muted', text: ` · ${p.item}` });
+      { const pm = payMemoOf(P, p);   // 뭘 샀는지 메모: 있으면 글, 없으면 마우스 올릴 때 📝
+        const e = t.createSpan({ cls: pm ? 'sp-paymemo' : 'sp-paymemo-add', text: pm ? `📝 ${pm}` : '📝', attr: { 'aria-label': pm ? '메모 고치기' : '뭘 샀는지 메모' } });
+        e.onclick = (ev) => { ev.stopPropagation(); askMemos(P, p.merchant, p, () => this.render(), 'pay'); }; }
       // 같은 달 같은 금액 결제와 취소를 짝지어 보여 준다
       const md = (d) => d.slice(5).replace('-', '/');
       if (p.canceledBy) t.createSpan({ cls: 'sp-canceled', text: `취소됨 ${md(p.canceledBy.date)}`, attr: { 'aria-label': `${md(p.canceledBy.date)} ${p.canceledBy.time || ''}에 같은 금액이 취소됐어요` } });
@@ -2913,9 +2912,6 @@ class SpendView {
     const total = cur.reduce((s, p) => s + p.amount, 0);
     const cutMD = isNow ? today().slice(5) : '12-31';
     const lastSame = all.filter((p) => p.date.startsWith(`${y - 1}-`) && p.date.slice(5) <= cutMD).reduce((s, p) => s + p.amount, 0);
-      { const pm = payMemoOf(P, p);   // 뭘 샀는지 메모: 있으면 글, 없으면 마우스 올릴 때 📝
-        const e = t.createSpan({ cls: pm ? 'sp-paymemo' : 'sp-paymemo-add', text: pm ? `📝 ${pm}` : '📝', attr: { 'aria-label': pm ? '메모 고치기' : '뭘 샀는지 메모' } });
-        e.onclick = (ev) => { ev.stopPropagation(); askMemos(P, p.merchant, p, () => this.render(), 'pay'); }; }
     const months = isNow ? Number(today().slice(5, 7)) : 12;
     const byM = new Array(13).fill(0), cnt = new Array(13).fill(0);
     for (const p of cur) { const mm = Number(p.date.slice(5, 7)); byM[mm] += p.amount; if (p.amount > 0 && !p.canceledBy) cnt[mm]++; }
@@ -2961,19 +2957,12 @@ class SpendView {
       col.createDiv({ cls: 'sp-colbar' }).style.height = (byM[mm] > 0 ? Math.max(3, byM[mm] / max * 100) : 0) + '%';
       col.createDiv({ cls: 'sp-lab', text: `${mm}` });
     }
-    // 분류별 (한 해)
+    // 분류별 (한 해) — 누르면 그 분류만 진하게
     const cb = section(row1.createDiv({ cls: 'rd-col' }), '🗂 분류별');
     const bycat = new Map();
     for (const p of cur) bycat.set(p.cat, (bycat.get(p.cat) || 0) + p.amount);
     const cats = [...bycat].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
-    const cmax = Math.max(1, ...cats.map(([, v]) => v));
-    for (const [c, v] of cats) {
-      const x = cb.createDiv({ cls: 'sp-cat' });
-      const t = x.createDiv({ cls: 'sp-cat-top' });
-      t.createSpan({ text: catLabel(c) });
-      t.createSpan({ cls: 'rd-muted', text: `${won(v)} · ${Math.round(v / Math.max(1, total) * 100)}%` });
-      x.createDiv({ cls: 'sp-bar' }).createDiv({ cls: 'sp-fill' }).style.width = (v / cmax * 100) + '%';
-    }
+    catDonut(cb, cats, cats.reduce((a, x) => a + x[1], 0), { label: `${y}년`, sel: this.ycat, onPick: (c) => { this.ycat = this.ycat === c ? '' : c; this.render(); } });
     const row2 = r.createDiv({ cls: 'rd-row' });
     // 많이 쓴 곳 (한 해)
     const tb = section(row2.createDiv({ cls: 'rd-col' }), '🏪 많이 쓴 곳');
@@ -4196,6 +4185,8 @@ module.exports = class RappoSearch extends Plugin {
     this.addCommand({ id: 'meeting-stop', name: 'Rappo 회의 녹음 끝내기', checkCallback: (chk) => { if (!this.recorder.on) return false; if (!chk) this.recorder.stop(); return true; } });
     this.addRibbonIcon('mic', 'Rappo 회의 녹음', () => this.recorder.on ? this.recorder.stop() : new MeetingModal(this).open());
     this.addCommand({ id: 'task-add', name: 'Rappo 할 일 추가', callback: () => new TaskModal(this, null, (v) => this.tasks.add(v)).open() });
+    // 라포 앱 노치 패널의 '추가': obsidian://rappo-add?kind=note|project|task|meeting|attach&title=…&path=…
+    this.registerObsidianProtocolHandler('rappo-add', (p) => this.quickAdd(p).catch((e) => { console.error('Rappo 빠른 추가', e); new Notice('Rappo: 만들지 못했어요 — ' + (e.message || e)); }));
     // 옵시디언을 열면 하루 한 번, 3일 안에 챙길 날을 알림으로 (맥 알림용 upcoming.json 도 이때 새로 씀)
     this.app.workspace.onLayoutReady(() => setTimeout(() => this.dayNotice(), 8000));
     // 대시보드 이름: 통화기록 대시보드 → 라포 홈 (옵시디언이 링크도 함께 고친다)
@@ -4279,6 +4270,80 @@ module.exports = class RappoSearch extends Plugin {
       try { await plugins.disablePlugin(id); await plugins.enablePlugin(id); new Notice('Rappo 플러그인을 새 버전으로 다시 불러왔어요'); }
       catch (e) { console.error('Rappo 다시 불러오기', e); new Notice('Rappo 플러그인을 다시 불러오지 못했어요 — 설정 › 커뮤니티 플러그인에서 껐다 켜 주세요'); }
     }, 200);
+  }
+  // 노치 패널에서 온 빠른 추가 — 템플릿·폴더 규칙은 PARA 대시보드의 '+ 새 노트'·'+ 새 프로젝트'와 같다
+  async quickAdd(p) {
+    const kind = String(p.kind || 'note'), title = String(p.title || '').trim();
+    const app = this.app;
+    if (p.open) return this.quickOpen(p);
+    if (kind === 'task') {
+      if (!title) return;
+      const due = /^\d{4}-\d{2}-\d{2}$/.test(String(p.due || '')) ? String(p.due) : '';
+      const time = due && /^\d{2}:\d{2}$/.test(String(p.time || '')) ? String(p.time) : '';
+      await this.tasks.add({ text: title, prio: '보통', due, time });
+      new Notice('✅ 할 일에 넣었어요: ' + title + (due ? ` · 📅 ${due}${time ? ' ' + time : ''}` : ''));
+      return;
+    }
+    if (kind === 'meeting') {
+      if (this.recorder.on) { new Notice('이미 회의를 녹음하고 있어요'); return; }
+      // 노치에서 고른 프로젝트·영역에 연결 (폴더 이름 = 그 노트 이름)
+      const name = String(p.place || '').split('/').pop();
+      const target = name ? paraTargets(app).find((t) => t.name === name) || null : null;
+      await this.recorder.start(title || '회의', target);
+      return;
+    }
+    if (kind === 'attach') {
+      const src = String(p.path || '');
+      if (!src) return;
+      const fs = require('fs'), path = require('path');
+      const name = path.basename(src), stem = safeName(name.replace(/\.[^.]+$/, '')) || '첨부';
+      await ensureFolder(app, '0. Inbox');
+      let note = `0. Inbox/${stem}.md`, n = 2;
+      while (app.vault.getAbstractFileByPath(note)) note = `0. Inbox/${stem} (${n++}).md`;
+      const dest = await app.fileManager.getAvailablePathForAttachment(name, note);
+      await app.vault.createBinary(dest, fs.readFileSync(src));
+      const f = await app.vault.create(note, `---\ntype: note\nstatus: 시작 전\narea: []\nproject: []\ncreated: ${today()}\n---\n![[${dest.split('/').pop()}]]\n`);
+      await app.workspace.getLeaf(false).openFile(f);
+      return;
+    }
+    const safe = safeName(title) || (kind === 'project' ? '새 프로젝트' : '새 노트');
+    const tplPath = kind === 'project' ? '_Templates/프로젝트.md' : '_Templates/노트.md';
+    const tpl = app.vault.getAbstractFileByPath(tplPath);
+    const m = window.moment;
+    let body = tpl instanceof TFile ? await app.vault.read(tpl) : '';
+    body = body.replace(/\{\{date(:[^}]*)?\}\}/g, (x, f) => m().format(f ? f.slice(1) : 'YYYY-MM-DD'))
+      .replace(/\{\{title\}\}/g, safe).replace(/\{\{time\}\}/g, m().format('HH:mm'));
+    if (!body) body = `---\ntype: ${kind}\ncreated: ${today()}\n---\n`;
+    // 노트 저장할 곳: 노치에서 고른 프로젝트·영역 폴더 (그 안에 넣고 project/area 로 이어 둔다)
+    const place = String(p.place || '').replace(/^\/+|\/+$/g, '');
+    const placeOk = kind === 'note' && /^(1\. Projects|2\. Areas)\/[^/]+$/.test(place) && !place.includes('..');
+    const folder = kind === 'project' ? `1. Projects/${safe}` : (placeOk ? place : '0. Inbox');
+    let path = `${folder}/${safe}.md`, n = 2;
+    if (kind !== 'project') while (app.vault.getAbstractFileByPath(path)) path = `${folder}/${safe} (${n++}).md`;
+    else if (app.vault.getAbstractFileByPath(path)) { new Notice('같은 이름의 프로젝트가 이미 있어요: ' + safe); return; }
+    await ensureFolder(app, folder);
+    const f = await app.vault.create(path, body);
+    // 노치에서 만든 새 노트: 상태는 '시작 전', 고른 프로젝트·영역에 연결
+    if (kind === 'note') {
+      try {
+        await app.fileManager.processFrontMatter(f, (fm) => {
+          fm.status = '시작 전';
+          if (placeOk) fm[place.startsWith('1.') ? 'project' : 'area'] = [`[[${place.split('/').pop()}]]`];
+        });
+      } catch (e) { console.warn('Rappo: 새 노트 정보', e); }
+    }
+    await app.workspace.getLeaf(false).openFile(f);
+  }
+  // 노치 '최근 만든 것'을 눌렀을 때: 그 노트(가장 최근 것)를 연다
+  async quickOpen(p) {
+    const app = this.app, kind = String(p.kind || 'note'), title = String(p.title || '').trim();
+    if (kind === 'task') { const f = this.tasks.file(); if (f) await app.workspace.getLeaf(false).openFile(f); return; }
+    const want = safeName(title);
+    if (!want) return;
+    const hits = app.vault.getMarkdownFiles().filter((f) => f.basename === want || f.basename.startsWith(want + ' (') || (kind === 'meeting' && f.basename.includes(want)));
+    hits.sort((a, b) => b.stat.ctime - a.stat.ctime);
+    if (hits[0]) await app.workspace.getLeaf(false).openFile(hits[0]);
+    else new Notice('노트를 찾지 못했어요: ' + title);
   }
   // 다른 플러그인(PARA 대시보드 등)에서 부르는 회의 버튼: 녹음 중이면 끝내고, 아니면 새 회의
   openMeeting(target) { if (this.recorder.on) this.recorder.stop(); else new MeetingModal(this, target || null).open(); }
