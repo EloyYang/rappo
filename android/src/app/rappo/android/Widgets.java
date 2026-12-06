@@ -134,28 +134,52 @@ public final class Widgets {
                 }
             }
             PendingResult pr = goAsync();
+            final String k = kind();
+            // 받는 일은 따로: 안드로이드는 위젯 새로 고침이 10초를 넘기면 '응답 없음'을 띄우니, 8초가 지나면
+            // 마지막 내용으로 먼저 마치고, 늦게라도 받으면 그때 위젯을 바꾼다.
+            final Object lock = new Object();
+            final boolean[] shown = {false};
             new Thread(() -> {
                 JSONObject data = null;
                 String err = null;
                 try {
-                    data = fetch(c, kind());
-                    wp(c).edit().putString("cache_" + kind(), data.toString()).putLong("at_" + kind(), System.currentTimeMillis()).apply();
+                    data = fetch(c, k);
+                    wp(c).edit().putString("cache_" + k, data.toString()).putLong("at_" + k, System.currentTimeMillis()).apply();
                 } catch (Net.Fail f) {
                     err = f.getMessage();
                 } catch (Exception e) {
                     err = "연결 안 됨";
                 }
-                if (data == null) {
-                    try { data = new JSONObject(wp(c).getString("cache_" + kind(), "{}")); } catch (Exception e) { data = new JSONObject(); }
+                boolean late;
+                synchronized (lock) { late = shown[0]; shown[0] = true; lock.notifyAll(); }
+                if (late && data == null) return;            // 늦은 데다 못 받음: 이미 마지막 내용을 보이고 있다
+                show(c, m, ids, k, data, err);
+                if (!late) pr.finish();
+            }, "rappo-widget-" + k).start();
+            new Thread(() -> {
+                synchronized (lock) {
+                    long until = System.currentTimeMillis() + 8000;
+                    while (!shown[0] && System.currentTimeMillis() < until) {
+                        try { lock.wait(Math.max(1, until - System.currentTimeMillis())); } catch (InterruptedException e) { break; }
+                    }
+                    if (shown[0]) return;
+                    shown[0] = true;
                 }
-                if (kind().equals("mac")) wp(c).edit().remove("macRetryAt").apply();
-                for (int id : ids) {
-                    try { m.updateAppWidget(id, Render.build(c, kind(), id, data, err)); } catch (Exception ignored) { }
-                }
-                if (Build.VERSION.SDK_INT < 31 && (kind().equals("today") || kind().equals("para")))
-                    m.notifyAppWidgetViewDataChanged(ids, R.id.list);
+                show(c, m, ids, k, null, "응답이 늦어요");
                 pr.finish();
-            }).start();
+            }, "rappo-widget-wait").start();
+        }
+
+        void show(Context c, AppWidgetManager m, int[] ids, String k, JSONObject data, String err) {
+            if (data == null) {
+                try { data = new JSONObject(wp(c).getString("cache_" + k, "{}")); } catch (Exception e) { data = new JSONObject(); }
+            }
+            if (k.equals("mac")) wp(c).edit().remove("macRetryAt").apply();
+            for (int id : ids) {
+                try { m.updateAppWidget(id, Render.build(c, k, id, data, err)); } catch (Exception ignored) { }
+            }
+            if (Build.VERSION.SDK_INT < 31 && (k.equals("today") || k.equals("para")))
+                m.notifyAppWidgetViewDataChanged(ids, R.id.list);
         }
     }
 

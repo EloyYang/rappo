@@ -22,13 +22,48 @@ function h(tag, attrs, ...kids) {
   for (const c of kids.flat(Infinity)) if (c !== null && c !== undefined && c !== false) e.append(c.nodeType ? c : String(c));
   return e;
 }
-async function api(path, opt = {}) {
+async function rawApi(path, opt = {}) {
   const r = await fetch(path, { ...opt, headers: { 'Content-Type': 'application/json', 'X-Rappo': '1' },
     body: opt.body ? JSON.stringify(opt.body) : undefined, credentials: 'same-origin' });
   const j = await r.json().catch(() => ({}));
-  if (r.status === 401 && !/\/api\/(login|setup)$/.test(path)) { await start(); throw new Error('login'); }
+  if (r.status === 401 && !/\/api\/(login|setup)$/.test(path)) { snapClear(); snapFirst = false; await start(); throw new Error('login'); }
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
+}
+// ---------- 열자마자 보이기 (폰 앱만): 마지막에 받은 화면 데이터를 이 앱 안에 기억해 두었다가 ----------
+// 열 때 그걸로 먼저 그리고(오른쪽 위 '최신화 중'), 새것이 오면 바뀐 경우에만 다시 그린다. 로그아웃·로그인 풀림이면 지운다.
+const SNAP = /RappoAndroid\//.test(navigator.userAgent);
+const SNAP_RE = /^\/api\/(home|tasks|para|favorites|contacts|spend|calendar|mail)(\?.*)?$/;
+let snapFirst = SNAP, snapWait = [];
+const snapFresh = new Map();
+const snapKey = (p) => 'rappo-snap:' + (me.user || '') + ':' + p;
+function snapGet(p) { try { const v = localStorage.getItem(snapKey(p)); return v ? JSON.parse(v) : null; } catch (e) { return null; } }
+function snapPut(p, j) { try { localStorage.setItem(snapKey(p), JSON.stringify(j)); } catch (e) { /* 가득 참 · 사생활 모드 */ } }
+function snapClear() { try { for (const k of Object.keys(localStorage)) if (k.startsWith('rappo-snap:')) localStorage.removeItem(k); } catch (e) { /* */ } }
+async function api(path, opt = {}) {
+  const get = !opt.method || opt.method === 'GET';
+  if (!SNAP || !get || !SNAP_RE.test(path)) return rawApi(path, opt);
+  const old = snapFirst ? snapGet(path) : null;
+  if (snapFresh.has(path)) {
+    if (old) return old;                                                       // 같은 첫 화면에서 또 부름
+    return snapFresh.get(path);                                                // 먼저 그린 뒤 받아 둔 새것 (다시 그리기가 끝나면 비움)
+  }
+  const live = rawApi(path, opt).then((j) => { snapPut(path, j); return j; });
+  if (!old) return live;
+  live.catch(() => {});
+  snapFresh.set(path, live);
+  snapWait.push(live.then((j) => JSON.stringify(j) !== JSON.stringify(old), () => false));
+  return old;
+}
+/** 먼저 그린 화면을 새 데이터로: 바뀐 게 있으면 (편집 중이 아니면) 다시 그린다 */
+async function snapSettle() {
+  if (!snapFirst) return;
+  snapFirst = false;
+  const w = snapWait; snapWait = [];
+  const changed = (await Promise.all(w)).some(Boolean);
+  document.querySelectorAll('.sync-tag').forEach((e) => e.remove());
+  if (changed && !busyNow()) { cache.host = null; await keepScroll(render); }
+  snapFresh.clear();
 }
 function toast(t) { const e = h('div', { cls: 'toast' }, t); document.body.append(e); setTimeout(() => e.remove(), 2200); }
 
@@ -146,7 +181,7 @@ function sideNav() {
       h('div', { cls: 'host' }, `${cache.host || '메인 맥'} 에 연결됨`),
       h('div', { cls: 'me' }, avatar(me.user || '?'), h('span', { cls: 'who' }, me.user || ''),
         h('button', { cls: 'icon-btn', title: '내 계정', 'aria-label': '내 계정', onclick: go('account') }, icon('gear', 14)),
-        h('button', { cls: 'icon-btn', title: '로그아웃', 'aria-label': '로그아웃', onclick: async () => { await api('/api/logout', { method: 'POST' }); await start(); } }, icon('logout', 14)))));
+        h('button', { cls: 'icon-btn', title: '로그아웃', 'aria-label': '로그아웃', onclick: async () => { await api('/api/logout', { method: 'POST' }); snapClear(); await start(); } }, icon('logout', 14)))));
 }
 async function toggleFav(path, on) {
   const r = await api('/api/favorites', { method: 'POST', body: { path, on } });
@@ -167,6 +202,7 @@ function shell(content) {
     me.offline ? h('button', { cls: 'offline-tag', title: '오프라인 · 이 기기의 동기화 폴더로 열었어요',
       onclick: () => toast('오프라인 · 이 기기의 동기화 폴더로 열었어요. 고친 내용은 NAS 가 메인 맥에 맞춰 줘요. 정리·AI 는 메인 맥이 켜지면 돼요') },
       h('span', { cls: 'dot' }), '오프라인') : null,
+    snapFirst ? h('span', { cls: 'sync-tag', title: '마지막에 본 내용이에요 · 새 내용을 받는 중' }, '최신화 중') : null,
     appSettings() ? h('button', { cls: 'icon-btn app-set', title: '앱 설정 (주소 · 오프라인)', 'aria-label': '앱 설정', onclick: () => { location.href = 'rappo://settings'; } }, icon('gear', 17)) : null);
   return h('div', { cls: 'shell' + (aiOpen ? ' ai-open' : '') }, side, h('main', { cls: 'main' }, top, ...content), aiPanel());
 }
@@ -1514,15 +1550,22 @@ async function liveTick() {
   let v = '';
   try { v = (await api('/api/stamp')).v; } catch (e) { return; }
   if (!liveStamp) { liveStamp = v; return; }
-  if (v === liveStamp) return;
-  const a = document.activeElement;
-  const busy = cache.curNote || !LIVE_PAGES.has(page) || document.querySelector('.pal-bg, .pop, .suggest:not(:empty)')
-    || (a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable));
-  if (busy) return;                   // liveStamp 를 그대로 둬서 다음 차례에 다시 시도
+  if (v === liveStamp && !liveAgain) return;
+  if (busyNow()) return;              // liveStamp 를 그대로 둬서 다음 차례에 다시 시도
+  liveAgain = v !== liveStamp;        // 서버가 새로 읽는 중이면 먼저 본 것을 줄 수 있어 한 번 더
   liveStamp = v;
-  const sc = document.scrollingElement, main = document.querySelector('.main'), y = sc.scrollTop, my = main ? main.scrollTop : 0;
   cache.host = null;                  // 배지(남은 할 일 · 메일 수)도 새로
-  await render();
+  await keepScroll(render);
+}
+let liveAgain = false;
+function busyNow() {
+  const a = document.activeElement;
+  return !!(cache.curNote || !LIVE_PAGES.has(page) || document.querySelector('.pal-bg, .pop, .suggest:not(:empty)')
+    || (a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)));
+}
+async function keepScroll(fn) {
+  const sc = document.scrollingElement, main = document.querySelector('.main'), y = sc.scrollTop, my = main ? main.scrollTop : 0;
+  await fn();
   sc.scrollTop = y;
   const m2 = document.querySelector('.main'); if (m2) m2.scrollTop = my;
 }
@@ -1556,7 +1599,8 @@ async function start() {
   if (me.admin && !NAV.some((x) => x[0] === 'mac')) NAV.push(['mac', 'gear', '맥 관리', 'c-orange']);   // 관리자만
   const v = viewFromHash(); if (v) page = v;
   const path = noteFromHash();
-  if (path) { await render(); return openNote(path); }
-  render();
+  if (path) { await render(); snapSettle(); return openNote(path); }
+  await render();
+  snapSettle();
 }
 start();

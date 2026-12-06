@@ -286,6 +286,7 @@ input[type=checkbox]:checked::after { content: "✓"; color: #fff; font-size: 11
 .offline-tag { display: inline-flex; align-items: center; gap: 5px; padding: 4px 6px; border: 0; background: none; color: var(--mu); font-size: 11px; white-space: nowrap; }
 .app-set { color: var(--mu); }
 .offline-tag .dot { width: 6px; height: 6px; border-radius: 50%; background: #c9853a; }
+.sync-tag { align-self: center; padding: 4px 6px; color: var(--mu); font-size: 11px; white-space: nowrap; opacity: .8; }
 
 .search-wrap { display: flex; align-items: center; gap: 10px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--soft); color: var(--mu); }
 .search-wrap:focus-within { border-color: var(--line2); background: var(--hover); }

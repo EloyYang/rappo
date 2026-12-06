@@ -956,14 +956,40 @@ def offered_to(mac_id: str) -> bool:
 
 
 _STAMP = {"t": 0.0, "v": ""}
+_STAMP_LOCK = threading.Lock()
 
 
-def data_stamp() -> str:
+def data_stamp(wait: bool = True) -> str:
     """바로 반영용 표시: 볼트 노트(개수·가장 늦은 수정 시각)와 Rappo 앱·플러그인이 쓰는 JSON 의 수정 시각.
-    화면이 30초마다 물어보고, 바뀌었으면 다시 그린다. 5초 동안은 같은 값을 돌려준다(여러 기기가 물어도 가볍게)."""
+    화면이 30초마다 물어보고, 바뀌었으면 다시 그린다. 20초 동안은 같은 값을 돌려준다(여러 기기가 물어도 가볍게).
+    wait=False: 오래됐으면 뒤에서 새로 재고 지금은 아는 값을 바로 (볼트 훑기를 기다리지 않게)."""
     now = time.time()
     if now - _STAMP["t"] < 20:          # 볼트 전체를 훑으니(NAS) 20초 동안은 같은 값
         return _STAMP["v"]
+    if not _STAMP_LOCK.acquire(blocking=False):          # 다른 요청이 재는 중 — 겹쳐 훑지 않는다
+        if _STAMP["v"] or not wait:
+            return _STAMP["v"]
+        with _STAMP_LOCK:
+            return _STAMP["v"]
+    if not wait and _STAMP["v"]:
+        threading.Thread(target=_stamp_bg, daemon=True).start()
+        return _STAMP["v"]
+    try:
+        return _stamp_now(now)
+    finally:
+        _STAMP_LOCK.release()
+
+
+def _stamp_bg():
+    try:
+        _stamp_now(time.time())
+    except Exception:
+        pass
+    finally:
+        _STAMP_LOCK.release()
+
+
+def _stamp_now(now: float) -> str:
     n, latest = 0, 0.0
     for p, _ in vault_notes():
         try:
@@ -981,6 +1007,48 @@ def data_stamp() -> str:
     v = hashlib.sha1(f"{n}:{latest:.3f}:{'/'.join(js)}".encode()).hexdigest()[:12]
     _STAMP.update(t=now, v=v)
     return v
+
+
+# ---------- 기억해 둔 화면 데이터 (홈 · PARA · 할 일) ----------
+# 여러 기기·위젯이 한꺼번에 물어도 볼트는 한 번만 읽는다. 볼트가 밖에서 바뀌었으면 기억한 것을 먼저 주고
+# 뒤에서 한 번 새로 읽는다(화면은 다음 차례에 새것을 받음). 이 서버로 쓴 직후에는 새로 읽어서 준다.
+_MEMO: dict = {}
+_MEMO_LOCKS: dict = {}
+_MEMO_GEN = {"n": 0}            # 이 서버로 쓸 때마다 +1
+
+
+def memo_dirty():
+    _MEMO_GEN["n"] += 1
+    _STAMP["t"] = 0.0
+
+
+def memo(name: str, fn):
+    lk = _MEMO_LOCKS.setdefault(name, threading.Lock())
+    key = (data_stamp(wait=False), date.today().isoformat(), _MEMO_GEN["n"])
+    m = _MEMO.get(name)
+    if m and m[0] == key:
+        return m[1]
+    if m and m[0][1:] == key[1:]:          # 밖에서 바뀜: 새로 읽기는 뒤에서 한 번만, 1.5초 안에 끝나면 새것을 · 아니면 있는 것을 먼저
+        if lk.acquire(blocking=False):
+            done = threading.Event()
+            def bg():
+                try:
+                    _MEMO[name] = (key, fn())
+                except Exception:
+                    pass
+                finally:
+                    lk.release()
+                    done.set()
+            threading.Thread(target=bg, daemon=True).start()
+            done.wait(1.5)
+        return _MEMO[name][1]
+    with lk:                                 # 처음 · 날짜가 바뀜 · 쓴 직후: 새로 읽어서 (같이 기다린 요청은 그 결과를)
+        m = _MEMO.get(name)
+        if m and m[0] == key:
+            return m[1]
+        v = fn()
+        _MEMO[name] = (key, v)
+        return v
 
 
 PARA_KIND = {"project": "project", "area": "area", "resource": "resource", "note": "pnote", "archive": "archive"}
@@ -2365,15 +2433,15 @@ class H(BaseHTTPRequestHandler):
         q = parse_qs(u.query)
         try:
             if u.path == "/api/home":
-                return self.json(home())
+                return self.json(memo("home", home))
             if u.path == "/api/mac":
                 if not is_admin(self.user()):
                     return self.json({"error": "관리자만 볼 수 있어요"}, 403)
                 return self.json(mac_status())
             if u.path == "/api/stamp":
-                return self.json({"v": data_stamp()})
+                return self.json({"v": data_stamp(wait=False) or data_stamp()})
             if u.path == "/api/tasks":
-                return self.json({"items": tasks_with_notes()})
+                return self.json({"items": memo("tasks", tasks_with_notes)})
             if u.path == "/api/mail":
                 return self.json(mails())
             if u.path == "/api/search":
@@ -2405,7 +2473,7 @@ class H(BaseHTTPRequestHandler):
                 return self.json({"areas": sorted(i["name"] for i in its if i["type"] == "area" and not i["path"].startswith("4. Archive/")),
                                   "projects": sorted(i["name"] for i in its if i["type"] == "project" and not i["path"].startswith("4. Archive/"))})
             if u.path == "/api/para":
-                return self.json(para())
+                return self.json(memo("para", para))
             if u.path == "/api/contacts":
                 return self.json(contacts())
             if u.path == "/api/contacts/all":
@@ -2419,6 +2487,12 @@ class H(BaseHTTPRequestHandler):
         self.json({"error": "not found"}, 404)
 
     def do_POST(self):
+        try:
+            self.post()
+        finally:
+            memo_dirty()                 # 이 서버로 쓴 것은 다음 화면에 바로
+
+    def post(self):
         if not self.gate():
             return
         u = urlparse(self.path)
@@ -2684,8 +2758,10 @@ def warm_loop():
         try:
             v = data_stamp()
             if v != last:
-                home()
-                para()
+                # 미리 읽어 기억해 둔다 (다음 요청은 바로) — 바뀐 게 있으면 뒤에서 새로 읽기가 시작된다
+                memo("home", home)
+                memo("para", para)
+                memo("tasks", tasks_with_notes)
                 last = v
         except Exception:
             pass
