@@ -725,7 +725,7 @@ def main():
         return
 
     root = ensure_dir(a.vault / BASE_DIR)  # 실제 이름으로 — 그 아래 할 일.md·메일·카톡도 막히지 않게 (NAS 한글 형식 차이)
-    cdir, call_dir = root / "연락처", root / "통화"
+    cdir, call_dir = real(root / "연락처"), real(root / "통화")
     cdir, call_dir = ensure_dir(cdir), ensure_dir(call_dir)  # 실제 이름으로 (NAS 한글 형식 차이)
     use_shared_task_state(root)
     if a.enroll:

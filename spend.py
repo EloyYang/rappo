@@ -12,7 +12,7 @@ import re
 import sys
 from datetime import datetime
 from pathlib import Path
-from vaultfs import ensure_dir
+from vaultfs import ensure_dir, real
 
 # 분류: 생활 · 의료 · 사치 · 여가 · 사교 (모르면 기타). 옵시디언 소비 화면에서 건별·가게별로 바꿀 수 있다.
 CATS = [
@@ -106,7 +106,7 @@ def save(root: Path, pays: list[dict]) -> int:
             continue
         f.write_text(text.rstrip("\n") + "\n" + "\n".join(_line(p) for p in new) + "\n", encoding="utf-8")
         added += len(new)
-    dash = d / "소비 대시보드.md"
+    dash = real(d / "소비 대시보드.md")
     if not dash.exists():
         dash.write_text("---\ncssclasses:\n  - pd-wide\n  - rappo-dash\ntags: [대시보드]\n---\n```소비\n```\n", encoding="utf-8")
     return added

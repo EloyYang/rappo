@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 import tasks
-from vaultfs import ensure_dir
+from vaultfs import ensure_dir, real
 
 AUDIO = {".webm", ".m4a", ".mp4", ".mp3", ".wav", ".ogg", ".aac"}
 CHUNK = 5000
@@ -150,7 +150,7 @@ def _write(note: Path, fm_text: str, title: str, mins: str, segs, dur: int, audi
 
 
 def run(vault: Path, root: Path, state_path: Path, no_ai: bool = False) -> int:
-    rec = root / "회의" / "녹음"
+    rec = real(root / "회의" / "녹음")
     if not rec.is_dir() or no_ai:   # AI 를 미뤄 둔 때(정해진 시간에 몰아서)는 회의도 그때 함께
         return 0
     st = tasks.load_state(state_path)
@@ -173,7 +173,7 @@ def run(vault: Path, root: Path, state_path: Path, no_ai: bool = False) -> int:
             title = R.read_fm(note).get("title") or note.stem
         else:
             title = (m.group(4) if m and m.group(4) else "회의").strip()
-            note = root / "회의" / f"{p.stem}.md"
+            note = real(root / "회의" / f"{p.stem}.md")
             fm_text = ("---\ntype: note\nstatus: 메모용\narea: []\nproject: []\n"
                        f"created: {when:%Y-%m-%d}\nmeeting_audio: {R.q(p.name)}\ntags: [회의록]\n---\n")
         print(f"  ● {p.name} → {note.name}", flush=True)

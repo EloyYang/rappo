@@ -209,7 +209,7 @@ def drop_stale(kdir: Path, titles: dict[str, str], trash: Path):
         key = read_fm(note).get("chat_key") or (stem if AUTO_RE.match(stem) else "")
         if not key or key not in titles or safe(titles[key]) == stem:
             continue
-        dest = trash / "카톡 이전 방 이름"
+        dest = real(trash / "카톡 이전 방 이름")
         dest = ensure_dir(dest)
         for src in (kdir / note.stem, note):
             if src.exists():
@@ -307,7 +307,8 @@ def refresh_contact_kakao(contact: Path, rooms: list[dict], names: dict[str, Pat
 
 
 def run(src: Path, root: Path, me_names: list[str], from_db: bool = False, min_msgs: int = 1):
-    cdir, kdir, store = root / "연락처", root / "카톡", root / ".kakao"
+    # 디스크에 있는 이름으로 — 아니면 목록은 나와도 파일이 안 열림 (NAS 한글 NFC/NFD)
+    cdir, kdir, store = real(root / "연락처"), real(root / "카톡"), real(root / ".kakao")
     if not src.exists():
         src.mkdir(parents=True, exist_ok=True)
     files = sorted(p for p in src.rglob("*") if p.suffix.lower() in (".txt", ".csv", ".zip") and not p.name.startswith("."))

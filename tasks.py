@@ -444,7 +444,8 @@ def _safe_name(s: str) -> str:
 
 def _contact_link(root: Path, who: str) -> str:
     """연락처 노트(이름 또는 번호)가 있으면 [[연락처|이름]] — 그 사람 연락처 노트의 라포 칸에 이 할 일이 함께 보인다."""
-    cdir = root / "연락처"
+    from vaultfs import real
+    cdir = real(root / "연락처")
     if cdir.is_dir():
         for p in cdir.glob("*.md"):
             if p.stem == who or re.search(rf'^name:\s*"?{re.escape(who)}"?\s*$', _fm_text(p), re.M):
@@ -524,7 +525,8 @@ def _new_para(vault: Path, kind: str, name: str) -> str:
     folder = ensure_dir(folder)
     f = folder / f"{name}.md"
     if not f.exists():
-        tpl = vault / "_Templates" / ("프로젝트.md" if kind == "project" else "영역.md")
+        from vaultfs import real
+        tpl = real(vault / "_Templates" / ("프로젝트.md" if kind == "project" else "영역.md"))
         body = tpl.read_text(encoding="utf-8") if tpl.exists() else \
             f"---\ntype: {kind}\nstatus: {'시작 안 함' if kind == 'project' else '영역'}\ncreated: {{{{date}}}}\n---\n"
         body = re.sub(r"\{\{date(:[^}]*)?\}\}", datetime.now().strftime("%Y-%m-%d"), body).replace("{{title}}", name)
@@ -755,7 +757,8 @@ CTX_MSGS = 8   # 새 메시지 앞에 흐름 이해용으로 붙이는 이미 �
 def from_kakao(root: Path, state_path: Path, limit: int = MAX_KAKAO_CHUNKS) -> int:
     """카톡 할 일: 이미 본 메시지는 다시 뽑지 않고, 새로 쌓인 메시지에서만 할 일·약속을 찾는다.
     (앞 메시지 몇 개는 흐름을 알 수 있게 '참고용'으로만 함께 보낸다)"""
-    kdir = root / "카톡"
+    from vaultfs import real
+    kdir = real(root / "카톡")
     if not kdir.is_dir():
         return 0
     st = load_state(state_path)
