@@ -38,6 +38,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
+from vaultfs import real
+
 HERE = Path(__file__).resolve().parent
 VAULT = Path(os.path.expanduser(os.environ.get("RAPPO_VAULT", ""))).resolve() if os.environ.get("RAPPO_VAULT") else None
 BASE = os.environ.get("RAPPO_BASE", "").strip() or "2. Areas/통화기록"
@@ -242,11 +244,16 @@ LOCK = threading.Lock()
 
 
 def root() -> Path:
-    return VAULT / BASE
+    return real(VAULT / BASE)          # 디스크에 있는 이름으로 (NAS 가 한글 NFC/NFD 를 다르게 볼 때)
+
+
+def vp(*parts: str) -> Path:
+    """통화기록 폴더 아래 경로 — 이름은 디스크에 실제로 있는 것으로."""
+    return real(root().joinpath(*parts))
 
 
 def tasks_path() -> Path:
-    return root() / "할 일.md"
+    return vp("할 일.md")
 
 
 def parse_task(raw: str, line: int) -> dict | None:
@@ -404,7 +411,7 @@ def mails() -> dict:
     items = [_mail(m) for m in d.get("items", []) if m.get("id") not in done]
     recent = [_mail(m) for m in d.get("recent", [])]
     ids = {x["id"] for x in items}
-    cdir = root() / "연락처"
+    cdir = vp("연락처")
     people = set()
     for p in (cdir.glob("*.md") if cdir.exists() else []):
         nm = str(frontmatter(p)[0].get("name") or "").strip()
@@ -651,7 +658,7 @@ def recent(n: int = 8) -> list[dict]:
 
 def conv_summary(path: str) -> dict:
     """로컬 AI 로 최근 대화 요약 (파일이 그대로면 저장해 둔 것)."""
-    p = (root() / path).resolve()
+    p = real(root() / path).resolve()
     if root().resolve() not in p.parents or p.suffix != ".md" or not p.exists():
         raise KeyError(path)
     key = f"{path}|{p.stat().st_mtime:.0f}"
@@ -1058,7 +1065,7 @@ def contacts_all(kind: str) -> dict:
     """연락 대시보드 '전체 보기': 통화 전부 · 카톡방 전부 (요약은 노트에 적힌 것만 — AI 를 부르지 않음)."""
     if kind == "calls":
         out = []
-        cdir = root() / "통화"
+        cdir = vp("통화")
         for p in (cdir.glob("*.md") if cdir.exists() else []):
             info = note_info(p)
             fm, _ = frontmatter(p)
@@ -1068,7 +1075,7 @@ def contacts_all(kind: str) -> dict:
         out.sort(key=lambda x: x["when"], reverse=True)
         return {"items": out}
     if kind == "rooms":
-        kdir, out = root() / "카톡", []
+        kdir, out = vp("카톡"), []
         for d in (kdir.iterdir() if kdir.exists() else []):
             ms = sorted(d.glob("*.md")) if d.is_dir() else []
             if ms:
@@ -1081,7 +1088,7 @@ def contacts_all(kind: str) -> dict:
 def contacts() -> dict:
     """연락 대시보드: 연락처 노트(통화 수·마지막 통화·카톡) + 최근 연락 순."""
     out = []
-    cdir = root() / "연락처"
+    cdir = vp("연락처")
     for p in (cdir.glob("*.md") if cdir.exists() else []):
         fm, _ = frontmatter(p)
         name = str(fm.get("name") or "").strip()
@@ -1093,7 +1100,7 @@ def contacts() -> dict:
                     "lastCall": lc, "lastKakao": lk, "last": max(lc, lk), "memo": str(fm.get("memo") or "")[:80]})
     out.sort(key=lambda c: c["last"], reverse=True)
     # 연락처 노트가 없는 카톡방도 (최근 대화 순)
-    kdir = root() / "카톡"
+    kdir = vp("카톡")
     rooms = []
     for d in (kdir.iterdir() if kdir.exists() else []):
         if d.is_dir():
@@ -1104,7 +1111,7 @@ def contacts() -> dict:
     td = date.today()
     wk = (td - timedelta(days=7)).isoformat()
     calls = []
-    cdir2 = root() / "통화"
+    cdir2 = vp("통화")
     for p in (cdir2.glob("*.md") if cdir2.exists() else []):
         calls.append((p, note_info(p)))
     calls.sort(key=lambda x: x[1]["when"], reverse=True)
@@ -1193,7 +1200,7 @@ def safe_name(s: str) -> str:
 def vault_file(rel: str, must_exist: bool = True) -> Path:
     """볼트 안 .md 파일만 (숨김·밑줄 폴더, 볼트 밖은 안 됨)."""
     rel = rel[6:] if rel.startswith("vault:") else rel
-    p = (VAULT / rel).resolve()
+    p = real(VAULT / rel).resolve()
     if VAULT.resolve() not in p.parents or p.suffix != ".md":
         raise PermissionError(rel)
     parts = p.relative_to(VAULT.resolve()).parts
@@ -1276,7 +1283,7 @@ def new_item(d: dict) -> dict:
             p, n = vault_file(f"{folder}/{name}.md", must_exist=False), n + 1
     if p.exists():
         raise ValueError(f"같은 이름이 이미 있어요: {folder}/{name}.md")
-    tpl = VAULT / "_Templates" / {"project": "프로젝트.md", "area": "영역.md"}.get(kind, "노트.md")
+    tpl = real(VAULT / "_Templates" / {"project": "프로젝트.md", "area": "영역.md"}.get(kind, "노트.md"))
     text = _fill_tpl(tpl.read_text(encoding="utf-8"), name) if tpl.exists() else f"---\ntype: {kind}\ncreated: {date.today()}\n---\n"
     up = {"type": kind}
     st = str(d.get("status") or "")
@@ -1508,7 +1515,7 @@ def new_person(d: dict) -> dict:
         raise ValueError("이름을 적어 주세요")
     phone = re.sub(r"[^\d+\-() ]", "", str(d.get("phone") or ""))[:20].strip()
     memo = re.sub(r"[\r\n\"]+", " ", str(d.get("memo") or ""))[:80].strip()
-    cdir = root() / "연락처"
+    cdir = vp("연락처")
     p = cdir / f"{name}.md"
     if any(unicodedata.normalize("NFC", x.stem) == name for x in cdir.glob("*.md")) if cdir.exists() else False:
         raise ValueError(f"'{name}' 연락처가 이미 있어요")
@@ -1529,7 +1536,7 @@ def find_note(name: str) -> Path | None:
 
 
 def contact_link(who: str) -> str:
-    cdir = root() / "연락처"
+    cdir = vp("연락처")
     for p in (cdir.glob("*.md") if cdir.exists() else []):
         fm, _ = frontmatter(p)
         stem = unicodedata.normalize("NFC", p.stem)
@@ -1634,7 +1641,7 @@ def pays() -> list[dict]:
     data = read_json(plugin_dir() / "data.json", {})
     by_id, by_m = data.get("catById") or {}, data.get("catMap") or {}
     out = []
-    sdir = root() / "소비"
+    sdir = vp("소비")
     for f in sorted(sdir.glob("*.md")) if sdir.exists() else []:
         for l in f.read_text(encoding="utf-8").split("\n"):
             m = PAY_RE.match(l)
@@ -1679,7 +1686,7 @@ def spend_edit(d: dict) -> dict:
     all_shop = bool(d.get("allShop"))
     if cat:
         # 결제 기록 줄의 #태그도 바꾼다 (이 결제만 / 이 가게 모두)
-        sdir = root() / "소비"
+        sdir = vp("소비")
         with WRITE_LOCK:
             for f in sdir.glob("*.md"):
                 lines, changed = f.read_text(encoding="utf-8").split("\n"), False
@@ -1980,7 +1987,7 @@ def base_view(path: str, src: str) -> dict:
 
 # ---------- 사람 메모 (연락처 노트: 속성 memo 한 줄 + '## 메모' 칸) ----------
 def _contact_file(name: str) -> Path | None:
-    cdir = root() / "연락처"
+    cdir = vp("연락처")
     for p in (cdir.glob("*.md") if cdir.exists() else []):
         fm, _ = frontmatter(p)
         if unicodedata.normalize("NFC", p.stem) == name or str(fm.get("name") or "") == name or str(fm.get("phone") or "") == name:

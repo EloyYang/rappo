@@ -276,6 +276,9 @@ extension AppDelegate {
         let ud = UserDefaults.standard
         for k in AppDelegate.handoverKeys {
             guard let v = st[k] else { continue }
+            // AI 모델은 맥마다 메모리가 달라서: 이 맥 메모리로 못 돌리는 모델(예: 9B 를 8GB 맥에서)이면 이 맥 설정을 그대로 둔다
+            if k == "aiModel", let m = v as? String,
+               let need = SetupWindow.models.first(where: { $0.id == m })?.ram, need > SetupWindow.ramGB { continue }
             if var s = v as? String {
                 if !home.isEmpty && home != mine && s.hasPrefix(home + "/") { s = mine + s.dropFirst(home.count) }
                 ud.set(s, forKey: k)

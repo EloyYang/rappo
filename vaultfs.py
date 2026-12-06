@@ -4,6 +4,7 @@ NAS 는 같은 한글 이름이라도 형식이 다르면 '없음'이라 하면�
 from __future__ import annotations
 
 import os
+import time
 import unicodedata
 from pathlib import Path
 
@@ -26,22 +27,25 @@ def find_entry(d: Path, name: str) -> Path | None:
 
 
 _LISTING: dict[str, dict[str, str]] = {}
+_LISTED_AT: dict[str, float] = {}
 
 
 def real(p: Path) -> Path:
     """디스크에 실제로 있는 이름으로 바꾼 경로 (한글 NFC/NFD 차이).
     네트워크 드라이브(SMB)는 이름 형식이 다르면 있는 파일은 열려도 그 폴더 안에 새 파일을 못 만들 때가 있다.
-    폴더 목록은 한 번만 읽어 둔다 (없는 이름은 받은 그대로)."""
+    폴더 목록은 읽어 두고, 찾는 이름이 없으면 (2초에 한 번까지) 다시 읽는다 — 오래 도는 서버에서 새로 생긴 파일·폴더도 찾게.
+    끝까지 없는 이름은 받은 그대로."""
     p = Path(p)
     cur = Path(p.anchor) if p.anchor else Path()
     for part in p.parts[1 if p.anchor else 0:]:
-        key = str(cur)
-        if key not in _LISTING:
+        key, k = str(cur), _key(part)
+        if key not in _LISTING or (k not in _LISTING[key] and time.time() - _LISTED_AT.get(key, 0) > 2):
             try:
                 _LISTING[key] = {_key(n): n for n in os.listdir(cur)}
             except OSError:
                 _LISTING[key] = {}
-        cur = cur / _LISTING[key].get(_key(part), part)
+            _LISTED_AT[key] = time.time()
+        cur = cur / _LISTING[key].get(k, part)
     return cur
 
 

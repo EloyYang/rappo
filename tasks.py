@@ -327,7 +327,8 @@ def _merge_into_appt(items: list[dict], near: int = 10) -> list[dict]:
 
 # ---------- 할 일.md ----------
 def note_path(root: Path) -> Path:
-    return root / NOTE
+    from vaultfs import real          # 디스크에 있는 이름으로 (NAS 한글 NFC/NFD 차이)
+    return real(root / NOTE)
 
 
 def _existing(p: Path) -> set[str]:
