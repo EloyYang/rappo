@@ -831,7 +831,7 @@ def mac_status() -> dict:
 def mac_command(d: dict) -> dict:
     op = str(d.get("op") or "")
     cmd = {"op": op, "id": secrets.token_hex(8)}
-    if op in ("run", "runRecord", "displayOff"):
+    if op in ("run", "runRecord", "displayOff", "cancelYield"):
         pass
     elif op == "release":                  # 넘겨주기 끝: 이 맥은 접속 모드로 (새 메인에 붙을 로그인 토큰을 함께 받음)
         cmd["token"] = re.sub(r"[^A-Za-z0-9_\-]", "", str(d.get("token") or ""))[:100]

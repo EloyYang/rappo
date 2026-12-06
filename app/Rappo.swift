@@ -282,6 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let roleMenuItem = NSMenuItem(title: "역할", action: nil, keyEquivalent: "")
     let roleMenu = NSMenu()
     var yieldingTo: [String: Any]? = nil      // 다른 맥에 메인을 넘겨주는 중
+    var yieldSince: Date? = nil               // 넘겨주기를 시작한 때 (너무 오래 걸리면 그만둠)
     var handover: [String: Any]? = nil        // 넘겨줄 정리 설정 (준비되면)
     var takingOver = false                    // 접속 맥: 메인을 넘겨받는 중
     var offerTo: [String: Any]? = nil         // 메인 → 접속으로 바꾸며 새 메인으로 고른 접속 맥 (그 맥이 받아 가기를 기다림)
@@ -395,6 +396,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         startBridge()
         // 메인: 이 맥 정보·정리 설정을 공유 폴더에 (다른 맥이 메인을 찾고, 넘겨받을 때 씀)
         publishMac(); saveMainSettings(); refreshRoleMenu()
+        try? FileManager.default.removeItem(atPath: bridgeDir + "/client-status.json")   // 접속 맥이던 때의 상태 (헷갈리지 않게)
         Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.publishMac(); self?.saveMainSettings(); self?.refreshRoleMenu() }
         // 시작 직후 한 번 (동기화가 붙을 시간을 조금 준다)
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.request(["--kakao-db"]) }
@@ -1426,6 +1428,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "displayOff": ok = displaySleep(); msg = ok ? "화면을 껐어요" : "화면을 끄지 못했어요"
             case "yield": msg = handleYield(j["to"] as? [String: Any] ?? [:]); ok = role == .main
             case "release": msg = handleRelease(j["token"] as? String ?? ""); ok = msg == "접속 모드로 바꿔요"
+            case "cancelYield": msg = cancelYield("넘겨받으려던 맥이 그만뒀어요"); ok = true
             case "keepAwake":
                 if let on = j["on"] as? Bool { setAwake(on); msg = on ? "잠자기 막기를 켰어요" : "잠자기 막기를 껐어요" } else { ok = false; msg = "값이 없어요" }
             case "set":

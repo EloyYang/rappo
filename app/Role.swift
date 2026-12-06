@@ -458,13 +458,16 @@ extension AppDelegate {
                 }
                 return
             }
-            if Date().timeIntervalSince(started) > 900 {
+            if Date().timeIntervalSince(started) > 3600 {
                 self.takingOver = false
-                self.alert("메인을 넘겨받지 못했어요", "15분을 기다려도 지금 메인 맥이 정리를 끝내지 않았어요. 잠시 뒤 다시 해 주세요." + (err.map { "\n(\($0))" } ?? ""))
+                // 메인 맥에 '그만둠'을 알려, 그 맥이 넘겨주기 상태로 정리를 멈춘 채 남지 않게
+                c.call("POST", "/api/mac", body: ["op": "cancelYield"], base: b, timeout: 15) { _, _ in }
+                self.alert("메인을 넘겨받지 못했어요", "60분을 기다려도 지금 메인 맥이 정리를 끝내지 않았어요. 그 맥은 그대로 메인이에요. 잠시 뒤 다시 해 주세요." + (err.map { "\n(\($0))" } ?? ""))
                 self.updateStatus(); return
             }
             let st = j?["state"] as? String ?? ""
-            self.statusLine.title = st == "running" ? "⏳ 메인 맥이 정리를 마치는 중… (끝나면 넘겨받아요)" : "⏳ 메인 넘겨받는 중…"
+            let mins = Int(Date().timeIntervalSince(started) / 60)
+            self.statusLine.title = st == "running" ? "⏳ 메인 맥이 정리를 마치는 중… (끝나면 넘겨받아요 · \(mins)분)" : "⏳ 메인 넘겨받는 중…"
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.waitHandover(b, started: started) }
         }
     }
@@ -545,6 +548,7 @@ extension AppDelegate {
     func handleYield(_ to: [String: Any]) -> String {
         guard role == .main else { return "이 맥은 메인이 아니에요" }
         yieldingTo = to
+        yieldSince = Date()
         offerTo = nil
         handover = nil
         checkYield()
@@ -553,6 +557,8 @@ extension AppDelegate {
     func checkYield() {
         guard let to = yieldingTo else { return }
         if running != nil {
+            // 넘겨받는 맥은 60분까지 기다린다 — 그보다 오래 걸리면 넘겨주기를 그만두고 계속 메인으로 (정리가 막히지 않게)
+            if let t = yieldSince, Date().timeIntervalSince(t) > 65 * 60 { _ = cancelYield("정리가 너무 오래 걸려 넘겨주기를 그만뒀어요"); return }
             statusLine.title = "⏳ \(to["name"] as? String ?? "다른 맥")에 메인을 넘겨주려고 정리를 마치는 중…"
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.checkYield() }
             return
@@ -565,8 +571,16 @@ extension AppDelegate {
         // 넘겨받는 맥이 10분 안에 release 를 안 보내면 (그 맥이 꺼지는 등) 원래대로
         DispatchQueue.main.asyncAfter(deadline: .now() + 600) { [weak self] in
             guard let self = self, self.yieldingTo != nil, self.role == .main else { return }
-            self.yieldingTo = nil; self.handover = nil; self.updateStatus(); self.writeStatus()
+            _ = self.cancelYield("넘겨받는 맥이 10분 동안 오지 않았어요")
         }
+    }
+    // 넘겨주기 그만두기: 다시 평소 메인으로 (미뤄 둔 정리도 다시 돈다)
+    func cancelYield(_ why: String) -> String {
+        guard let to = yieldingTo else { return "넘겨주는 중이 아니었어요" }
+        yieldingTo = nil; yieldSince = nil; handover = nil
+        updateStatus(); writeStatus()
+        notify("메인을 그대로 맡아요", "\(to["name"] as? String ?? "다른 맥")에 넘겨주기를 그만뒀어요 — \(why)", header: "Rappo 역할")
+        return "넘겨주기를 그만뒀어요"
     }
     func handleRelease(_ token: String) -> String {
         guard role == .main, let to = yieldingTo else { return "넘겨주는 중이 아니에요" }
