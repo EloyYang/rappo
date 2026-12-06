@@ -285,6 +285,20 @@ public final class Widgets {
             return t.isEmpty() ? "" : t + " 업데이트";
         }
 
+        static final int ORANGE = 0xFFFFB27A;
+
+        /** "2026-12-06" → "12/6 일" (요일은 서버가 준 label 의 첫 글자를 쓰고, 없으면 날짜로 계산). */
+        static String shortDate(String today, String label) {
+            if (today == null || today.length() < 10) return label.replaceAll("요일$", "");
+            try {
+                int m = Integer.parseInt(today.substring(5, 7)), dd = Integer.parseInt(today.substring(8, 10));
+                java.util.Calendar cal = java.util.Calendar.getInstance();
+                cal.set(Integer.parseInt(today.substring(0, 4)), m - 1, dd);
+                String wd = "일월화수목금토".substring(cal.get(java.util.Calendar.DAY_OF_WEEK) - 1, cal.get(java.util.Calendar.DAY_OF_WEEK));
+                return m + "/" + dd + " " + wd;
+            } catch (Exception e) { return label.replaceAll("요일$", ""); }
+        }
+
         static String shortDue(String due, String today) {
             if (due == null || due.isEmpty()) return "";
             if (due.equals(today)) return "오늘";
@@ -313,21 +327,27 @@ public final class Widgets {
                 }
                 case "today": {
                     String label = d.optString("label", "");
-                    v.setTextViewText(R.id.date, label.replaceAll("요일$", ""));
+                    v.setTextViewText(R.id.date, shortDate(d.optString("today", ""), label));
                     JSONObject ts = d.optJSONObject("tasks");
                     v.setTextViewText(R.id.count, ts == null ? "–" : String.valueOf(ts.optInt("open")));
                     JSONArray it = d.optJSONArray("todayItems");
                     String next = "오늘 일정 없음";
+                    boolean cal = true;
                     if (it != null) for (int i = 0; i < it.length(); i++) {
                         JSONObject x = it.optJSONObject(i);
                         if (x != null) {                       // 라포 홈의 '오늘 일정'과 같게: 캘린더 + 시각 있는 오늘 할 일
-                            next = ("cal".equals(x.optString("type")) ? "📅 " : "⏰ ") + (x.optString("time").isEmpty() ? "" : x.optString("time") + " ") + x.optString("text");
+                            cal = "cal".equals(x.optString("type"));
+                            next = (x.optString("time").isEmpty() ? "" : x.optString("time") + " ") + x.optString("text");
                             break;
                         }
                     }
                     v.setTextViewText(R.id.l1, next);
+                    v.setImageViewResource(R.id.dot1, cal ? (light ? R.drawable.wi_dot_pink_l : R.drawable.wi_dot_pink_d) : (light ? R.drawable.wi_dot_blue_l : R.drawable.wi_dot_blue_d));
                     int mc = d.optInt("mailCount", 0);
-                    v.setTextViewText(R.id.l2, mc > 0 ? "✉ 확인할 메일 " + mc : (ts != null && ts.optInt("late") > 0 ? "⏰ 지난 할 일 " + ts.optInt("late") : ""));
+                    int late = ts == null ? 0 : ts.optInt("late");
+                    v.setTextViewText(R.id.l2, mc > 0 ? "확인할 메일 " + mc : late > 0 ? "지난 할 일 " + late : "");
+                    v.setViewVisibility(R.id.l2r, mc > 0 || late > 0 ? View.VISIBLE : View.GONE);
+                    if (mc == 0 && late > 0) v.setInt(R.id.dot2, "setColorFilter", ORANGE);
                     v.setTextViewText(R.id.st, err != null ? stLine(c, kind, err) : "");
                     v.setOnClickPendingIntent(R.id.root, openApp(c, "#view=home", req + 1));
                     break;
@@ -336,14 +356,17 @@ public final class Widgets {
                     v.setTextViewText(R.id.name, d.optString("name", ""));
                     boolean admin = d.optBoolean("admin", false);
                     String ms = d.optString("state");
-                    String state = err != null ? "⚠ 연결 안 됨" : !admin ? "● 연결" : d.optBoolean("stale") ? "○ 앱 꺼짐"
-                            : "running".equals(ms) ? "● 정리 중" : "busy".equals(ms) ? "⏸ 바빠서 미룸" : "● 대기 중";
+                    String state = err != null ? "● 연결 안 됨" : !admin ? "● 연결" : d.optBoolean("stale") ? "● 앱 꺼짐"
+                            : "running".equals(ms) ? "● 정리 중" : "busy".equals(ms) ? "● 바빠서 미룸" : "● 대기 중";
                     v.setTextViewText(R.id.state, state);
+                    int sc = err != null ? (light ? 0xFFFF8A8A : 0xFFC62828) : d.optBoolean("stale") && admin ? (light ? 0xFFB0B0BA : 0xFF7A7A86)
+                            : "running".equals(ms) ? (light ? 0xFFC4B5FF : 0xFF5B3FD0) : "busy".equals(ms) ? (light ? ORANGE : 0xFFC0661F) : (light ? 0xFF8CD9A8 : 0xFF2E8B57);
+                    v.setTextColor(R.id.state, sc);
                     String last = d.optString("lastRun", "");
                     v.setTextViewText(R.id.last, last.isEmpty() ? (admin ? "–" : "관리자만") : last);
                     String msg = wp(c).getString("macMsg", "");
                     boolean fresh = System.currentTimeMillis() - wp(c).getLong("macMsgAt", 0) < 60_000;
-                    v.setTextViewText(R.id.run, fresh && !msg.isEmpty() ? msg : "↻ 지금 정리");
+                    v.setTextViewText(R.id.run, fresh && !msg.isEmpty() ? msg : "지금 정리");
                     v.setViewVisibility(R.id.run, admin || fresh ? View.VISIBLE : View.GONE);
                     v.setOnClickPendingIntent(R.id.run, bc(c, Mac.class, ACT_RUN, null, req + 1));
                     v.setOnClickPendingIntent(R.id.root, bc(c, Mac.class, ACT_REFRESH, null, req + 2));
@@ -360,7 +383,9 @@ public final class Widgets {
                             JSONObject t = open.optJSONObject(i);
                             v.setViewVisibility(rows[i][0], View.VISIBLE);
                             v.setTextViewText(rows[i][2], t.optString("text"));
-                            v.setTextViewText(rows[i][3], shortDue(t.optString("due"), today));
+                            String du = shortDue(t.optString("due"), today);
+                            v.setTextViewText(rows[i][3], du);
+                            v.setTextColor(rows[i][3], du.equals("오늘") ? (light ? ORANGE : 0xFFC0661F) : du.equals("지남") ? (light ? 0xFFFF8A8A : 0xFFC62828) : (light ? 0xFFC9C9D2 : 0xFF5C5C68));
                             v.setOnClickPendingIntent(rows[i][1], bc(c, Home.class, ACT_DONE, t.optString("key"), req + 10 + i));
                             v.setOnClickPendingIntent(rows[i][2], openApp(c, "#view=home", req + 20 + i));
                         } else {
@@ -379,15 +404,22 @@ public final class Widgets {
                         ev.append(x.optString("time").isEmpty() ? "" : x.optString("time") + " ").append(x.optString("text"));
                     }
                     v.setTextViewText(R.id.ev, ev.length() == 0 ? "없음" : ev.toString());
-                    StringBuilder rc = new StringBuilder();
+                    v.setViewVisibility(R.id.evd, ev.length() == 0 ? View.GONE : View.VISIBLE);
                     JSONArray r = d.optJSONArray("recent");
-                    if (r != null) for (int i = 0; i < r.length(); i++) {
-                        JSONObject x = r.optJSONObject(i);
-                        if (rc.length() > 0) rc.append("  ");
+                    int rn = r == null ? 0 : Math.min(2, r.length());
+                    int[][] rcs = {{R.id.rci0, R.id.rc0}, {R.id.rci1, R.id.rc1}};
+                    for (int i = 0; i < 2; i++) {
+                        JSONObject x = i < rn ? r.optJSONObject(i) : null;
+                        v.setViewVisibility(rcs[i][0], x == null ? View.GONE : View.VISIBLE);
+                        v.setViewVisibility(rcs[i][1], x == null ? View.GONE : View.VISIBLE);
+                        if (x == null) continue;
                         String k = x.optString("kind");
-                        rc.append(k.contains("통화") || k.equals("call") ? "📞 " : k.contains("회의") || k.equals("meeting") ? "👥 " : "💬 ").append(x.optString("title"));
+                        boolean call = k.contains("통화") || k.equals("call"), meet = k.contains("회의") || k.equals("meeting");
+                        v.setImageViewResource(rcs[i][0], call ? (light ? R.drawable.wi_phone_l : R.drawable.wi_phone_d)
+                                : meet ? (light ? R.drawable.wi_users_l : R.drawable.wi_users_d) : (light ? R.drawable.wi_msg_l : R.drawable.wi_msg_d));
+                        v.setTextViewText(rcs[i][1], x.optString("title"));
                     }
-                    v.setTextViewText(R.id.rc, rc.length() == 0 ? "없음" : rc.toString());
+                    v.setViewVisibility(R.id.rcn, rn == 0 ? View.VISIBLE : View.GONE);
                     v.setTextViewText(R.id.st, stLine(c, kind, err));
                     v.setOnClickPendingIntent(R.id.refresh, bc(c, Home.class, ACT_REFRESH, null, req + 1));
                     v.setOnClickPendingIntent(R.id.root, openApp(c, "#view=home", req + 2));
@@ -395,6 +427,7 @@ public final class Widgets {
                 }
                 case "para": {
                     JSONArray ps = d.optJSONArray("projects");
+                    int[] icons = {R.id.pi0, R.id.pi1, R.id.pi2, R.id.pi3};
                     int[][] rows = {{R.id.pr0, R.id.pn0, R.id.ps0}, {R.id.pr1, R.id.pn1, R.id.ps1}, {R.id.pr2, R.id.pn2, R.id.ps2}, {R.id.pr3, R.id.pn3, R.id.ps3}};
                     int n = ps == null ? 0 : ps.length();
                     for (int i = 0; i < 4; i++) {
@@ -405,6 +438,10 @@ public final class Widgets {
                             Object pg = p.opt("progress");
                             String st = p.optString("status");
                             v.setTextViewText(rows[i][2], st + (pg instanceof Number ? " · " + ((Number) pg).intValue() + "%" : ""));
+                            boolean on = st.contains("진행");
+                            v.setInt(rows[i][2], "setBackgroundResource", on ? (light ? R.drawable.wi_pill_on_l : R.drawable.wi_pill_on_d) : (light ? R.drawable.wi_pill_off_l : R.drawable.wi_pill_off_d));
+                            v.setTextColor(rows[i][2], on ? (light ? 0xFFE3E0FF : 0xFF4A32B0) : (light ? 0xFFE0E0E6 : 0xFF4A4A55));
+                            v.setImageViewResource(icons[i], on ? (light ? R.drawable.wi_target_l : R.drawable.wi_target_d) : (light ? R.drawable.wi_target_m_l : R.drawable.wi_target_m_d));
                             v.setOnClickPendingIntent(rows[i][0], openApp(c, "#note=" + Uri.encode(p.optString("path")), req + 10 + i));
                         } else {
                             v.setViewVisibility(rows[i][0], View.GONE);
