@@ -206,6 +206,16 @@ final class NotchController {
         }
     }
 
+    /** 맥 위젯에서: 마우스가 있는 화면의 노치를 '추가'(그 종류) 또는 '폴더' 검색으로 연다. 노치를 꺼 두었으면 false. */
+    func openAdd(_ k: AddKind?) -> Bool {
+        let m = NSEvent.mouseLocation
+        guard let p = panels.first(where: { NSMouseInRect(m, $0.screen.frame, false) }) ?? panels.first else { return false }
+        if let k = k, model.kinds.contains(k) { model.kind = k }
+        expand(p.id, tab: k == nil ? 0 : 1)
+        if k == nil { model.searchFocus += 1 }
+        return true
+    }
+
     func expand(_ id: Int, tab: Int? = nil) {
         notchLog("expand \(id)")
         guard let p = panels.first(where: { $0.id == id }) else { return }

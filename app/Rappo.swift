@@ -245,7 +245,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return own
     }
     // server.sh 에 넘길 환경: 앱 설정 + config.sh 위치(서버 폴더에 config.sh 가 없을 때 씀)
-    var serverEnv: [String: String] { s.env.merging(["RAPPO_CONFIG": codeDir + "/config.sh", "RAPPO_BRIDGE": bridgeDir, "RAPPO_STATE": stateDir,
+    // 맥 위젯이 이 맥 서버를 부를 때 쓰는 열쇠 (앱이 켤 때마다 새로, 서버에만 알려 줌)
+    static let appKey: String = { var b = [UInt8](repeating: 0, count: 24); _ = SecRandomCopyBytes(kSecRandomDefault, b.count, &b); return b.map { String(format: "%02x", $0) }.joined() }()
+    var desk: DeskWidgets?           // 바탕화면 위젯 (DeskWidgets.swift)
+    var serverEnv: [String: String] { s.env.merging(["RAPPO_CONFIG": codeDir + "/config.sh", "RAPPO_BRIDGE": bridgeDir, "RAPPO_STATE": stateDir, "RAPPO_APP_KEY": AppDelegate.appKey,
                                                      "RAPPO_MAC_NAME": ThisMac.name, "RAPPO_MAC_ID": ThisMac.id]) { $1 } }
     var s: Settings!
     var settingsWC: SettingsWindow?
@@ -535,11 +538,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         displayOffItem.target = self
         displayOffItem.image = AppDelegate.symbol("moon")
         menu.addItem(displayOffItem)
+        if desk == nil { desk = DeskWidgets(app: self) }
+        menu.addItem(desk!.menuItem())
         menu.addItem(.separator())
         if canSelfUpdate { menu.addItem(buildUpdateMenu()) }      // 자동 업데이트 (dmg 설치) — Update.swift
         add("설정", #selector(openSettings), ",", icon: "gearshape")
         add("종료", #selector(quit), "q", icon: "power")
         item.menu = menu
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.desk?.restore() }    // 켜 둔 위젯 다시 (서버가 뜬 뒤)
         refreshServerMenu()
         serverMenuItem.isHidden = isClient        // 접속 맥은 서버를 돌리지 않음
         updateStatus()

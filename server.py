@@ -51,6 +51,8 @@ BIND = os.environ.get("RAPPO_SERVER_BIND", "0.0.0.0")
 # 이 맥 안(127.0.0.1)에서만, 접속 맥에 로그인해 둔 계정으로 열고, 정리·AI·맥 명령은 메인 맥이 켜질 때까지 쉰다.
 OFFLINE = os.environ.get("RAPPO_OFFLINE") == "1"
 OFFLINE_USER = os.environ.get("RAPPO_OFFLINE_USER", "")
+# 메뉴바 앱(맥 위젯)이 이 맥 안에서 부를 때 쓰는 열쇠 — 앱이 켤 때마다 새로 만들어 알려 준다
+APP_KEY = os.environ.get("RAPPO_APP_KEY", "")
 OFFLINE_MSG = "오프라인이에요 — 메인 맥이 켜지면 할 수 있어요"
 OFFLINE_BLOCK = {"/api/mac", "/api/ai", "/api/convsum", "/api/mailsum", "/api/handover", "/api/setup", "/api/password"}
 STATE = Path(os.environ.get("RAPPO_STATE", str(HERE / "state")))
@@ -2286,6 +2288,9 @@ class H(BaseHTTPRequestHandler):
 
     def user(self) -> str:
         u = session_user(self.sid())
+        if not u and APP_KEY and self.local() and hmac.compare_digest(self.headers.get("X-Rappo-App-Key", ""), APP_KEY):
+            admins = sorted(k for k, v in users().items() if v.get("admin"))
+            return admins[0] if admins else ""
         if not u and OFFLINE and OFFLINE_USER and self.local() and OFFLINE_USER in users():
             return OFFLINE_USER
         return u
