@@ -354,6 +354,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             UserDefaults.standard.set(otherMain() != nil ? Role.client.rawValue : Role.main.rawValue, forKey: "rappoRole")
             buildRoleMenu(); serverMenuItem.isHidden = isClient
         }
+        // 메인이었는데 꺼진 사이 다른 맥이 대신 맡았으면: 접속으로 시작 (메인 두 대 막기) — 돌려주기는 접속 모드에서
+        if stepDownIfReplaced(atLaunch: true) { buildRoleMenu(); serverMenuItem.isHidden = true }
         // 접속 모드: 정리·서버는 메인 맥이 한다 — 여기서는 노치·메뉴만
         if isClient { startClient(); return }
         // 아직 설치 전(config.sh 없음)이면 설치 창부터
@@ -397,7 +399,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 메인: 이 맥 정보·정리 설정을 공유 폴더에 (다른 맥이 메인을 찾고, 넘겨받을 때 씀)
         publishMac(); saveMainSettings(); refreshRoleMenu()
         try? FileManager.default.removeItem(atPath: bridgeDir + "/client-status.json")   // 접속 맥이던 때의 상태 (헷갈리지 않게)
-        Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.publishMac(); self?.saveMainSettings(); self?.refreshRoleMenu() }
+        Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.saveMainSettings(); self?.refreshRoleMenu() }
+        // 1분마다 '살아 있음' 신호 (접속 맥이 메인이 꺼졌는지 판단) + 꺼진 사이(잠자기 등) 다른 맥이 대신 맡았는지
+        Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            guard let self = self, !self.isClient else { return }
+            if !self.stepDownIfReplaced(atLaunch: false) { self.publishMac() }
+        }
         // 시작 직후 한 번 (동기화가 붙을 시간을 조금 준다)
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.request(["--kakao-db"]) }
         startKakaoFinder()                           // 카톡 내보내기 파일 자동으로 찾아 가져오기 — KakaoFind.swift

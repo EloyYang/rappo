@@ -58,6 +58,7 @@ final class ClientLink {
     private(set) var connected = false            // 주소를 찾았고 로그인도 됨
     private(set) var needLogin = false
     private(set) var checking = false
+    private(set) var lastSeen = Date()           // 메인 맥을 마지막으로 찾은 때 (자동 넘겨받기 판단)
     var onChange: (() -> Void)?
     var onOffer: (() -> Void)?          // 메인 맥이 이 맥을 새 메인으로 골랐을 때
     private var timer: Timer?
@@ -80,6 +81,8 @@ final class ClientLink {
         timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.check() }
     }
     func stop() { timer?.invalidate(); timer = nil }
+    /** 잠에서 깼을 때: 깨자마자는 메인을 아직 못 찾았고 공유 폴더도 덜 받았으니, 10분은 거기서부터 다시 센다. */
+    func woke() { lastSeen = Date() }
 
     // 붙어 볼 주소들: 내가 넣은 주소 + 공유 폴더에 다른 맥들이 적어 둔 주소 (집 와이파이 · Tailscale)
     func candidates() -> [String] {
@@ -148,7 +151,7 @@ final class ClientLink {
     private func finish(_ b: String?, _ name: String, _ id: String, _ ok: Bool, needLogin: Bool = false) {
         checking = false
         base = b; mainName = name; mainId = id; connected = ok; self.needLogin = needLogin
-        if let b = b { remember(b) }
+        if let b = b { remember(b); lastSeen = Date() }
         onChange?()
     }
 
@@ -229,8 +232,13 @@ extension AppDelegate {
     }
     func publishMac() {
         let lan = AppDelegate.lanAddresses().first(where: { !$0.hasPrefix("100.") }) ?? ""
-        let j: [String: Any] = ["id": ThisMac.id, "name": ThisMac.name, "role": role.rawValue, "lan": lan,
+        var j: [String: Any] = ["id": ThisMac.id, "name": ThisMac.name, "role": role.rawValue, "lan": lan,
                                 "ts": AppDelegate.tailscaleAddress() ?? "", "at": Date().timeIntervalSince1970]
+        // 원래 메인이 꺼져 자동으로 맡은 메인이면: 누구 대신인지, 돌아오면 돌려줄지
+        if role == .main, let f = UserDefaults.standard.string(forKey: "autoFrom") {
+            j["autoFrom"] = f
+            j["giveBack"] = AppDelegate.pref("autoGiveBack")
+        }
         try? FileManager.default.createDirectory(atPath: macsDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         if let d = try? JSONSerialization.data(withJSONObject: j, options: [.prettyPrinted]) {
             let p = macsDir + "/\(ThisMac.id).json"
@@ -276,8 +284,16 @@ extension AppDelegate {
     }
 
     // 역할을 바꾸고 앱을 다시 연다 (시작할 때 역할에 맞게 켠다 — 반쯤 바뀐 상태가 남지 않게)
-    func switchRole(_ r: Role) {
+    func switchRole(_ r: Role, autoFrom: [String: String]? = nil) {
         UserDefaults.standard.set(r.rawValue, forKey: "rappoRole")
+        // 자동으로 맡을 때만 '누구 대신'을 남긴다. 손으로 바꾸거나 접속으로 가면 지운다
+        if let f = autoFrom, r == .main {
+            UserDefaults.standard.set(f["id"], forKey: "autoFrom")
+            UserDefaults.standard.set(f["name"], forKey: "autoFromName")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "autoFrom")
+            UserDefaults.standard.removeObject(forKey: "autoFromName")
+        }
         if r == .main {
             UserDefaults.standard.set(true, forKey: "serverOn")
             // 예전 'AI·보기만' 표시를 지운다 (남아 있으면 다시 접속 맥으로 돌아감)
@@ -310,6 +326,9 @@ extension AppDelegate {
         client?.start()
         publishMac()
         Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in self?.publishMac() }
+        Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.autoRoleTick() }
+        // 잠에서 깨면 10분을 다시 센다 (깨자마자 메인을 못 찾았다고 넘겨받지 않게)
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.client?.woke() }
         refreshRoleMenu()
         updateStatus()
         // 처음이면 로그인 창
@@ -361,10 +380,18 @@ extension AppDelegate {
             roleMenu.addItem(.separator())
             item(client?.token == nil ? "메인 맥에 로그인…" : "메인 맥 다시 연결…", #selector(connectMain), "person.crop.circle")
             item("이 맥을 메인으로…", #selector(becomeMain), "star")
+            roleMenu.addItem(.separator())
+            item("메인 맥이 꺼지면 이 맥이 넘겨받기", #selector(toggleAutoTakeover))
+            roleMenu.items.last?.state = AppDelegate.pref("autoTakeover") ? .on : .off
+            item("원래 메인이 돌아오면 다시 돌려주기", #selector(toggleAutoGiveBack))
+            roleMenu.items.last?.state = AppDelegate.pref("autoGiveBack") ? .on : .off
         } else {
             roleMenuItem.title = "역할: 메인"
             if let o = otherMain() { item("⚠️ \(o)도 메인으로 돌고 있어요", nil, enabled: false) }
             else { item("이 맥이 정리하고 있어요", nil, enabled: false) }
+            if let n = UserDefaults.standard.string(forKey: "autoFromName") {
+                item("\(n)이 꺼져 있어 대신 맡았어요" + (AppDelegate.pref("autoGiveBack") ? " · 돌아오면 돌려줘요" : ""), nil, enabled: false)
+            }
             roleMenu.addItem(.separator())
             item("이 맥을 접속 모드로…", #selector(becomeClient), "laptopcomputer")
         }
@@ -589,5 +616,67 @@ extension AppDelegate {
         for k in ["ts", "lan"] { if let a = to[k] as? String, !a.isEmpty { tmp.remember(a) } }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in self?.switchRole(.client) }
         return "접속 모드로 바꿔요"
+    }
+}
+
+// MARK: - 자동 넘겨받기 · 돌려주기
+// - 접속 맥: 메인 맥이 10분 넘게 안 닿고, 공유 폴더의 메인 신호(1분마다)도 10분 넘게 멈췄고, 이 맥이 메인 맥과 같은 집 네트워크에
+//   있으면 → 이 맥이 메인을 맡는다 (마지막으로 저장된 정리 설정으로). 접속 맥이 여러 대면 정해진 순서대로 2분씩 늦게 (한 대만).
+// - 원래 메인이 다시 켜지면: 다른 맥이 '나 대신' 메인이면 접속으로 시작하고, 그 맥이 돌려주기를 켜 두었으면
+//   평소 역할 바꾸기(그 맥이 정리를 마친 뒤 넘겨줌)로 메인을 다시 맡는다.
+extension AppDelegate {
+    static func pref(_ k: String) -> Bool { UserDefaults.standard.object(forKey: k) == nil ? true : UserDefaults.standard.bool(forKey: k) }
+
+    @objc func toggleAutoTakeover() { UserDefaults.standard.set(!AppDelegate.pref("autoTakeover"), forKey: "autoTakeover"); refreshRoleMenu() }
+    @objc func toggleAutoGiveBack() { UserDefaults.standard.set(!AppDelegate.pref("autoGiveBack"), forKey: "autoGiveBack"); refreshRoleMenu(); publishMac() }
+
+    /** 다른 맥이 '이 맥 대신' 메인으로 돌고 있으면 그 맥 정보 (신호가 5분 안). */
+    func replacedBy() -> [String: Any]? {
+        Failover.replacedBy(macs: knownMacs(), me: ThisMac.id, now: Date().timeIntervalSince1970)
+    }
+
+    /** 메인 맥: 꺼진 사이 다른 맥이 대신 맡았으면 접속으로 (시작할 때·1분마다). true 면 접속으로 바꿈. */
+    @discardableResult
+    func stepDownIfReplaced(atLaunch: Bool) -> Bool {
+        guard !isClient, let o = replacedBy() else { return false }
+        if !atLaunch && (running != nil || yieldingTo != nil) { return false }     // 정리 중이면 끝난 뒤에
+        let name = o["name"] as? String ?? "다른 맥"
+        UserDefaults.standard.set(o["id"] as? String, forKey: "reclaimFrom")
+        notify("접속 모드로 시작해요", "이 맥이 꺼져 있는 동안 \(name)이 메인을 맡았어요." + ((o["giveBack"] as? Bool) == true ? " 그 맥이 정리를 마치면 메인을 다시 넘겨받아요." : ""), header: "Rappo 역할")
+        if atLaunch { UserDefaults.standard.set(Role.client.rawValue, forKey: "rappoRole"); return true }
+        switchRole(.client)
+        return true
+    }
+
+    // 접속 맥: 1분마다
+    func autoRoleTick() {
+        guard isClient, let c = client, !takingOver else { return }
+        let now = Date().timeIntervalSince1970
+        // 1) 돌려받기: 내가 꺼진 사이 대신 맡았던 맥에 붙었고, 그 맥이 돌려주기를 켜 두었으면
+        if let r = UserDefaults.standard.string(forKey: "reclaimFrom") {
+            guard c.connected, let b = c.base else { return }
+            let sub = knownMacs().first { ($0["id"] as? String) == r }
+            if c.mainId != r || sub == nil || (sub?["autoFrom"] as? String) != ThisMac.id {
+                UserDefaults.standard.removeObject(forKey: "reclaimFrom"); return          // 이미 다른 사정으로 바뀜
+            }
+            if (sub?["giveBack"] as? Bool) != true { UserDefaults.standard.removeObject(forKey: "reclaimFrom"); return }
+            UserDefaults.standard.removeObject(forKey: "reclaimFrom")
+            takingOver = true
+            notify("메인을 다시 맡아요", "\(c.mainName.isEmpty ? "지금 메인 맥" : c.mainName)이 정리를 마치면 이 맥이 다시 메인이 돼요.", header: "Rappo 역할")
+            takeOver(from: b)
+            return
+        }
+        // 2) 넘겨받기 — 판단은 Failover.swift
+        guard AppDelegate.pref("autoTakeover") else { return }
+        let d = Failover.shouldTakeOver(macs: knownMacs(), me: ThisMac.id, myLans: AppDelegate.lanAddresses(), reachable: c.base != nil,
+                                        quietSince: c.lastSeen.timeIntervalSince1970, now: now)
+        guard let last = d.main else { return }
+        let name = last["name"] as? String ?? "메인 맥"
+        let mins = Int(Date().timeIntervalSince(c.lastSeen) / 60)
+        if let d = FileManager.default.contents(atPath: mainSettingsPath),
+           let h = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { importSettings(h) }
+        notify("이 맥이 메인을 맡았어요", "\(name)이 \(mins)분째 응답이 없어요. 돌아오면 " + (AppDelegate.pref("autoGiveBack") ? "다시 돌려줘요." : "접속 모드로 붙어요."), header: "Rappo 역할")
+        takingOver = true
+        switchRole(.main, autoFrom: ["id": last["id"] as? String ?? "", "name": name])
     }
 }
