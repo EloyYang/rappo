@@ -1,0 +1,125 @@
+package app.rappo.android;
+
+// 위젯·빠른 추가가 메인 맥 라포 서버와 주고받는 곳.
+// - 주소는 앱이 기억한 것 그대로 (집 와이파이 주소 먼저, 안 되면 넣어 둔 주소).
+// - 로그인은 앱(웹 화면)에서 한 그 세션 쿠키를 그대로 쓴다 — 위젯이 따로 비밀번호를 갖지 않는다.
+// - 받은 내용은 위젯을 다시 그릴 때만 쓰고, 마지막 것 하나만 앱 설정에 남긴다 (연결이 안 될 때 보여 주려고).
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.webkit.CookieManager;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+final class Net {
+    private Net() {}
+
+    static class Fail extends Exception {
+        final int code;
+        Fail(String m, int code) { super(m); this.code = code; }
+    }
+
+    static SharedPreferences prefs(Context c) { return c.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE); }
+
+    static List<String> candidates(Context c) {
+        List<String> out = new ArrayList<>();
+        String home = MainActivity.normalize(prefs(c).getString(MainActivity.KEY_HOME, null));
+        String saved = MainActivity.normalize(prefs(c).getString(MainActivity.KEY_URL, null));
+        if (home != null) out.add(home);
+        if (saved != null && !out.contains(saved)) out.add(saved);
+        return out;
+    }
+
+    /** 지금 닿는 메인 맥 주소. 없으면 Fail. */
+    static String base(Context c) throws Fail {
+        List<String> list = candidates(c);
+        if (list.isEmpty()) throw new Fail("라포 앱에서 먼저 메인 맥에 연결해 주세요", 0);
+        for (String b : list) {
+            String r = MainActivity.probe(b);
+            if (r != null) {
+                if (!r.isEmpty()) prefs(c).edit().putString(MainActivity.KEY_HOME, r).apply();
+                return b;
+            }
+        }
+        throw new Fail("연결 안 됨", 0);
+    }
+
+    /** 앱(웹 화면)이 로그인할 때 받은 세션 쿠키. 웹뷰 쿠키 저장소는 메인 스레드에서 열어야 해서 거기서 읽어 온다. */
+    static String cookie(Context c) {
+        if (Looper.myLooper() == Looper.getMainLooper()) return cookieNow(c);
+        final String[] out = {null};
+        CountDownLatch done = new CountDownLatch(1);
+        new Handler(Looper.getMainLooper()).post(() -> {
+            try { out[0] = cookieNow(c); } finally { done.countDown(); }
+        });
+        try { done.await(5, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+        return out[0];
+    }
+
+    private static String cookieNow(Context c) {
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            for (String b : candidates(c)) {
+                String k = cm.getCookie(b);
+                if (k != null && k.contains("rappo_session=")) return k;
+            }
+        } catch (Exception e) {
+            Log.w("Rappo", "쿠키를 못 읽었어요: " + e);
+        }
+        return null;
+    }
+
+    static JSONObject get(Context c, String base, String path) throws Exception { return call(c, base, "GET", path, null); }
+
+    static JSONObject post(Context c, String base, String path, JSONObject body) throws Exception { return call(c, base, "POST", path, body); }
+
+    static JSONObject call(Context c, String base, String method, String path, JSONObject body) throws Exception {
+        String ck = cookie(c);
+        if (ck == null) throw new Fail("라포 앱에서 로그인해 주세요", 401);
+        HttpURLConnection h = (HttpURLConnection) new URL(base + path).openConnection();
+        try {
+            h.setConnectTimeout(3000);
+            h.setReadTimeout(15000);
+            h.setUseCaches(false);
+            h.setInstanceFollowRedirects(false);
+            h.setRequestMethod(method);
+            h.setRequestProperty("Cookie", ck);
+            h.setRequestProperty("X-Rappo", "1");
+            if (body != null) {
+                h.setDoOutput(true);
+                h.setRequestProperty("Content-Type", "application/json");
+                try (OutputStream o = h.getOutputStream()) { o.write(body.toString().getBytes(StandardCharsets.UTF_8)); }
+            }
+            int code = h.getResponseCode();
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            try (InputStream in = code >= 400 ? h.getErrorStream() : h.getInputStream()) {
+                if (in != null) {
+                    byte[] b = new byte[8192];
+                    int n;
+                    while ((n = in.read(b)) > 0 && out.size() < 2_000_000) out.write(b, 0, n);
+                }
+            }
+            String text = out.toString("UTF-8");
+            JSONObject j;
+            try { j = new JSONObject(text.isEmpty() ? "{}" : text); } catch (Exception e) { j = new JSONObject(); }
+            if (code == 401) throw new Fail("라포 앱에서 다시 로그인해 주세요", 401);
+            if (code >= 400) throw new Fail(j.optString("error", "메인 맥이 거절했어요 (" + code + ")"), code);
+            return j;
+        } finally {
+            h.disconnect();
+        }
+    }
+}

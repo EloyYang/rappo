@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/root" android:layout_width="match_parent" android:layout_height="match_parent">
+  <ImageView android:id="@+id/bg" android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/widget_bg" android:scaleType="fitXY" android:importantForAccessibility="no"/>
+  <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:padding="12dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
+      <TextView android:id="@+id/title" android:layout_height="wrap_content" android:text="메인 맥" android:textSize="11sp" style="@style/W.SD" android:maxLines="1" android:ellipsize="end" android:layout_weight="1" android:layout_width="0dp"/>
+      <TextView android:id="@+id/state" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="" android:textSize="11sp" style="@style/W.SD" android:maxLines="1" android:ellipsize="end" android:paddingStart="8dp"/>
+    </LinearLayout>
+    <TextView android:id="@+id/name" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="" android:textSize="12sp" style="@style/W.MD" android:maxLines="1" android:ellipsize="end" android:paddingTop="6dp"/>
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="마지막 정리" android:textSize="11sp" style="@style/W.SD" android:maxLines="1" android:ellipsize="end" android:paddingTop="6dp"/>
+    <TextView android:id="@+id/last" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="–" android:textSize="20sp" style="@style/W.MD" android:maxLines="1" android:ellipsize="end" />
+    <TextView android:id="@+id/run" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="↻ 지금 정리" android:textSize="13sp" style="@style/W.AD" android:maxLines="1" android:ellipsize="end" android:paddingTop="6dp" android:paddingBottom="2dp"/>
+  </LinearLayout>
+</FrameLayout>

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <!-- 위젯 글자: L = 밝은 글자(어두운 배경·투명일 때 그림자), D = 어두운 글자 -->
+  <style name="W" />
+  <style name="W.ML"><item name="android:textColor">#F4F4F6</item><item name="android:shadowColor">#99000000</item><item name="android:shadowRadius">3</item><item name="android:shadowDy">1</item></style>
+  <style name="W.SL"><item name="android:textColor">#C9C9D2</item><item name="android:shadowColor">#99000000</item><item name="android:shadowRadius">3</item><item name="android:shadowDy">1</item></style>
+  <style name="W.AL"><item name="android:textColor">#C4B5FF</item><item name="android:shadowColor">#99000000</item><item name="android:shadowRadius">3</item><item name="android:shadowDy">1</item></style>
+  <style name="W.MD"><item name="android:textColor">#1D1D22</item></style>
+  <style name="W.SD"><item name="android:textColor">#5C5C68</item></style>
+  <style name="W.AD"><item name="android:textColor">#5B3FD0</item></style>
+  <style name="QuickTheme" parent="@android:style/Theme.Material.Dialog.NoActionBar">
+    <item name="android:colorAccent">@color/accent</item>
+    <item name="android:windowCloseOnTouchOutside">true</item>
+  </style>
+  <style name="ConfigTheme" parent="@android:style/Theme.Material.NoActionBar">
+    <item name="android:windowBackground">@color/bg</item>
+    <item name="android:statusBarColor">@color/bg</item>
+    <item name="android:navigationBarColor">@color/bg</item>
+    <item name="android:colorAccent">@color/accent</item>
+  </style>
+</resources>

@@ -60,12 +60,14 @@ public class MainActivity extends Activity {
     FrameLayout root;
     WebView web;
     View setupView, errorView, waitView;
+    String pendingHash;       // 위젯에서 눌러 들어온 화면 (예: #view=para, #note=경로)
     String server;            // 지금 연결한 주소. 예: http://192.168.0.10:8790
     int tries;                // 연결 시도 번호 — 늦게 끝난 예전 시도는 무시
 
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        pendingHash = hashFrom(getIntent());
         WebView.setWebContentsDebuggingEnabled(false);
         root = new FrameLayout(this);
         root.setBackgroundColor(BG);
@@ -316,7 +318,7 @@ public class MainActivity extends Activity {
             s.setSupportMultipleWindows(false);
             s.setJavaScriptCanOpenWindowsAutomatically(false);
             s.setMediaPlaybackRequiresUserGesture(true);
-            s.setUserAgentString(s.getUserAgentString() + " RappoAndroid/0.2");
+            s.setUserAgentString(s.getUserAgentString() + " RappoAndroid/0.3");
             CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
             cm.setAcceptThirdPartyCookies(web, false);
@@ -347,8 +349,28 @@ public class MainActivity extends Activity {
             root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
         if (web.getParent() == null) root.addView(web, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        String h = pendingHash;
+        pendingHash = null;
+        if (h != null) { web.loadUrl(server + "/" + h); return; }
         if (saved != null && web.restoreState(saved) != null) return;
         web.loadUrl(server + "/");
+    }
+
+    // 위젯이 넘겨준 화면 이름 — 라포 웹 안의 화면(#view=…)과 노트(#note=…)만 받는다
+    static String hashFrom(Intent i) {
+        String h = i == null ? null : i.getStringExtra("hash");
+        if (h == null || h.length() > 600) return null;
+        return h.matches("#(view=[a-z]{1,12}|note=[^\\s#]+)") ? h : null;
+    }
+
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        setIntent(i);
+        String h = hashFrom(i);
+        if (h == null) return;
+        if (web != null && server != null && errorView == null && setupView == null) web.loadUrl(server + "/" + h);
+        else pendingHash = h;
     }
 
     void showError(String title, String detail) {
@@ -416,5 +438,6 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         CookieManager.getInstance().flush();
+        Widgets.refreshAll(this);                            // 앱에서 바꾼 것을 위젯에도 바로
     }
 }

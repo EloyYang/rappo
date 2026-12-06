@@ -1528,11 +1528,23 @@ function noteFromHash() {
   if (m[2]) cache.focusEnd = true;
   return decodeURIComponent(m[1]);
 }
-window.addEventListener('hashchange', () => { if (!me.ok) return; const p2 = noteFromHash(); if (p2) openNote(p2); });
+// 주소에 #view=para 같은 게 있으면 그 화면으로 (폰 위젯에서 바로 열기)
+function viewFromHash() {
+  const m = /#view=(\w+)/.exec(location.hash);
+  if (!m) return null;
+  history.replaceState(null, '', location.pathname);
+  return NAV.some((x) => x[0] === m[1]) ? m[1] : null;
+}
+window.addEventListener('hashchange', () => {
+  if (!me.ok) return;
+  const v = viewFromHash(); if (v) { page = v; return render(); }
+  const p2 = noteFromHash(); if (p2) openNote(p2);
+});
 async function start() {
   me = await api('/api/me').catch(() => ({}));
   if (!me.ok) return login();
   if (me.admin && !NAV.some((x) => x[0] === 'mac')) NAV.push(['mac', 'gear', '맥 관리', 'c-orange']);   // 관리자만
+  const v = viewFromHash(); if (v) page = v;
   const path = noteFromHash();
   if (path) { await render(); return openNote(path); }
   render();

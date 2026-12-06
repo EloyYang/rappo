@@ -2,11 +2,17 @@
 <!-- Rappo 안드로이드 앱: 메인 맥의 라포 웹(server.py)을 앱처럼 여는 얇은 껍데기 (데이터는 폰에 저장하지 않음) -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.rappo.android"
-    android:versionCode="2"
-    android:versionName="0.2">
+    android:versionCode="3"
+    android:versionName="0.3">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 빠른 추가의 🎤 : 폰의 음성 입력 앱을 찾기 위해 (안드로이드 11+) -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+    </queries>
     <application
         android:label="라포"
         android:icon="@mipmap/ic_launcher"
@@ -26,5 +32,57 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".QuickAddActivity"
+            android:exported="false"
+            android:theme="@style/QuickTheme"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:windowSoftInputMode="stateVisible|adjustResize" />
+        <activity
+            android:name=".WidgetConfigActivity"
+            android:exported="true"
+            android:theme="@style/ConfigTheme"
+            android:excludeFromRecents="true"
+            android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+        <!-- 위젯: 빠른 추가 -->
+        <receiver android:name=".Widgets$Quick" android:label="빠른 추가" android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_quick_info" />
+        </receiver>
+        <!-- 위젯: 오늘 -->
+        <receiver android:name=".Widgets$Today" android:label="오늘" android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_today_info" />
+        </receiver>
+        <!-- 위젯: 메인 맥 -->
+        <receiver android:name=".Widgets$Mac" android:label="메인 맥" android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_mac_info" />
+        </receiver>
+        <!-- 위젯: 라포 홈 -->
+        <receiver android:name=".Widgets$Home" android:label="라포 홈" android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_home_info" />
+        </receiver>
+        <!-- 위젯: PARA -->
+        <receiver android:name=".Widgets$Para" android:label="PARA" android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_para_info" />
+        </receiver>
     </application>
 </manifest>
