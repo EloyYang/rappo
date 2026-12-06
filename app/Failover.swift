@@ -9,8 +9,11 @@ enum Failover {
     static func net24(_ ip: String) -> String { ip.split(separator: ".").prefix(3).joined(separator: ".") }
 
     /** 메인 맥: 다른 맥이 '나 대신' 메인으로 돌고 있으면 그 맥 (신호가 5분 안). */
-    static func replacedBy(macs: [[String: Any]], me: String, now: TimeInterval) -> [String: Any]? {
-        macs.first { ($0["id"] as? String) != me && ($0["role"] as? String) == "main"
+    /** chosenAt: 이 맥이 메인으로 '직접' 바뀐 때 (돌려받기·손으로 바꾸기). 그 뒤 10분은 대신 맡았던 맥의 옛 기록을 믿지 않는다
+     *  — 넘겨준 맥이 접속으로 다시 열리며 기록을 고치기 전에 이 맥이 먼저 열리기 때문. */
+    static func replacedBy(macs: [[String: Any]], me: String, now: TimeInterval, chosenAt: TimeInterval = 0) -> [String: Any]? {
+        if now - chosenAt < wait { return nil }
+        return macs.first { ($0["id"] as? String) != me && ($0["role"] as? String) == "main"
             && ($0["autoFrom"] as? String) == me && now - (($0["at"] as? Double) ?? 0) < alive }
     }
 

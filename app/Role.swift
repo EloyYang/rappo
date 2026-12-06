@@ -290,7 +290,11 @@ extension AppDelegate {
         if let f = autoFrom, r == .main {
             UserDefaults.standard.set(f["id"], forKey: "autoFrom")
             UserDefaults.standard.set(f["name"], forKey: "autoFromName")
+            UserDefaults.standard.removeObject(forKey: "mainChosenAt")
         } else {
+            // 직접(돌려받기·손으로) 메인이 될 때: 대신 맡았던 맥의 기록이 아직 안 바뀌었어도 다시 내려오지 않게
+            if r == .main { UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "mainChosenAt") }
+            else { UserDefaults.standard.removeObject(forKey: "mainChosenAt") }
             UserDefaults.standard.removeObject(forKey: "autoFrom")
             UserDefaults.standard.removeObject(forKey: "autoFromName")
         }
@@ -632,7 +636,8 @@ extension AppDelegate {
 
     /** 다른 맥이 '이 맥 대신' 메인으로 돌고 있으면 그 맥 정보 (신호가 5분 안). */
     func replacedBy() -> [String: Any]? {
-        Failover.replacedBy(macs: knownMacs(), me: ThisMac.id, now: Date().timeIntervalSince1970)
+        Failover.replacedBy(macs: knownMacs(), me: ThisMac.id, now: Date().timeIntervalSince1970,
+                            chosenAt: UserDefaults.standard.double(forKey: "mainChosenAt"))
     }
 
     /** 메인 맥: 꺼진 사이 다른 맥이 대신 맡았으면 접속으로 (시작할 때·1분마다). true 면 접속으로 바꿈. */
