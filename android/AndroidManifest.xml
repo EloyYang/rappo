@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Rappo 안드로이드 앱: 메인 맥의 라포 웹(server.py)을 앱처럼 여는 얇은 껍데기 (데이터는 폰에 저장하지 않음) -->
+<!-- Rappo 안드로이드 앱: 메인 맥의 라포 웹(server.py)을 앱처럼 여는 껍데기. 오프라인(설정, 기본 꺼짐)을 켜면 메인 맥에 닿지 않을 때 폰의 볼트 폴더로 앱 안 Python 서버(127.0.0.1)를 띄움 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.rappo.android"
-    android:versionCode="8"
-    android:versionName="0.8">
+    android:versionCode="9"
+    android:versionName="0.9">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 오프라인 (설정, 기본 꺼짐): NAS 동기화 앱이 맞춰 두는 볼트 폴더를 읽고 쓰기 위해. 켤 때 사용자가 직접 허용한다 -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <!-- 빠른 추가의 🎤 : 폰의 음성 입력 앱을 찾기 위해 (안드로이드 11+) -->
     <queries>
         <intent>
@@ -20,7 +22,8 @@
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/no_backup"
         android:networkSecurityConfig="@xml/network_security"
-        android:theme="@style/RappoTheme">
+        android:theme="@style/RappoTheme"
+        android:extractNativeLibs="true">
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -56,6 +59,8 @@
                 <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
             </intent-filter>
         </activity>
+        <!-- 오프라인 라포 서버 (Python): 따로 떨어진 프로세스 — 끌 때 프로세스째 내려 메모리를 돌려준다 -->
+        <service android:name=".PyService" android:process=":py" android:exported="false" />
         <!-- 위젯: 빠른 추가 -->
         <service android:name=".WidgetList$Service" android:permission="android.permission.BIND_REMOTEVIEWS" android:exported="false" />
         <receiver android:name=".Widgets$Quick" android:label="빠른 추가" android:exported="true">

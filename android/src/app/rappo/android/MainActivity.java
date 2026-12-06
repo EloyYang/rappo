@@ -34,6 +34,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import org.json.JSONObject;
@@ -67,6 +68,25 @@ public class MainActivity extends Activity {
     String pendingHash;       // 위젯에서 눌러 들어온 화면 (예: #view=para, #note=경로)
     String server;            // 지금 연결한 주소. 예: http://192.168.0.10:8790
     int tries;                // 연결 시도 번호 — 늦게 끝난 예전 시도는 무시
+    boolean offline;          // 지금 폰 안의 오프라인 라포(Offline.BASE)를 보고 있는지
+    boolean pinned;           // 설정에서 '지금 폰 폴더로 열어 보기'로 연 것 — 메인 맥이 닿아도 저절로 돌아가지 않는다
+    TextView offStatus;       // 설정 화면의 오프라인 상태 줄
+    Runnable offSave;         // 설정 화면의 볼트 폴더 저장 + 상태 다시 쓰기
+    final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+    /** 앱을 떠나 3분이 지나면 오프라인 서버를 끈다 (메모리·배터리) */
+    final Runnable stopLater = () -> { if (offline) Offline.stop(this); };
+    /** 오프라인으로 보는 동안 1분마다 메인 맥을 다시 찾고, 닿으면 메인 맥으로 돌아간다 */
+    final Runnable checkMain = new Runnable() {
+        public void run() {
+            if (!offline || pinned) return;
+            final List<String> list = candidates();
+            new Thread(() -> {
+                String[] w = probeAny(MainActivity.this, list);
+                if (w != null) runOnUiThread(() -> { if (offline && !isFinishing()) connect(null); });
+            }).start();
+            ui.postDelayed(this, 60_000);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -179,6 +199,7 @@ public class MainActivity extends Activity {
                 if (!out.contains(n)) out.add(n);
             }
             if (out.isEmpty()) { err.setText("주소를 하나 이상 넣어 주세요."); return; }
+            if (offSave != null) offSave.run();                 // 볼트 폴더 칸에 쓴 것도 저장
             saveUrls(this, out);
             server = out.get(0);
             InputMethodManager im = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
@@ -253,10 +274,87 @@ public class MainActivity extends Activity {
         bp.topMargin = dp(18);
         box.addView(go, bp);
         box.addView(note);
+        offlineSection(box);
         sv.addView(box);
         setupView = sv;
         root.addView(sv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         ((ViewGroup) rows.getChildAt(0)).getChildAt(0).requestFocus();
+    }
+
+    /** 설정 화면 아래: 메인 맥이 꺼져 있을 때 폰의 동기화 폴더로 쓰기 */
+    void offlineSection(LinearLayout box) {
+        TextView h = text("오프라인", 13, MUTED, true);
+        h.setPadding(0, dp(32), 0, dp(6));
+        box.addView(h);
+        Switch sw = new Switch(this);
+        sw.setText("메인 맥에 닿지 않으면 폰의 폴더로 쓰기");
+        sw.setTextColor(FG);
+        sw.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        sw.setChecked(Offline.on(this));
+        box.addView(sw, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+        TextView vl = text("볼트 폴더 (NAS 동기화 앱이 맞춰 두는 옵시디언 폴더)", 12, MUTED, false);
+        vl.setPadding(0, dp(8), 0, dp(4));
+        box.addView(vl);
+        EditText path = new EditText(this);
+        path.setSingleLine(true);
+        path.setText(Offline.vault(this));
+        path.setTextColor(FG);
+        path.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        path.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        path.setPadding(dp(14), dp(10), dp(14), dp(10));
+        path.setBackground(round(FIELD, LINE, 10));
+        box.addView(path);
+        offStatus = text(Offline.status(this), 13, MUTED, false);
+        offStatus.setPadding(0, dp(8), 0, dp(4));
+        box.addView(offStatus);
+        Button perm = new Button(this);
+        perm.setText("파일 접근 허용하기");
+        perm.setAllCaps(false);
+        perm.setTextColor(FG);
+        perm.setBackground(round(FIELD, LINE, 10));
+        perm.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName())));
+            } catch (Exception e) {
+                startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+            }
+        });
+        perm.setVisibility(Offline.access() ? View.GONE : View.VISIBLE);
+        box.addView(perm, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46)));
+        Button tryIt = new Button(this);
+        tryIt.setText("지금 폰 폴더로 열어 보기");
+        tryIt.setAllCaps(false);
+        tryIt.setTextColor(FG);
+        tryIt.setBackground(round(FIELD, LINE, 10));
+        tryIt.setOnClickListener(v -> {
+            offSave.run();
+            if (!Offline.access() || !Offline.isVault(Offline.vault(this))) return;
+            if (!Offline.on(this)) { Offline.setOn(this, true); sw.setChecked(true); }
+            root.removeView(setupView);
+            setupView = null;
+            pinned = true;
+            openOffline(false);
+        });
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
+        tp.topMargin = dp(8);
+        box.addView(tryIt, tp);
+        TextView n = text("메인 맥이 꺼져 있거나 닿지 않을 때 이 폴더로 라포를 폰 안에서 열어요. 고친 내용은 폴더에 저장되고, NAS 동기화 앱이 메인 맥과 맞춰 줘요. 정리·AI·맥 관리는 메인 맥이 켜지면 돼요.\n\n앱을 보고 있을 때만 돌고, 앱을 떠나 3분이 지나면 꺼져요. 처음 열 때는 30초쯤 걸려요.", 12, MUTED, false);
+        n.setPadding(0, dp(10), 0, 0);
+        box.addView(n);
+        Runnable save = () -> {
+            String v = path.getText().toString().trim();
+            if (!v.isEmpty() && !v.equals(Offline.vault(this))) Offline.setVault(this, v);
+            offStatus.setText(Offline.status(this));
+            perm.setVisibility(Offline.access() ? View.GONE : View.VISIBLE);
+        };
+        path.setOnFocusChangeListener((v, f) -> { if (!f) save.run(); });
+        path.setOnEditorActionListener((v, id, ev) -> { save.run(); return false; });
+        sw.setOnCheckedChangeListener((b, on) -> {
+            save.run();
+            Offline.setOn(this, on);
+            if (on && !Offline.access()) perm.performClick();
+        });
+        offSave = save;
     }
 
     /** 넣어 둔 주소 목록. 예전 버전이 남긴 주소 하나(KEY_URL)도 읽는다. */
@@ -398,15 +496,64 @@ public class MainActivity extends Activity {
                 if (waitView != null) { root.removeView(waitView); waitView = null; }
                 if (home != null && !home.isEmpty()) prefs().edit().putString(KEY_HOME, home).apply();
                 if (pick == null) {
+                    if (Offline.ready(this)) { openOffline(keep); return; }
                     if (!list.isEmpty()) server = list.get(list.size() - 1);
-                    showError("메인 맥에 연결하지 못했어요", "");
+                    offline = false;
+                    showError("메인 맥에 연결하지 못했어요", Offline.on(this) ? "오프라인: " + Offline.status(this) : "");
                     return;
+                }
+                if (offline) {                        // 메인 맥에 다시 닿았다 — 폰 안의 서버는 끈다
+                    offline = false;
+                    pinned = false;
+                    ui.removeCallbacks(checkMain);
+                    Offline.stop(this);
                 }
                 boolean moved = !pick.equals(server);
                 if (keep && !moved && errorView == null && web != null && web.getUrl() != null) return;
                 if (errorView != null) { root.removeView(errorView); errorView = null; }
                 server = pick;
                 openWeb(moved ? null : saved);
+            });
+        }).start();
+    }
+
+    // ---------- 오프라인: 폰의 동기화 폴더로 ----------
+    /** keep: 이미 오프라인 화면을 보고 있으면 서버가 살아 있는지만 확인한다. */
+    void openOffline(boolean keep) {
+        boolean showing = keep && offline && web != null && errorView == null && web.getUrl() != null;
+        if (!showing) {
+            if (errorView != null) { root.removeView(errorView); errorView = null; }
+            if (waitView != null) root.removeView(waitView);
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setGravity(Gravity.CENTER);
+            box.setBackgroundColor(BG);
+            box.setClickable(true);
+            box.addView(text("메인 맥에 닿지 않아요 · 폰의 폴더로 여는 중…", 15, MUTED, false));
+            waitView = box;
+            root.addView(box, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        final int my = ++tries;
+        new Thread(() -> {
+            boolean was = Offline.alive();
+            boolean ok = was || Offline.start(this);
+            runOnUiThread(() -> {
+                if (my != tries || isFinishing()) return;
+                if (waitView != null) { root.removeView(waitView); waitView = null; }
+                if (!ok) {
+                    offline = false;
+                    showError("오프라인 라포를 띄우지 못했어요", "볼트: " + Offline.vault(this) + " · " + Offline.status(this));
+                    return;
+                }
+                CookieManager cm = CookieManager.getInstance();
+                cm.setCookie(Offline.BASE, "rappo_session=" + Offline.key(this) + "; Path=/; HttpOnly; SameSite=Strict");
+                cm.flush();
+                boolean already = showing && was;
+                offline = true;
+                server = Offline.BASE;
+                ui.removeCallbacks(checkMain);
+                ui.postDelayed(checkMain, 60_000);
+                if (!already) openWeb(null);
             });
         }).start();
     }
@@ -427,7 +574,7 @@ public class MainActivity extends Activity {
             s.setSupportMultipleWindows(false);
             s.setJavaScriptCanOpenWindowsAutomatically(false);
             s.setMediaPlaybackRequiresUserGesture(true);
-            s.setUserAgentString(s.getUserAgentString() + " RappoAndroid/0.8");
+            s.setUserAgentString(s.getUserAgentString() + " RappoAndroid/0.9");
             CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
             cm.setAcceptThirdPartyCookies(web, false);
@@ -438,6 +585,7 @@ public class MainActivity extends Activity {
                     Uri u = req.getUrl();
                     if (sameOrigin(u)) return false;
                     String sc = u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT);
+                    if (sc.equals("rappo") && "settings".equals(u.getHost())) { showSetup(null); return true; }   // 웹 위 톱니 → 앱 설정
                     if (sc.equals("http") || sc.equals("https") || sc.equals("mailto") || sc.equals("tel")) {
                         try { startActivity(new Intent(Intent.ACTION_VIEW, u).addCategory(Intent.CATEGORY_BROWSABLE)); }
                         catch (ActivityNotFoundException ignored) { }
@@ -506,6 +654,7 @@ public class MainActivity extends Activity {
         change.setAllCaps(false);
         change.setTextColor(FG);
         change.setBackground(round(FIELD, LINE, 10));
+        change.setText(Offline.on(this) ? "주소 · 오프라인 설정" : "주소 바꾸기 · 오프라인 설정");
         change.setOnClickListener(v -> showSetup(null));
         LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
         box.addView(retry, bp);
@@ -520,6 +669,11 @@ public class MainActivity extends Activity {
     public boolean onKeyDown(int code, KeyEvent ev) {
         if (code == KeyEvent.KEYCODE_BACK && setupView == null && errorView == null && web != null && web.canGoBack()) {
             web.goBack();
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_BACK && pinned && setupView == null && errorView == null && web != null && !web.canGoBack()) {
+            pinned = false;                                    // 열어 본 오프라인에서 뒤로 = 메인 맥으로
+            connect(null);
             return true;
         }
         if (code == KeyEvent.KEYCODE_BACK && setupView != null && web != null && server != null && prefs().getString(KEY_URL, null) != null) {
@@ -560,5 +714,27 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (web != null) { web.onResume(); web.resumeTimers(); }
+        if (offSave != null && setupView != null) offSave.run();     // 권한 화면에서 돌아오면 상태를 다시
+        if (offline) { ui.removeCallbacks(checkMain); ui.postDelayed(checkMain, 5_000); }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        ui.removeCallbacks(stopLater);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        ui.removeCallbacks(checkMain);
+        if (offline) ui.postDelayed(stopLater, 180_000);
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        ui.removeCallbacksAndMessages(null);
+        if (offline) Offline.stop(this);
     }
 }

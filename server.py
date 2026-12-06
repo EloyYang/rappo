@@ -53,6 +53,8 @@ OFFLINE = os.environ.get("RAPPO_OFFLINE") == "1"
 OFFLINE_USER = os.environ.get("RAPPO_OFFLINE_USER", "")
 # 메뉴바 앱(맥 위젯)이 이 맥 안에서 부를 때 쓰는 열쇠 — 앱이 켤 때마다 새로 만들어 알려 준다
 APP_KEY = os.environ.get("RAPPO_APP_KEY", "")
+OFFLINE_KEY = os.environ.get("RAPPO_OFFLINE_KEY", "")     # 폰 오프라인: 앱이 띄울 때마다 새로 만든 열쇠 (같은 폰의 다른 앱이 127.0.0.1 로 못 들어오게)
+WARM_SEC = max(30, int(os.environ.get("RAPPO_WARM_SEC", "120") or 120))
 OFFLINE_MSG = "오프라인이에요 — 메인 맥이 켜지면 할 수 있어요"
 OFFLINE_BLOCK = {"/api/mac", "/api/ai", "/api/convsum", "/api/mailsum", "/api/handover", "/api/setup", "/api/password"}
 STATE = Path(os.environ.get("RAPPO_STATE", str(HERE / "state")))
@@ -2291,7 +2293,9 @@ class H(BaseHTTPRequestHandler):
         if not u and APP_KEY and self.local() and hmac.compare_digest(self.headers.get("X-Rappo-App-Key", ""), APP_KEY):
             admins = sorted(k for k, v in users().items() if v.get("admin"))
             return admins[0] if admins else ""
-        if not u and OFFLINE and OFFLINE_USER and self.local() and OFFLINE_USER in users():
+        if not u and OFFLINE and OFFLINE_KEY and self.local() and hmac.compare_digest(self.sid(), OFFLINE_KEY):
+            return OFFLINE_USER or "me"
+        if not u and OFFLINE and not OFFLINE_KEY and OFFLINE_USER and self.local() and OFFLINE_USER in users():
             return OFFLINE_USER
         return u
 
@@ -2552,11 +2556,6 @@ class H(BaseHTTPRequestHandler):
         """첫 화면: app.js·style.css 등에 내용 표시(?v=)를 붙여, 폰이 저장해 둔 것을 쓰다가 바뀐 파일만 다시 받게."""
         html = (WEB / "index.html").read_text(encoding="utf-8")
         html = re.sub(r'(/static/([\w.-]+\.(?:js|css|png|webmanifest)))"', lambda m: f'{m.group(1)}?v={asset_ver(m.group(2))}"', html)
-        if OFFLINE:
-            bar = ('<div id="offline-bar" style="position:sticky;top:0;z-index:999;background:#4a3a10;color:#fac775;'
-                   'font:13px/1.4 -apple-system,sans-serif;padding:7px 14px;text-align:center">'
-                   '오프라인 · 이 맥의 동기화 폴더로 열었어요. 고친 내용은 NAS 가 메인 맥에 맞춰 줘요 · 정리·AI 는 메인 맥이 켜지면</div>')
-            html = html.replace("<body>", "<body>" + bar, 1)
         self.send(200, html.encode("utf-8"), "text/html; charset=utf-8")
 
     def static(self, name: str, keep: bool = False):
@@ -2690,7 +2689,7 @@ def warm_loop():
                 last = v
         except Exception:
             pass
-        time.sleep(120)
+        time.sleep(WARM_SEC)
 
 
 if __name__ == "__main__":

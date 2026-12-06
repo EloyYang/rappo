@@ -154,11 +154,20 @@ async function toggleFav(path, on) {
   document.querySelector('.side')?.replaceWith(sideNav());
   toast(on ? '즐겨찾기에 넣었어요' : '즐겨찾기에서 뺐어요');
 }
+/** 폰 앱(0.9+) 안에서 열었을 때만: 앱의 주소·오프라인 설정을 여는 톱니 */
+function appSettings() {
+  const m = navigator.userAgent.match(/RappoAndroid\/(\d+)\.(\d+)/);
+  return !!m && (+m[1] > 0 || +m[2] >= 9);
+}
 function shell(content) {
   const side = sideNav();
   const top = h('div', { cls: 'topbar' }, h('button', { cls: 'cmdk', onclick: () => palette() },
     icon('search', 15), h('span', { cls: 'q' }, '검색하거나 AI 에게 묻기…'), h('kbd', {}, '⌘'), h('kbd', {}, 'K')),
-    h('button', { cls: 'ai-toggle' + (aiOpen ? ' on' : ''), title: 'AI 패널 (⌘J)', onclick: () => toggleAI() }, icon('spark', 15), 'AI', h('kbd', {}, '⌘J')));
+    h('button', { cls: 'ai-toggle' + (aiOpen ? ' on' : ''), title: 'AI 패널 (⌘J)', onclick: () => toggleAI() }, icon('spark', 15), 'AI', h('kbd', {}, '⌘J')),
+    me.offline ? h('button', { cls: 'offline-tag', title: '오프라인 · 이 기기의 동기화 폴더로 열었어요',
+      onclick: () => toast('오프라인 · 이 기기의 동기화 폴더로 열었어요. 고친 내용은 NAS 가 메인 맥에 맞춰 줘요. 정리·AI 는 메인 맥이 켜지면 돼요') },
+      h('span', { cls: 'dot' }), '오프라인') : null,
+    appSettings() ? h('button', { cls: 'icon-btn app-set', title: '앱 설정 (주소 · 오프라인)', 'aria-label': '앱 설정', onclick: () => { location.href = 'rappo://settings'; } }, icon('gear', 17)) : null);
   return h('div', { cls: 'shell' + (aiOpen ? ' ai-open' : '') }, side, h('main', { cls: 'main' }, top, ...content), aiPanel());
 }
 

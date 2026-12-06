@@ -3,7 +3,8 @@ import SwiftUI
 
 // 맥 바탕화면 위젯 5종: 빠른 추가 · 오늘 · 정리 · 라포 홈 · PARA (폰 위젯과 같은 모양·크기 규칙).
 // - 라포 앱이 바탕화면 높이(다른 창 뒤)에 직접 띄운다. 메뉴바 라포 › 위젯 에서 하나씩 켜고 끈다.
-// - 끌어서 옮기고, 오른쪽 아래 모서리를 끌어서 칸 단위(폰 홈 화면처럼)로 크기를 바꾼다. 자리·크기·배경은 기억.
+// - 평소에는 움직이지 않는다. '위젯 편집'(메뉴바 라포 › 위젯, 또는 위젯 오른쪽 클릭)에서 끌어서 옮기고,
+//   오른쪽 아래 모서리로 칸 단위(폰 홈 화면처럼) 크기를 바꾸고, − 로 빼고, 아래 '위젯 추가' 막대에서 더한다. 자리·크기·배경은 기억.
 // - 메인 맥: 이 맥 라포 서버에서(앱 열쇠로), 정리 상태는 앱이 직접. 접속 맥: 메인 맥에서, 메인 맥이 꺼져 있으면 오프라인 폴더에서.
 
 enum WKind: String, CaseIterable {
@@ -53,6 +54,7 @@ final class DeskModel: ObservableObject {
     @Published var macMsg = ""
     @Published var offline = false
     @Published var tick = 0                   // 배경·크기 설정이 바뀌면 다시 그리게
+    @Published var editing = false            // 위젯 편집 중 (옮기기·크기·빼기·추가)
     weak var desk: DeskWidgets?
 }
 
@@ -66,38 +68,14 @@ final class DeskPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
-/** 오른쪽 아래 모서리: 끌어서 크기 바꾸기 (놓으면 칸에 맞춤) */
-final class ResizeGrip: NSView {
-    var onEnd: (() -> Void)?
-    var kind: WKind = .today
-    private var start: NSPoint = .zero
-    private var startFrame: NSRect = .zero
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
-    override func mouseDown(with e: NSEvent) { start = NSEvent.mouseLocation; startFrame = window?.frame ?? .zero }
-    override func mouseDragged(with e: NSEvent) {
-        guard let w = window else { return }
-        let p = NSEvent.mouseLocation
-        let mn = WGrid.size(kind.minCells.0, kind.minCells.1)
-        let nw = max(mn.width, startFrame.width + (p.x - start.x))
-        let nh = max(mn.height, startFrame.height - (p.y - start.y))
-        w.setFrame(NSRect(x: startFrame.minX, y: startFrame.maxY - nh, width: nw, height: nh), display: true)
-    }
-    override func mouseUp(with e: NSEvent) { onEnd?() }
-    override func draw(_ r: NSRect) {
-        NSColor.white.withAlphaComponent(0.35).setStroke()
-        for i in 0..<3 {
-            let o = CGFloat(i) * 4 + 3
-            let p = NSBezierPath(); p.lineWidth = 1.2
-            p.move(to: NSPoint(x: bounds.maxX - o, y: 2)); p.line(to: NSPoint(x: bounds.maxX - 2, y: o)); p.stroke()
-        }
-    }
-}
-
 final class DeskWidgets: NSObject, NSWindowDelegate {
     weak var app: AppDelegate?
     let model = DeskModel()
     private var panels: [WKind: DeskPanel] = [:]
     private var retries: [WKind: Int] = [:]
+    private var tray: DeskPanel?
+    private var escMon: Any?
+    private var dragStart: (NSPoint, NSRect)?
     private var timer: Timer?
     private var macTimer: Timer?
     private let session: URLSession = {
@@ -139,6 +117,7 @@ final class DeskWidgets: NSObject, NSWindowDelegate {
         if isOn(k) { setConf(k) { $0["on"] = false }; panels[k]?.orderOut(nil); panels[k] = nil }
         else { setConf(k) { $0["on"] = true }; show(k); refresh(k) }
         startTimers()
+        model.tick += 1
     }
     func show(_ k: WKind) {
         if let p = panels[k] { p.orderFront(nil); return }
@@ -156,22 +135,15 @@ final class DeskWidgets: NSObject, NSWindowDelegate {
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true
-        p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)    // 바탕화면 아이콘 위, 다른 창 아래
+        p.level = model.editing ? .floating : DeskWidgets.deskLevel
         p.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
-        p.isMovableByWindowBackground = true
+        p.isMovableByWindowBackground = false     // 옮기기·크기는 편집 중에만 (WidgetRoot 의 끌기)
         p.hidesOnDeactivate = false
         p.delegate = self
         let host = NSHostingView(rootView: WidgetRoot(kind: k, model: model))
         host.frame = NSRect(origin: .zero, size: sz)
         host.autoresizingMask = [.width, .height]
-        let box = NSView(frame: NSRect(origin: .zero, size: sz))
-        box.addSubview(host)
-        let g = ResizeGrip(frame: NSRect(x: sz.width - 16, y: 0, width: 16, height: 16))
-        g.kind = k
-        g.autoresizingMask = [.minXMargin, .maxYMargin]
-        g.onEnd = { [weak self, weak p] in self?.snap(k, p) }
-        box.addSubview(g)
-        p.contentView = box
+        p.contentView = host
         p.orderFront(nil)
         panels[k] = p
     }
@@ -181,11 +153,78 @@ final class DeskWidgets: NSObject, NSWindowDelegate {
         let (c, r) = WGrid.cells(p.frame.size, k)
         setSize(k, c, r)
     }
+    static let deskLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)    // 바탕화면 아이콘 위, 다른 창 아래
+
+    // MARK: 편집 (옮기기·크기·빼기·추가)
+    func setEditing(_ on: Bool) {
+        guard model.editing != on else { if on { tray?.makeKeyAndOrderFront(nil) }; return }
+        model.editing = on
+        for p in panels.values { p.level = on ? .floating : DeskWidgets.deskLevel; p.orderFront(nil) }   // 편집 중엔 다른 창 위로
+        if on { showTray() } else {
+            tray?.orderOut(nil); tray = nil
+            if let m = escMon { NSEvent.removeMonitor(m); escMon = nil }
+        }
+    }
+    @objc func editItem() { setEditing(true) }
+    private func showTray() {
+        let sz = NSSize(width: 600, height: 168)
+        let vf = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let p = DeskPanel(contentRect: NSRect(x: vf.midX - sz.width / 2, y: vf.minY + 28, width: sz.width, height: sz.height),
+                          styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.level = .floating
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        p.hidesOnDeactivate = false
+        p.isMovableByWindowBackground = true
+        p.contentView = NSHostingView(rootView: EditTray(model: model))
+        p.makeKeyAndOrderFront(nil)
+        tray = p
+        escMon = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            if e.keyCode == 53, self?.model.editing == true { self?.setEditing(false); return nil }   // Esc
+            return e
+        }
+    }
+    /** 끌기 (편집 중): resize 면 오른쪽 아래 모서리로 크기, 아니면 옮기기. 놓으면 칸에 맞춘다. */
+    func drag(_ k: WKind, resize: Bool, end: Bool = false) {
+        guard let p = panels[k] else { return }
+        if end {
+            dragStart = nil
+            if resize { snap(k, p) } else { snapPos(k) }
+            return
+        }
+        if dragStart == nil { dragStart = (NSEvent.mouseLocation, p.frame) }
+        guard let (m, f) = dragStart else { return }
+        let q = NSEvent.mouseLocation, dx = q.x - m.x, dy = q.y - m.y
+        if resize {
+            let mn = WGrid.size(k.minCells.0, k.minCells.1), mx = WGrid.size(6, 5)
+            let w = min(mx.width, max(mn.width, f.width + dx)), h = min(mx.height, max(mn.height, f.height - dy))
+            p.setFrame(NSRect(x: f.minX, y: f.maxY - h, width: w, height: h), display: true)
+        } else {
+            p.setFrameOrigin(NSPoint(x: f.minX + dx, y: f.minY + dy))
+        }
+    }
+    /** 자리를 화면 칸(폰 홈 화면처럼)에 맞춘다 — 왼쪽 위 기준, 화면 밖으로 나가지 않게 */
+    func snapPos(_ k: WKind) {
+        guard let p = panels[k] else { return }
+        let vf = (p.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let sx = WGrid.cw + WGrid.gap, sy = WGrid.ch + WGrid.gap, m = WGrid.gap * 2
+        var x = vf.minX + m + ((p.frame.minX - vf.minX - m) / sx).rounded() * sx
+        var top = vf.maxY - m - ((vf.maxY - m - p.frame.maxY) / sy).rounded() * sy
+        x = min(max(x, vf.minX + m), vf.maxX - m - p.frame.width)
+        top = max(min(top, vf.maxY - m), vf.minY + m + p.frame.height)
+        p.setFrame(NSRect(x: x, y: top - p.frame.height, width: p.frame.width, height: p.frame.height), display: true, animate: true)
+        setConf(k) { $0["x"] = Double(p.frame.minX); $0["y"] = Double(p.frame.minY) }
+    }
+    func cells(_ k: WKind) -> (Int, Int) { let c = conf(k); return (c["cols"] as? Int ?? k.cells.0, c["rows"] as? Int ?? k.cells.1) }
+
     func setSize(_ k: WKind, _ c: Int, _ r: Int) {
         guard let p = panels[k] else { return }
         let s = WGrid.size(c, r)
         p.setFrame(NSRect(x: p.frame.minX, y: p.frame.maxY - s.height, width: s.width, height: s.height), display: true, animate: true)
         setConf(k) { $0["cols"] = c; $0["rows"] = r; $0["x"] = Double(p.frame.minX); $0["y"] = Double(p.frame.minY) }
+        model.tick += 1
     }
     func windowDidMove(_ n: Notification) {
         guard let w = n.object as? NSWindow, let k = panels.first(where: { $0.value === w })?.key else { return }
@@ -337,6 +376,11 @@ final class DeskWidgets: NSObject, NSWindowDelegate {
         if app.server?.isRunning == true, let u = URL(string: "http://127.0.0.1:\(app.serverPort)/" + hash) { NSWorkspace.shared.open(u) }
         else { app.openDashboard() }
     }
+    /** PARA 노트·프로젝트 열기 — 경로는 볼트 기준이라 앞에 vault: (라포 웹의 PARA 화면과 같게) */
+    func openNote(_ path: String) {
+        guard !path.isEmpty else { openWeb("#view=para"); return }
+        openWeb("#note=" + (("vault:" + path).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""))
+    }
     func quickAdd(_ k: AddKind?) {
         if let n = app?.notch, n.openAdd(k) { return }
         openWeb(k == nil ? "#view=search" : "#view=home")
@@ -383,7 +427,11 @@ final class DeskWidgets: NSObject, NSWindowDelegate {
             v.cacheDisplay(in: v.bounds, to: rep)
             if let d = rep.representation(using: .png, properties: [:]) { try? d.write(to: URL(fileURLWithPath: dir + "/\(k.rawValue).png")); n += 1 }
         }
-        var st: [String: Any] = ["panels": panels.keys.map { $0.rawValue }, "offline": model.offline]
+        if let v = tray?.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+            v.cacheDisplay(in: v.bounds, to: rep)
+            if let d = rep.representation(using: .png, properties: [:]) { try? d.write(to: URL(fileURLWithPath: dir + "/edit-tray.png")); n += 1 }
+        }
+        var st: [String: Any] = ["panels": panels.keys.map { $0.rawValue }, "offline": model.offline, "editing": model.editing]
         for k in WKind.allCases { st[k.rawValue] = ["data": model.data[k].map { Array($0.keys).sorted() } ?? [], "err": model.err[k] ?? ""] }
         if let d = try? JSONSerialization.data(withJSONObject: st, options: .prettyPrinted) { try? d.write(to: URL(fileURLWithPath: dir + "/state.json")) }
         return n
@@ -391,6 +439,7 @@ final class DeskWidgets: NSObject, NSWindowDelegate {
 }
 
 extension DeskWidgets: NSMenuDelegate {
+    @objc func toggleEditItem() { setEditing(!model.editing) }
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         for k in WKind.allCases {
@@ -402,10 +451,14 @@ extension DeskWidgets: NSMenuDelegate {
             menu.addItem(i)
         }
         menu.addItem(.separator())
+        let e = NSMenuItem(title: model.editing ? "위젯 편집 끝내기" : "위젯 편집…", action: #selector(toggleEditItem), keyEquivalent: "")
+        e.target = self
+        e.image = AppDelegate.symbol("slider.horizontal.3")
+        menu.addItem(e)
         let r = NSMenuItem(title: "모두 새로 고침", action: #selector(refreshAllItem), keyEquivalent: "")
         r.target = self
         menu.addItem(r)
-        let t = NSMenuItem(title: "끌어서 옮기고, 오른쪽 아래 모서리로 크기를 바꿔요 · 오른쪽 클릭으로 배경", action: nil, keyEquivalent: "")
+        let t = NSMenuItem(title: "편집에서 옮기기·크기·빼기·추가 · 오른쪽 클릭으로 배경", action: nil, keyEquivalent: "")
         t.isEnabled = false
         menu.addItem(t)
     }
@@ -436,9 +489,12 @@ struct WidgetRoot: View {
                 }
                 .padding(.horizontal, 14).padding(.vertical, 11)
                 .shadow(color: a < 0.35 ? .black.opacity(0.45) : .clear, radius: 2, y: 1)    // 투명하면 글자에 옅은 그림자
+                if model.editing { EditOverlay(kind: kind, size: g.size, desk: desk) }
             }
         }
         .contextMenu {
+            Button(model.editing ? "위젯 편집 끝내기" : "위젯 편집") { desk?.setEditing(!(model.editing)) }
+            Divider()
             Button("새로 고침") { desk?.refresh(kind) }
             Menu("크기") {
                 ForEach(sizes(kind), id: \.self) { s in
@@ -823,7 +879,7 @@ struct ParaW: View {
                             Pill(text: st, on: st.contains("진행"), th: th)
                         }
                         .contentShape(Rectangle())
-                        .onTapGesture { model.desk?.openWeb("#note=" + (js(x, "path").addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")) }
+                        .onTapGesture { model.desk?.openNote(js(x, "path")) }
                     }
                     if !projects.isEmpty { Text("프로젝트").font(.system(size: 11)).foregroundColor(th.muted).padding(.top, 5) }
                     ForEach(0..<projects.count, id: \.self) { i in
@@ -835,12 +891,126 @@ struct ParaW: View {
                             Pill(text: (x["progress"] as? NSNumber).map { "\($0.intValue)%" } ?? "진행 중", on: true, th: th)
                         }
                         .contentShape(Rectangle())
-                        .onTapGesture { model.desk?.openWeb("#note=" + (js(x, "path").addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")) }
+                        .onTapGesture { model.desk?.openNote(js(x, "path")) }
                     }
                 }
             }
             WErr(model: model, kind: .para, th: th)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+
+// MARK: - 편집 모드
+
+let editPurple = Color(red: 0xB4 / 255, green: 0xA2 / 255, blue: 0xFF / 255)
+
+/** 편집 중 위젯 위에 덮는 것: 점선 테두리 · 왼쪽 위 − (빼기) · 오른쪽 위 칸 수 · 오른쪽 아래 둥근 손잡이(크기). 가운데를 끌면 옮긴다. */
+struct EditOverlay: View {
+    let kind: WKind
+    let size: CGSize
+    let desk: DeskWidgets?
+    var body: some View {
+        let (c, r) = WGrid.cells(size, kind)
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color.black.opacity(0.18))
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { _ in desk?.drag(kind, resize: false) }
+                    .onEnded { _ in desk?.drag(kind, resize: false, end: true) })
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(editPurple, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                .allowsHitTesting(false)
+            Button { desk?.close(kind) } label: {
+                ZStack {
+                    Circle().fill(Color(red: 0.89, green: 0.26, blue: 0.26))
+                    Rectangle().fill(.white).frame(width: 9, height: 2).cornerRadius(1)
+                }
+                .frame(width: 20, height: 20)
+                .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+            }
+            .buttonStyle(.plain)
+            .help("위젯 빼기")
+            .offset(x: 7, y: 7)
+            Text("\(c)×\(r)")
+                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                .foregroundColor(.white)
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(Capsule().fill(Color.black.opacity(0.55)))
+                .frame(width: size.width - 10, alignment: .trailing)
+                .offset(y: 8)
+                .allowsHitTesting(false)
+            CornerGrip()
+                .stroke(editPurple, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                .frame(width: 30, height: 30)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { _ in desk?.drag(kind, resize: true) }
+                    .onEnded { _ in desk?.drag(kind, resize: true, end: true) })
+                .help("끌어서 크기 바꾸기")
+                .offset(x: size.width - 30, y: size.height - 30)
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+}
+
+/** 위젯의 둥근 오른쪽 아래 모서리(반지름 18)를 따라 휘어진 손잡이 */
+struct CornerGrip: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        let rad: CGFloat = 13, c = CGPoint(x: r.maxX - 18, y: r.maxY - 18)
+        p.addArc(center: c, radius: rad, startAngle: .degrees(5), endAngle: .degrees(85), clockwise: false)
+        return p
+    }
+}
+
+/** 편집 중 화면 아래 가운데: 위젯 추가 막대 */
+struct EditTray: View {
+    @ObservedObject var model: DeskModel
+    var body: some View {
+        let desk = model.desk
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text("위젯 추가").font(.system(size: 14, weight: .bold)).foregroundColor(.white)
+                Text("끌어서 옮기고 · 모서리로 크기 · − 로 빼기").font(.system(size: 11.5)).foregroundColor(.white.opacity(0.55))
+                Spacer()
+                Button { desk?.setEditing(false) } label: {
+                    Text("완료").font(.system(size: 12.5, weight: .semibold)).foregroundColor(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 5)
+                        .background(Capsule().fill(Color(red: 0x6A / 255, green: 0x4F / 255, blue: 0xE0 / 255)))
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.defaultAction)
+            }
+            HStack(spacing: 10) {
+                ForEach(WKind.allCases, id: \.self) { k in
+                    let on = desk?.isOn(k) ?? false
+                    let cs = desk?.cells(k) ?? k.cells
+                    Button { if !on { desk?.toggle(k) } } label: {
+                        VStack(spacing: 5) {
+                            Image(systemName: k.symbol).font(.system(size: 19, weight: .regular)).foregroundColor(on ? .white : editPurple)
+                            Text(k.title).font(.system(size: 12, weight: .semibold)).foregroundColor(.white).lineLimit(1)
+                            Text(on ? "✓ 있음" : "+ \(cs.0)×\(cs.1)").font(.system(size: 10.5).monospacedDigit())
+                                .foregroundColor(on ? .white.opacity(0.6) : editPurple)
+                        }
+                        .frame(maxWidth: .infinity).frame(height: 86)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(on ? 0.05 : 0.10)))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(on ? 0.04 : 0.12), lineWidth: 1))
+                        .opacity(on ? 0.5 : 1)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(on)
+                    .help(on ? "이미 바탕화면에 있어요" : "바탕화면에 더하기")
+                }
+            }
+        }
+        .padding(16)
+        .frame(width: 600, height: 168)
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(red: 28 / 255, green: 28 / 255, blue: 34 / 255).opacity(0.95)))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+        .id(model.tick)
     }
 }

@@ -105,7 +105,7 @@ public final class WidgetList {
                 }
                 v.setViewVisibility(R.id.pl, View.VISIBLE);
                 Widgets.Render.pillOn(v, R.id.pl, x.optString("status"), x.optString("status").contains("진행"), light);
-                open(v, R.id.r, "#note=" + Uri.encode(x.optString("path")));
+                open(v, R.id.r, "#note=" + Uri.encode("vault:" + x.optString("path")));      // PARA 경로는 볼트 기준
                 out.add(v);
             }
             if (pn > 0) out.add(head(c, light, "프로젝트", ""));
@@ -121,7 +121,7 @@ public final class WidgetList {
                 Object pg = x.opt("progress");
                 v.setViewVisibility(R.id.pl, View.VISIBLE);
                 Widgets.Render.pillOn(v, R.id.pl, pg instanceof Number ? ((Number) pg).intValue() + "%" : "진행 중", true, light);
-                open(v, R.id.r, "#note=" + Uri.encode(x.optString("path")));
+                open(v, R.id.r, "#note=" + Uri.encode("vault:" + x.optString("path")));      // PARA 경로는 볼트 기준
                 out.add(v);
             }
         }

@@ -31,6 +31,43 @@ echo "· DEX"
 "$BT/d8" --release --min-api 26 --lib "$PLAT" --output "$OUT/dex" $(find "$OUT/classes" -name '*.class')
 cp "$OUT/base.apk" "$OUT/unsigned.apk"
 (cd "$OUT/dex" && zip -q -j "$OUT/unsigned.apk" classes.dex)
+
+# ---- 오프라인 라포: 앱에 넣는 Python + 서버 (PyService) ----
+# python.org 공식 안드로이드용 Python (arm64) — 받은 파일은 SHA-256 으로 확인한다. 연결부(rappopy.c)는 NDK 로 컴파일.
+PYVER=3.14.9
+PYSHA=e2601ffefb36bd34f49e8743d7ba3dad793bb4478fe879d45773311868b85cc5
+NDKVER=27.3.13750724
+CACHE="$HERE/.py-cache"
+TGZ="$CACHE/python-$PYVER-aarch64-linux-android.tar.gz"
+NDK="$SDK/ndk/$NDKVER"
+CC="$(ls "$NDK"/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android26-clang 2>/dev/null | head -1)"
+[ -x "$CC" ] || { echo "Android NDK $NDKVER 가 없어요 — sdkmanager --install \"ndk;$NDKVER\""; exit 1; }
+mkdir -p "$CACHE"
+if ! [ -f "$TGZ" ] || [ "$(shasum -a 256 "$TGZ" | cut -d' ' -f1)" != "$PYSHA" ]; then
+  echo "· Python $PYVER (안드로이드용) 받기"
+  curl -sSfL -o "$TGZ.part" "https://www.python.org/ftp/python/$PYVER/python-$PYVER-aarch64-linux-android.tar.gz"
+  [ "$(shasum -a 256 "$TGZ.part" | cut -d' ' -f1)" = "$PYSHA" ] || { rm -f "$TGZ.part"; echo "받은 Python 파일의 SHA-256 이 맞지 않아요"; exit 1; }
+  mv "$TGZ.part" "$TGZ"
+fi
+echo "· Python 넣기"
+PY="$OUT/py"; mkdir -p "$PY/x" "$PY/lib/arm64-v8a" "$PY/assets/py"
+tar -xzf "$TGZ" -C "$PY/x" prefix/lib prefix/include
+P="$PY/x/prefix"
+STD="$P/lib/python3.14"
+# 서버가 쓰지 않는 큰 것들은 뺀다 (시험·그래픽·설치 도구·SSL·SQLite 등)
+( cd "$STD" && rm -rf test idlelib tkinter turtledemo turtle.py ensurepip pydoc_data config-3.14-* site-packages venv \
+    sqlite3 curses dbm/sqlite3.py _pyrepl __phello__ lib2to3 \
+    lib-dynload/_test* lib-dynload/xx* lib-dynload/_ctypes_test* lib-dynload/_sqlite3* lib-dynload/_ssl* \
+    lib-dynload/_interp* lib-dynload/_remote_debugging* lib-dynload/_curses* lib-dynload/_tkinter* 2>/dev/null
+  find . -name __pycache__ -prune -exec rm -rf {} + ; find . -name "*.pyc" -delete
+  zip -q -r -9 "$PY/assets/py/stdlib.zip" . )
+# 서버: server.py · vaultfs.py · web (메인 맥과 같은 파일)
+( cd "$HERE/.." && zip -q -r -9 "$PY/assets/py/app.zip" server.py vaultfs.py web -x "*/__pycache__/*" "*.DS_Store" )
+"$CC" -shared -fPIC -O2 -Wall -Werror -I"$P/include/python3.14" "$HERE/py/rappopy.c" -L"$P/lib" -lpython3.14 -llog \
+  -Wl,-z,max-page-size=16384 -o "$PY/lib/arm64-v8a/librappopy.so"
+cp "$P/lib/libpython3.14.so" "$P/lib/libcrypto_python.so" "$PY/lib/arm64-v8a/"
+"$(dirname "$CC")/llvm-strip" --strip-unneeded "$PY/lib/arm64-v8a/"*.so
+(cd "$PY" && zip -q -0 -r "$OUT/unsigned.apk" assets && zip -q -r "$OUT/unsigned.apk" lib)
 "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 
 echo "· 서명"
