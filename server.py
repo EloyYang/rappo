@@ -42,6 +42,8 @@ from vaultfs import real
 
 HERE = Path(__file__).resolve().parent
 VAULT = Path(os.path.expanduser(os.environ.get("RAPPO_VAULT", ""))).resolve() if os.environ.get("RAPPO_VAULT") else None
+if VAULT:
+    VAULT = real(VAULT)      # 디스크에 있는 이름으로 — NAS 는 한글 NFC/NFD 를 다른 이름으로 봐서, 아니면 목록의 파일이 안 열림
 BASE = os.environ.get("RAPPO_BASE", "").strip() or "2. Areas/통화기록"
 PORT = int(os.environ.get("RAPPO_SERVER_PORT", "8790"))
 BIND = os.environ.get("RAPPO_SERVER_BIND", "0.0.0.0")
@@ -566,7 +568,29 @@ FM_NAME = re.compile(r'^name:\s*"?([^"\n]+)"?', re.M)
 NAME_WHEN = re.compile(r"(\d{4}-\d{2}-\d{2})(?: (\d{2})(\d{2}))?")
 
 
+_FC: dict = {}
+
+
+def _fcached(tag: str, p: Path, fn):
+    """파일이 그대로(수정 시각·크기)면 지난번 결과를 다시 쓴다 — NAS 에서 노트 수백 개를 매번 여는 게 앱을 느리게 했다."""
+    try:
+        st = os.stat(p)
+    except OSError:
+        return fn()
+    k, sig = (tag, str(p)), (st.st_mtime_ns, st.st_size)
+    hit = _FC.get(k)
+    if hit and hit[0] == sig:
+        return json.loads(hit[1])
+    v = fn()
+    _FC[k] = (sig, json.dumps(v, ensure_ascii=False))      # 꺼내 쓰는 쪽이 고쳐도 저장본은 그대로
+    return v
+
+
 def note_info(p: Path) -> dict:
+    return _fcached("info", p, lambda: _note_info(p))
+
+
+def _note_info(p: Path) -> dict:
     """노트의 날짜(파일 수정 시각은 동기화로 바뀌니 노트에 적힌 날짜 먼저)와 보여 줄 이름."""
     try:
         with open(p, encoding="utf-8") as f:
@@ -623,6 +647,10 @@ def newest_part(text: str, limit: int = 4000) -> str:
 
 
 def conv_gist(p: Path, kind: str) -> str:
+    return _fcached("gist:" + kind, p, lambda: _conv_gist(p, kind))
+
+
+def _conv_gist(p: Path, kind: str) -> str:
     """한 줄 요약: 통화·회의는 노트의 summary, 카톡은 마지막 말 두 개."""
     fm, _ = frontmatter(p)
     if fm.get("summary"):
@@ -924,7 +952,7 @@ def data_stamp() -> str:
     """바로 반영용 표시: 볼트 노트(개수·가장 늦은 수정 시각)와 Rappo 앱·플러그인이 쓰는 JSON 의 수정 시각.
     화면이 30초마다 물어보고, 바뀌었으면 다시 그린다. 5초 동안은 같은 값을 돌려준다(여러 기기가 물어도 가볍게)."""
     now = time.time()
-    if now - _STAMP["t"] < 5:
+    if now - _STAMP["t"] < 20:          # 볼트 전체를 훑으니(NAS) 20초 동안은 같은 값
         return _STAMP["v"]
     n, latest = 0, 0.0
     for p, _ in vault_notes():
@@ -2208,7 +2236,8 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        if not (extra and "Cache-Control" in extra):
+            self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -2287,9 +2316,9 @@ class H(BaseHTTPRequestHandler):
             return
         u = urlparse(self.path)
         if u.path in ("/", "/index.html", "/login"):
-            return self.static("index.html")
+            return self.index()
         if u.path.startswith("/static/"):
-            return self.static(u.path[len("/static/"):])
+            return self.static(u.path[len("/static/"):], keep="v=" in u.query)
         if not u.path.startswith("/api/"):
             return self.send(404, b"not found", "text/plain")
         if u.path == "/api/where":         # 폰 앱이 집 와이파이 주소를 배워 두고, 같은 망이면 VPN 없이 바로 붙는다
@@ -2499,13 +2528,33 @@ class H(BaseHTTPRequestHandler):
         ck = f"{COOKIE}={sid}; HttpOnly; SameSite=Strict; Path=/" + (f"; Max-Age={SESSION_DAYS * 86400}" if keep else "")
         return self.json({"ok": True, "user": uid}, extra={"Set-Cookie": ck})
 
-    def static(self, name: str):
+    def index(self):
+        """첫 화면: app.js·style.css 등에 내용 표시(?v=)를 붙여, 폰이 저장해 둔 것을 쓰다가 바뀐 파일만 다시 받게."""
+        html = (WEB / "index.html").read_text(encoding="utf-8")
+        html = re.sub(r'(/static/([\w.-]+\.(?:js|css|png|webmanifest)))"', lambda m: f'{m.group(1)}?v={asset_ver(m.group(2))}"', html)
+        self.send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+
+    def static(self, name: str, keep: bool = False):
         p = (WEB / name).resolve()
         if WEB.resolve() not in p.parents or not p.is_file() or p.name.startswith(".") or p.suffix not in (".html", ".js", ".css", ".svg", ".png", ".json", ".webmanifest"):
             return self.send(404, b"not found", "text/plain")
         ct = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml",
               ".png": "image/png", ".json": "application/json", ".webmanifest": "application/manifest+json"}[p.suffix]
-        self.send(200, p.read_bytes(), ct)
+        self.send(200, p.read_bytes(), ct, {"Cache-Control": "private, max-age=31536000, immutable"} if keep and p.suffix != ".html" else None)
+
+
+_AV: dict = {}
+
+
+def asset_ver(name: str) -> str:
+    p = WEB / name
+    try:
+        mt = p.stat().st_mtime_ns
+    except OSError:
+        return "0"
+    if _AV.get(name, (None,))[0] != mt:
+        _AV[name] = (mt, hashlib.sha1(p.read_bytes()).hexdigest()[:10])
+    return _AV[name][1]
 
 
 def addresses() -> list[str]:
@@ -2597,10 +2646,26 @@ def main():
         print(f"   처음이면 이 맥에서 http://127.0.0.1:{PORT} 를 열어 아이디·비밀번호를 만드세요.")
     else:
         print(f"   계정 {len(users())}개 · 추가는  python3 server.py adduser 아이디")
+    threading.Thread(target=warm_loop, daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+
+
+def warm_loop():
+    """앱을 처음 열 때도 빠르게: 켜질 때, 그리고 볼트가 바뀌면(정리가 끝나면) 홈·PARA 를 뒤에서 미리 읽어 둔다."""
+    last = None
+    while True:
+        try:
+            v = data_stamp()
+            if v != last:
+                home()
+                para()
+                last = v
+        except Exception:
+            pass
+        time.sleep(120)
 
 
 if __name__ == "__main__":

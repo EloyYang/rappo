@@ -261,6 +261,7 @@ public final class Widgets {
                     for (String k : new String[]{"lastRunAt", "nextAt", "failSince", "lastOK", "runStartedAt"}) out.put(k, s.optDouble(k, 0));
                     out.put("failCount", s.optInt("failCount"));
                     out.put("keepAwake", s.optBoolean("keepAwake"));
+                    out.put("displayAsleep", s.optBoolean("displayAsleep"));
                     out.put("stale", s.optBoolean("stale") || !s.optBoolean("ok", true));   // 앱 상태를 못 받았으면 꺼진 것으로
                     JSONObject ld = s.optJSONObject("load");
                     if (ld != null) out.put("load", ld);
@@ -656,6 +657,12 @@ public final class Widgets {
             v.setTextViewText(R.id.b_rect, failed ? "로그 보기" : "녹취만");
             v.setImageViewResource(R.id.b_reci, failed ? (light ? R.drawable.wi_logs_l : R.drawable.wi_logs_d) : (light ? R.drawable.wi_mic_l : R.drawable.wi_mic_d));
             v.setOnClickPendingIntent(R.id.b_rec, failed ? openApp(c, "#view=mac", req + 2) : macOp(c, "runRecord", req + 2));
+            // 메인 맥 화면이 실제로 꺼져 있으면 보라색 '화면 꺼짐' (잠 안 듦 켜짐과 같은 색)
+            boolean dz = d.optBoolean("displayAsleep");
+            v.setInt(R.id.b_off, "setBackgroundResource", dz ? (light ? R.drawable.wi_btn_on_l : R.drawable.wi_btn_on_d) : (light ? R.drawable.wi_btn_l : R.drawable.wi_btn_d));
+            v.setImageViewResource(R.id.b_offi, dz ? (light ? R.drawable.wi_screenoff_on_l : R.drawable.wi_screenoff_on_d) : (light ? R.drawable.wi_screenoff_l : R.drawable.wi_screenoff_d));
+            v.setTextViewText(R.id.b_offt, dz ? "화면 꺼짐" : "화면 끄기");
+            v.setTextColor(R.id.b_offt, dz ? col(light, PON_L, PON_D) : col(light, MUTED_L, MUTED_D));
             v.setOnClickPendingIntent(R.id.b_off, macOp(c, "displayOff", req + 3));
             boolean aw = d.optBoolean("keepAwake");
             v.setInt(R.id.b_awake, "setBackgroundResource", aw ? (light ? R.drawable.wi_btn_on_l : R.drawable.wi_btn_on_d) : (light ? R.drawable.wi_btn_l : R.drawable.wi_btn_d));

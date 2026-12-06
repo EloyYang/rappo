@@ -427,7 +427,7 @@ public class MainActivity extends Activity {
             s.setSupportMultipleWindows(false);
             s.setJavaScriptCanOpenWindowsAutomatically(false);
             s.setMediaPlaybackRequiresUserGesture(true);
-            s.setUserAgentString(s.getUserAgentString() + " RappoAndroid/0.5");
+            s.setUserAgentString(s.getUserAgentString() + " RappoAndroid/0.7");
             CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
             cm.setAcceptThirdPartyCookies(web, false);
@@ -543,10 +543,22 @@ public class MainActivity extends Activity {
         if (setupView == null && server != null) connect(null, true);
     }
 
+    long widgetsAt;
+
     @Override
     protected void onPause() {
         super.onPause();
         CookieManager.getInstance().flush();
-        Widgets.refreshAll(this);                            // 앱에서 바꾼 것을 위젯에도 바로
+        if (web != null) { web.onPause(); web.pauseTimers(); }   // 앱을 닫으면 라포 웹도 쉬게 (30초마다 묻기·맥 화면 5초 갱신 멈춤)
+        if (System.currentTimeMillis() - widgetsAt > 60_000) {   // 앱에서 바꾼 것을 위젯에도 — 들락날락할 때마다는 말고 1분에 한 번
+            widgetsAt = System.currentTimeMillis();
+            Widgets.refreshAll(this);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (web != null) { web.onResume(); web.resumeTimers(); }
     }
 }

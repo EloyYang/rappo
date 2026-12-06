@@ -400,6 +400,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         publishMac(); saveMainSettings(); refreshRoleMenu()
         try? FileManager.default.removeItem(atPath: bridgeDir + "/client-status.json")   // 접속 맥이던 때의 상태 (헷갈리지 않게)
         Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.saveMainSettings(); self?.refreshRoleMenu() }
+        // 화면이 꺼지고 켜질 때 바로 상태를 남긴다 (폰 위젯의 '화면 꺼짐' 표시)
+        for nm in [NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: nm, object: nil, queue: .main) { [weak self] _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.writeStatus() }
+            }
+        }
         // 1분마다 '살아 있음' 신호 (접속 맥이 메인이 꺼졌는지 판단) + 꺼진 사이(잠자기 등) 다른 맥이 대신 맡았는지
         Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             guard let self = self, !self.isClient else { return }
@@ -556,9 +562,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var lastRunAt: Double { get { UserDefaults.standard.double(forKey: "lastRunAt") } set { UserDefaults.standard.set(newValue, forKey: "lastRunAt") } }
     var runStartedAt = 0.0
 
+    /// 로그 끝부분만 (10초마다 상태를 쓸 때 몇 MB 로그를 통째로 읽지 않게)
+    func logEnd(_ bytes: Int) -> String? {
+        guard let h = FileHandle(forReadingAtPath: s.homeDir + "/logs/rappo.log") else { return nil }
+        defer { try? h.close() }
+        let size = (try? h.seekToEnd()) ?? 0
+        try? h.seek(toOffset: size > UInt64(bytes) ? size - UInt64(bytes) : 0)
+        guard let d = try? h.readToEnd() else { return nil }
+        var s = String(decoding: d, as: UTF8.self)
+        if size > UInt64(bytes), let nl = s.firstIndex(of: "\n") { s = String(s[s.index(after: nl)...]) }   // 잘린 첫 줄 버림
+        return s
+    }
+
     /// 로그의 마지막 실행에서 실패 이유 한 줄 (경로는 폴더 이름만 — 폰에 보여도 되게)
     func failReasonFromLog() -> String {
-        guard let t = try? String(contentsOfFile: s.homeDir + "/logs/rappo.log", encoding: .utf8) else { return "" }
+        guard let t = logEnd(64_000) else { return "" }
         let lines = t.split(separator: "\n").map(String.init)
         let start = lines.lastIndex(where: { $0.hasPrefix("────────") }) ?? 0
         let run = lines[start...]
@@ -1495,6 +1513,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 다시 적용은 결과를 먼저 알린 뒤에 (나스의 녹취 폴더를 다시 훑느라 몇 초 걸릴 수 있음)
         if needApply { DispatchQueue.main.async { [weak self] in self?.applySettings(); self?.updateStatus(); self?.settingsWC?.load(); self?.writeStatus() } }
     }
+    // 켜진 화면이 모두 잠들었는지 (화면이 하나도 없으면 false)
+    func displaysAsleep() -> Bool {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16); var n: UInt32 = 0
+        guard CGGetOnlineDisplayList(16, &ids, &n) == .success, n > 0 else { return false }
+        return ids.prefix(Int(n)).allSatisfy { CGDisplayIsAsleep($0) != 0 }
+    }
     func writeStatus() {
         guard s != nil else { return }
         let ud = UserDefaults.standard
@@ -1506,7 +1530,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settings["hotkeyOn"] = hotkeyOn; settings["hotkeyText"] = hotkeyText; settings["hotkeyError"] = hotkeyError ?? ""
         let busy = running == nil && busyArgs != nil ? busyNow : nil
         var tail: [String] = []
-        if let t = try? String(contentsOfFile: s.homeDir + "/logs/rappo.log", encoding: .utf8) {
+        if let t = logEnd(16_000) {
             tail = Array(t.split(separator: "\n", omittingEmptySubsequences: false).suffix(60).map(String.init))
         }
         let st: [String: Any] = [
@@ -1516,7 +1540,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "failCount": failCount, "failSince": failSince, "failReason": failReason, "lastOK": lastOK, "lastRunAt": lastRunAt, "runStartedAt": running != nil ? runStartedAt : 0,
             "nextAt": timer?.isValid == true ? (timer?.fireDate.timeIntervalSince1970 ?? 0) : 0,
             "load": ["cpu": load.cpuAvg as Any, "gpu": load.gpuAvg as Any, "pressure": load.pressure, "cpuMax": LoadMonitor.cpuMax, "gpuMax": LoadMonitor.gpuMax],
-            "keepAwake": awakeID != 0, "fullDiskAccess": hasFullDiskAccess, "server": server?.isRunning == true,
+            "keepAwake": awakeID != 0, "displayAsleep": displaysAsleep(), "fullDiskAccess": hasFullDiskAccess, "server": server?.isRunning == true,
             "settings": settings, "logTail": tail, "acks": acks,
             "handover": handover ?? [:], "yielding": yieldingTo != nil, "offer": offerTo ?? [:]]
         guard JSONSerialization.isValidJSONObject(st), let data = try? JSONSerialization.data(withJSONObject: st) else { return }

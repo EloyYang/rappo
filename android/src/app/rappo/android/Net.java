@@ -36,13 +36,22 @@ final class Net {
 
     static List<String> candidates(Context c) { return MainActivity.candidates(c); }
 
+    // 마지막으로 닿은 주소를 1분 동안 다시 쓴다 — 위젯 다섯 개가 한꺼번에 새로 고칠 때 주소마다 매번 묻지 않게
+    private static String lastBase;
+    private static long lastAt;
+
+    static synchronized void forget() { lastBase = null; }
+
     /** 지금 닿는 메인 맥 주소. 없으면 Fail. */
-    static String base(Context c) throws Fail {
+    static synchronized String base(Context c) throws Fail {
+        if (lastBase != null && System.currentTimeMillis() - lastAt < 60_000 && candidates(c).contains(lastBase)) return lastBase;
         List<String> list = candidates(c);
         if (list.isEmpty()) throw new Fail("라포 앱에서 먼저 메인 맥에 연결해 주세요", 0);
         String[] w = MainActivity.probeAny(c, list);           // 넣어 둔 주소들에 한꺼번에 물어보고 먼저 답한 것
         if (w != null) {
             if (!w[1].isEmpty()) prefs(c).edit().putString(MainActivity.KEY_HOME, w[1]).apply();
+            lastBase = w[0];
+            lastAt = System.currentTimeMillis();
             return w[0];
         }
         throw new Fail("연결 안 됨", 0);
@@ -100,6 +109,7 @@ final class Net {
         String ck = cookie(c);
         if (ck == null) throw new Fail("라포 앱에서 로그인해 주세요", 401);
         HttpURLConnection h = (HttpURLConnection) new URL(base + path).openConnection();
+        boolean ok = false;
         try {
             h.setConnectTimeout(3000);
             h.setReadTimeout(15000);
@@ -127,8 +137,13 @@ final class Net {
             try { j = new JSONObject(text.isEmpty() ? "{}" : text); } catch (Exception e) { j = new JSONObject(); }
             if (code == 401) throw new Fail("라포 앱에서 다시 로그인해 주세요", 401);
             if (code >= 400) throw new Fail(j.optString("error", "메인 맥이 거절했어요 (" + code + ")"), code);
+            ok = true;
             return j;
+        } catch (Fail f) {
+            ok = true;                                     // 서버는 닿았음 (로그인·권한 문제)
+            throw f;
         } finally {
+            if (!ok) forget();                             // 닿지 않았으면 다음엔 주소를 다시 찾는다
             h.disconnect();
         }
     }
