@@ -748,7 +748,7 @@ final class NotchModel: ObservableObject {
     // 최근 만든 것 다시 열기
     func openRecent(_ r: [String: String]) {
         if isClient {                                    // 접속 맥: 메인 맥의 라포 웹
-            if let b = app?.client?.base, let u = URL(string: b) { NSWorkspace.shared.open(u) }
+            app?.openClientHome()
             controller?.collapse(); return
         }
         let k = AddKind(rawValue: Int(r["kind"] ?? "0") ?? 0) ?? .note

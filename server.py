@@ -47,6 +47,12 @@ if VAULT:
 BASE = os.environ.get("RAPPO_BASE", "").strip() or "2. Areas/통화기록"
 PORT = int(os.environ.get("RAPPO_SERVER_PORT", "8790"))
 BIND = os.environ.get("RAPPO_SERVER_BIND", "0.0.0.0")
+# 오프라인 모드: 접속 맥이 메인 맥에 닿지 않을 때, 이 맥의 동기화 폴더(NAS 가 맞춰 주는 볼트)로 띄우는 라포.
+# 이 맥 안(127.0.0.1)에서만, 접속 맥에 로그인해 둔 계정으로 열고, 정리·AI·맥 명령은 메인 맥이 켜질 때까지 쉰다.
+OFFLINE = os.environ.get("RAPPO_OFFLINE") == "1"
+OFFLINE_USER = os.environ.get("RAPPO_OFFLINE_USER", "")
+OFFLINE_MSG = "오프라인이에요 — 메인 맥이 켜지면 할 수 있어요"
+OFFLINE_BLOCK = {"/api/mac", "/api/ai", "/api/convsum", "/api/mailsum", "/api/handover", "/api/setup", "/api/password"}
 STATE = Path(os.environ.get("RAPPO_STATE", str(HERE / "state")))
 # 메뉴바 앱과 주고받는 곳 (앱이 RAPPO_BRIDGE 로 알려 줌). 명령은 app-cmd/*.json, 상태는 app-status.json
 BRIDGE = Path(os.environ.get("RAPPO_BRIDGE") or os.path.expanduser("~/Library/Application Support/Rappo/bridge"))
@@ -2279,7 +2285,10 @@ class H(BaseHTTPRequestHandler):
         return c[COOKIE].value if COOKIE in c else ""
 
     def user(self) -> str:
-        return session_user(self.sid())
+        u = session_user(self.sid())
+        if not u and OFFLINE and OFFLINE_USER and self.local() and OFFLINE_USER in users():
+            return OFFLINE_USER
+        return u
 
     def authed(self) -> bool:
         return bool(self.user())
@@ -2323,9 +2332,11 @@ class H(BaseHTTPRequestHandler):
             return self.static(u.path[len("/static/"):], keep="v=" in u.query)
         if not u.path.startswith("/api/"):
             return self.send(404, b"not found", "text/plain")
+        if OFFLINE and u.path in OFFLINE_BLOCK:
+            return self.json({"ok": False, "offline": True, "error": OFFLINE_MSG}, 503)
         if u.path == "/api/where":         # 폰 앱이 집 와이파이 주소를 배워 두고, 같은 망이면 VPN 없이 바로 붙는다
             # 역할 바꾸기: 접속 맥이 '지금 메인'을 찾을 때도 쓴다 (서버는 메인 맥에서만 돈다)
-            return self.json({"lan": lan_address(), "port": PORT, "role": "main",
+            return self.json({"lan": lan_address(), "port": PORT, "role": "offline" if OFFLINE else "main",
                               "mac": os.environ.get("RAPPO_MAC_NAME", ""), "macId": os.environ.get("RAPPO_MAC_ID", "")})
         if u.path == "/api/me":
             uid = self.user()
@@ -2333,7 +2344,7 @@ class H(BaseHTTPRequestHandler):
             # 앱을 열 때마다: 유지하는 로그인이면 서버 만료와 쿠키를 다시 1년으로 (자동 로그인)
             if uid and not self.headers.get("Authorization", "").startswith("Bearer ") and renew_session(self.sid()):
                 extra = {"Set-Cookie": f"{COOKIE}={self.sid()}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_DAYS * 86400}"}
-            out = {"ok": bool(uid), "user": uid, "setup": not users(), "local": self.local(), "admin": is_admin(uid) if uid else False}
+            out = {"ok": bool(uid), "user": uid, "setup": not users(), "local": self.local(), "admin": is_admin(uid) if uid else False, "offline": OFFLINE}
             mid = self.headers.get("X-Rappo-Mac-Id", "")
             if uid and mid:                # 접속 맥 앱: 붙어 있다고 적어 두고, 새 메인으로 골랐으면 알려 줌
                 note_client(mid, unquote(self.headers.get("X-Rappo-Mac-Name", "")), self.client_address[0], uid)
@@ -2405,6 +2416,8 @@ class H(BaseHTTPRequestHandler):
         ip = self.client_address[0]
         if u.path.startswith("/api/") and not self.same_origin():
             return self.json({"error": "forbidden"}, 403)        # 다른 사이트가 몰래 보내는 요청(로그인 위조 포함)
+        if OFFLINE and u.path in OFFLINE_BLOCK:
+            return self.json({"ok": False, "offline": True, "error": OFFLINE_MSG}, 503)
         try:
             if u.path == "/api/setup":
                 # 첫 계정은 메인 맥 앞에서만 (다른 기기가 먼저 계정을 만들어 가로채지 못하게)
@@ -2534,6 +2547,11 @@ class H(BaseHTTPRequestHandler):
         """첫 화면: app.js·style.css 등에 내용 표시(?v=)를 붙여, 폰이 저장해 둔 것을 쓰다가 바뀐 파일만 다시 받게."""
         html = (WEB / "index.html").read_text(encoding="utf-8")
         html = re.sub(r'(/static/([\w.-]+\.(?:js|css|png|webmanifest)))"', lambda m: f'{m.group(1)}?v={asset_ver(m.group(2))}"', html)
+        if OFFLINE:
+            bar = ('<div id="offline-bar" style="position:sticky;top:0;z-index:999;background:#4a3a10;color:#fac775;'
+                   'font:13px/1.4 -apple-system,sans-serif;padding:7px 14px;text-align:center">'
+                   '오프라인 · 이 맥의 동기화 폴더로 열었어요. 고친 내용은 NAS 가 메인 맥에 맞춰 줘요 · 정리·AI 는 메인 맥이 켜지면</div>')
+            html = html.replace("<body>", "<body>" + bar, 1)
         self.send(200, html.encode("utf-8"), "text/html; charset=utf-8")
 
     def static(self, name: str, keep: bool = False):

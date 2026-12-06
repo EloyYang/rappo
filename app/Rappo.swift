@@ -1065,7 +1065,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func openDashboard() {
         if isClient {                                // 접속 맥: 메인 맥의 라포 웹
-            if let b = client?.base, let u = URL(string: b) { NSWorkspace.shared.open(u) } else { connectMain() }
+            openClientHome()            // 메인 맥이 꺼져 있으면 (켜 두었을 때) 이 맥의 동기화 폴더로
             return
         }
         guard FileManager.default.fileExists(atPath: dashboardPath) else {
@@ -1358,6 +1358,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ n: Notification) {
         stopServer()
+        stopOfflineServer()
         setAwake(false, save: false)
     }
 

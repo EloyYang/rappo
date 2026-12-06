@@ -328,7 +328,10 @@ extension AppDelegate {
         registerHotkey()
         setAwake(UserDefaults.standard.bool(forKey: "keepAwake"))
         client = ClientLink(app: self)
-        client?.onChange = { [weak self] in self?.refreshRoleMenu(); self?.updateStatus(); self?.writeClientStatus() }
+        client?.onChange = { [weak self] in
+            if self?.client?.connected == true { self?.stopOfflineServer() }     // 메인 맥이 돌아오면 오프라인 라포는 내린다
+            self?.refreshRoleMenu(); self?.updateStatus(); self?.writeClientStatus()
+        }
         client?.onOffer = { [weak self] in self?.acceptOffer() }
         client?.start()
         publishMac()
@@ -392,6 +395,7 @@ extension AppDelegate {
             roleMenu.items.last?.state = AppDelegate.pref("autoTakeover") ? .on : .off
             item("원래 메인이 돌아오면 다시 돌려주기", #selector(toggleAutoGiveBack))
             roleMenu.items.last?.state = AppDelegate.pref("autoGiveBack") ? .on : .off
+            addOfflineMenu(roleMenu)
         } else {
             roleMenuItem.title = "역할: 메인"
             if let o = otherMain() { item("⚠️ \(o)도 메인으로 돌고 있어요", nil, enabled: false) }
