@@ -47,6 +47,7 @@ def real(p: Path) -> Path:
 
 def ensure_dir(p: Path) -> Path:
     """폴더를 만들거나 있는 것을 쓴다. 같은 이름의 파일이 있거나 이름 정규화가 달라 막히면 비슷한 이름으로."""
+    p = real(Path(p))       # 위 폴더들도 디스크에 있는 이름으로 — NAS 가 NFC/NFD 를 다른 이름으로 볼 때 부모 폴더에서 막히지 않게
     try:
         p.mkdir(parents=True, exist_ok=True)
         return real(p)
