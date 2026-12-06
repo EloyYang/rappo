@@ -1496,6 +1496,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "run": runNow(); msg = running != nil ? "정리를 시작했어요" : "정리를 예약했어요"
             case "runRecord": request([], manual: true); msg = running != nil ? "녹취 정리를 시작했어요" : "녹취 정리를 예약했어요"
             case "displayOff": ok = displaySleep(); msg = ok ? "화면을 껐어요" : "화면을 끄지 못했어요"
+            case "snapWidgets": msg = "위젯 \(desk?.snapshot(bridgeDir + "/widgets") ?? 0)개"
             case "yield": msg = handleYield(j["to"] as? [String: Any] ?? [:]); ok = role == .main
             case "release": msg = handleRelease(j["token"] as? String ?? ""); ok = msg == "접속 모드로 바꿔요"
             case "cancelYield": msg = cancelYield("넘겨받으려던 맥이 그만뒀어요"); ok = true

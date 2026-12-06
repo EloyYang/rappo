@@ -81,6 +81,7 @@ if defaults read com.eloy.callnotes >/dev/null 2>&1 && ! defaults read "$ID" mig
   echo "예전 CallNotes 설정을 옮겼습니다."
 fi
 
-open "$DEST"
+# 막 바꾼 앱은 첫 실행이 가끔 -600 으로 실패해서 몇 번 더
+for _ in 1 2 3 4; do open "$DEST" 2>/dev/null && break; sleep 3; done
 echo "앱: $DEST  (코드 폴더: $CODE)"
 [ -n "$SIGN" ] && echo "서명: Rappo Local Signing (다시 빌드해도 권한 유지)" || echo "⚠️  임시 서명이라 다시 빌드하면 '전체 디스크 접근 권한'을 다시 켜야 할 수 있습니다."

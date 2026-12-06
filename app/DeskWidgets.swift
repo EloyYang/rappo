@@ -97,11 +97,12 @@ final class DeskWidgets: NSObject, NSWindowDelegate {
     weak var app: AppDelegate?
     let model = DeskModel()
     private var panels: [WKind: DeskPanel] = [:]
+    private var retries: [WKind: Int] = [:]
     private var timer: Timer?
     private var macTimer: Timer?
     private let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
-        c.timeoutIntervalForRequest = 8
+        c.timeoutIntervalForRequest = 45      // 서버를 막 켰을 때 첫 홈은 볼트를 훑느라 20초 넘게 걸리기도
         c.httpCookieStorage = nil
         return URLSession(configuration: c)
     }()
@@ -249,13 +250,18 @@ final class DeskWidgets: NSObject, NSWindowDelegate {
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             DispatchQueue.main.async {
                 if code == 200 { done(j, nil) }
-                else { done(nil, (j?["error"] as? String) ?? (e == nil ? "오류 \(code)" : "연결 안 됨")) }
+                else { done(nil, (j?["error"] as? String) ?? (e == nil ? "오류 \(code)" : ((e! as NSError).code == NSURLErrorTimedOut ? "응답이 늦어요" : "연결 안 됨"))) }
             }
         }.resume()
     }
 
+    private var busy: Set<WKind> = []
     func refresh(_ k: WKind) {
         guard panels[k] != nil, let app = app else { return }
+        if k != .mac && k != .quick {      // 받는 중이면 겹쳐 보내지 않음
+            if busy.contains(k) { return }
+            busy.insert(k)
+        }
         switch k {
         case .quick: return
         case .mac:
@@ -292,6 +298,7 @@ final class DeskWidgets: NSObject, NSWindowDelegate {
         }
     }
     private func set(_ k: WKind, _ d: [String: Any]?, _ e: String?) {
+        busy.remove(k)
         if let d = d {
             model.data[k] = d
             var all: [String: Any] = [:]
@@ -299,6 +306,16 @@ final class DeskWidgets: NSObject, NSWindowDelegate {
             if JSONSerialization.isValidJSONObject(all), let b = try? JSONSerialization.data(withJSONObject: all) { UserDefaults.standard.set(b, forKey: "deskCache") }
         }
         model.err[k] = e
+        // 못 받았으면 (앱이 막 떠서 서버가 아직 준비 중일 때 등) 5초 · 10초 · 20초 … 최대 60초 간격으로 다시
+        if e != nil && k != .mac {
+            let n = (retries[k] ?? 0) + 1
+            retries[k] = n
+            let wait = min(60.0, 5.0 * pow(2.0, Double(n - 1)))
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                guard let self = self, self.retries[k] == n else { return }
+                self.refresh(k)
+            }
+        } else if e == nil { retries[k] = nil }
         if k == .mac && d != nil { model.checking = false }
         if k == .mac && e != nil && model.checking { model.checking = false }
     }
@@ -357,6 +374,20 @@ final class DeskWidgets: NSObject, NSWindowDelegate {
         if app?.isClient != true { refreshAll() }
     }
     func close(_ k: WKind) { if isOn(k) { toggle(k) } }
+    /** 문제 볼 때: 띄운 위젯을 그림 파일로 (bridge 의 widgets 폴더에 png) — 화면 기록 권한 없이 앱이 자기 창을 그린다 */
+    func snapshot(_ dir: String) -> Int {
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        var n = 0
+        for (k, p) in panels {
+            guard let v = p.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { continue }
+            v.cacheDisplay(in: v.bounds, to: rep)
+            if let d = rep.representation(using: .png, properties: [:]) { try? d.write(to: URL(fileURLWithPath: dir + "/\(k.rawValue).png")); n += 1 }
+        }
+        var st: [String: Any] = ["panels": panels.keys.map { $0.rawValue }, "offline": model.offline]
+        for k in WKind.allCases { st[k.rawValue] = ["data": model.data[k].map { Array($0.keys).sorted() } ?? [], "err": model.err[k] ?? ""] }
+        if let d = try? JSONSerialization.data(withJSONObject: st, options: .prettyPrinted) { try? d.write(to: URL(fileURLWithPath: dir + "/state.json")) }
+        return n
+    }
 }
 
 extension DeskWidgets: NSMenuDelegate {
