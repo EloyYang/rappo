@@ -83,6 +83,18 @@ def parse(path: Path):
 
 
 # ---------- frontmatter ----------
+def fm_of(text: str) -> dict:
+    if not text.startswith("---\n"):
+        return {}
+    end = text.find("\n---", 4)
+    fm = {}
+    for line in text[4:end].splitlines():
+        if ":" in line and not line.startswith(" "):
+            k, v = line.split(":", 1)
+            fm[k.strip()] = v.strip().strip('"')
+    return fm
+
+
 def read_fm(path: Path) -> dict:
     try:
         text = path.read_text(encoding="utf-8")
@@ -351,9 +363,10 @@ def resummarize(call_dir: Path, cdir: Path):
         phones.add(read_fm(p).get("phone"))
         print(f"[{n}/{len(targets)}] ✓ {p.stem}", flush=True)
     idx = contact_index(cdir)
+    by = call_rows(call_dir) if phones else {}
     for ph in phones:
         if ph in idx:
-            refresh_contact_calls(idx[ph], call_dir, ph)
+            refresh_contact_calls(idx[ph], call_dir, ph, by)
 
 
 # ---------- 노트 ----------
@@ -490,14 +503,21 @@ def sync_names(root: Path, cdir: Path, call_dir: Path, rec_names: dict[str, str]
                 continue
             renames[p.stem] = stem
             idx[phone] = new
+    by: dict[str, list] = {}  # 번호별 통화 (연락처 노트의 통화 표) — 통화 노트는 한 번씩만 연다
     for c in sorted(call_dir.glob("*.md")):
-        fm = read_fm(c)
+        try:
+            t = c.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        fm = fm_of(t)
         phone = fm.get("phone", "")
+        row = [fm.get("datetime", ""), c.stem, fm.get("duration", ""), fm.get("summary", "")]
+        if phone:
+            by.setdefault(phone, []).append(row)
         if phone not in idx:
             continue
         name = final.get(phone, "")
         disp = name or phone
-        t = c.read_text(encoding="utf-8")
         m = re.search(r"^# (.+?) · (\d{4}-\d{2}-\d{2} \d{2}:\d{2})$", t, flags=re.M)
         old = m[1] if m else ""
         stem = idx[phone].stem
@@ -520,11 +540,13 @@ def sync_names(root: Path, cdir: Path, call_dir: Path, rec_names: dict[str, str]
                     try:
                         c.rename(new)
                         renames[c.stem] = want
+                        row[1] = want
                     except OSError as e:
                         print(f"  ! 이름 정리 건너뜀: {c.name} → {new.name} ({e.strerror})")
     relink(root, renames)
+    by = {ph: [tuple(r) for r in rs] for ph, rs in by.items()}
     for phone, p in idx.items():
-        refresh_contact_calls(p, call_dir, phone)
+        refresh_contact_calls(p, call_dir, phone, by)
     if renames:
         print(f"이름 정리: 노트 {len(renames)}개 이름 변경")
         for a, b in list(renames.items())[:8]:
@@ -532,18 +554,26 @@ def sync_names(root: Path, cdir: Path, call_dir: Path, rec_names: dict[str, str]
     return idx
 
 
-def refresh_contact_calls(contact: Path, call_dir: Path, phone: str):
-    rows = []
+def call_rows(call_dir: Path) -> dict[str, list]:
+    """통화 노트를 한 번만 읽어 번호별로 묶는다 (연락처마다 통화 폴더 전체를 다시 읽으면
+    네트워크 드라이브에서 연락처 수 × 통화 수 만큼 파일을 열어 정리가 몇십 분씩 걸린다)."""
+    by: dict[str, list] = {}
     for c in call_dir.glob("*.md"):
         fm = read_fm(c)
-        if fm.get("phone") == phone:
-            rows.append((fm.get("datetime", ""), c.stem, fm.get("duration", ""), fm.get("summary", "")))
+        ph = fm.get("phone", "")
+        if ph:
+            by.setdefault(ph, []).append((fm.get("datetime", ""), c.stem, fm.get("duration", ""), fm.get("summary", "")))
+    return by
+
+
+def refresh_contact_calls(contact: Path, call_dir: Path, phone: str, by: dict[str, list] | None = None):
+    rows = list((by if by is not None else call_rows(call_dir)).get(phone, []))
     rows.sort(reverse=True)
     lines = ["| 일시 | 통화 | 길이 | 요약 |", "|---|---|---|---|"]
     for dt, stem, dur, summ in rows:
         lines.append(f"| {dt[:16].replace('T', ' ')} | [[{stem}]] | {dur} | {summ.replace('|', '/')} |")
     block = "<!-- calls:start -->\n\n" + "\n".join(lines) + "\n\n<!-- calls:end -->"
-    t = contact.read_text(encoding="utf-8")
+    t0 = t = contact.read_text(encoding="utf-8")
     t = re.sub(r"<!-- calls:start -->.*?<!-- calls:end -->", lambda _: block, t, flags=re.S)
     # frontmatter 집계값 갱신
     last = rows[0][0][:10] if rows else ""
@@ -552,7 +582,8 @@ def refresh_contact_calls(contact: Path, call_dir: Path, phone: str):
             t = re.sub(rf"^{key}:.*$", f"{key}: {val}", t, count=1, flags=re.M)
         else:
             t = t.replace("tags: [연락처]", f"tags: [연락처]\n{key}: {val}", 1)
-    contact.write_text(t, encoding="utf-8")
+    if t != t0:  # 바뀐 것만 쓴다
+        contact.write_text(t, encoding="utf-8")
 
 
 def fmt_line(s: dict) -> str:
@@ -757,8 +788,9 @@ def main():
                 print(f"     ✓ 할 일 {k}개", flush=True)
         touched.add((contact, info["phone"]))
 
+    by = call_rows(call_dir) if touched else {}
     for contact, phone in touched:
-        refresh_contact_calls(contact, call_dir, phone)
+        refresh_contact_calls(contact, call_dir, phone, by)
     if a.sync_names:
         return
     for f in skipped:
