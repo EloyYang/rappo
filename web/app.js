@@ -1533,7 +1533,8 @@ function viewFromHash() {
   const m = /#view=(\w+)/.exec(location.hash);
   if (!m) return null;
   history.replaceState(null, '', location.pathname);
-  return NAV.some((x) => x[0] === m[1]) ? m[1] : null;
+  // 메뉴에 없는 화면도 위젯에서 바로: 할 일 목록 · 연락 · 캘린더 · 찾기 (맥 관리는 관리자 메뉴에 있을 때만)
+  return NAV.some((x) => x[0] === m[1]) || ['tasks', 'people', 'calendar', 'search'].includes(m[1]) ? m[1] : null;
 }
 window.addEventListener('hashchange', () => {
   if (!me.ok) return;

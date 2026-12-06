@@ -548,6 +548,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // 메뉴 맨 위 한 줄: 지금 상태 · 마지막 정리 시각
     var lastRun = ""
     var lastError = false
+    // 정리 실패가 이어지면: 몇 번째인지·언제부터·왜 (메뉴·폰 위젯에 보임). 앱을 다시 열어도 남게 저장.
+    var failCount: Int { get { UserDefaults.standard.integer(forKey: "failCount") } set { UserDefaults.standard.set(newValue, forKey: "failCount") } }
+    var failSince: Double { get { UserDefaults.standard.double(forKey: "failSince") } set { UserDefaults.standard.set(newValue, forKey: "failSince") } }
+    var lastOK: Double { get { UserDefaults.standard.double(forKey: "lastOK") } set { UserDefaults.standard.set(newValue, forKey: "lastOK") } }
+    var failReason: String { get { UserDefaults.standard.string(forKey: "failReason") ?? "" } set { UserDefaults.standard.set(newValue, forKey: "failReason") } }
+    var lastRunAt: Double { get { UserDefaults.standard.double(forKey: "lastRunAt") } set { UserDefaults.standard.set(newValue, forKey: "lastRunAt") } }
+    var runStartedAt = 0.0
+
+    /// 로그의 마지막 실행에서 실패 이유 한 줄 (경로는 폴더 이름만 — 폰에 보여도 되게)
+    func failReasonFromLog() -> String {
+        guard let t = try? String(contentsOfFile: s.homeDir + "/logs/rappo.log", encoding: .utf8) else { return "" }
+        let lines = t.split(separator: "\n").map(String.init)
+        let start = lines.lastIndex(where: { $0.hasPrefix("────────") }) ?? 0
+        let run = lines[start...]
+        guard let l = run.last(where: { $0.range(of: "^[A-Za-z.]*(Error|Exception)\\b", options: .regularExpression) != nil })
+                ?? run.last(where: { $0.contains("실패") }) else { return "" }
+        let kind = String(l.prefix(while: { $0 != ":" }))
+        var folder = ""
+        if let q = l.range(of: "'(/[^']+)'", options: .regularExpression) {
+            let path = String(l[q]).trimmingCharacters(in: CharacterSet(charactersIn: "'"))
+            folder = (path as NSString).deletingLastPathComponent.components(separatedBy: "/").last ?? ""
+        }
+        let names = ["FileNotFoundError": "파일을 찾지 못함", "PermissionError": "권한 없음", "FileExistsError": "이미 있는 파일과 충돌",
+                     "TimeoutError": "시간 초과", "ConnectionError": "연결 안 됨", "MemoryError": "메모리 부족"]
+        if let k = names[kind] { return folder.isEmpty ? k : "\(k) · \(folder) 폴더" }
+        return String(l.trimmingCharacters(in: .whitespaces).prefix(60))
+    }
     func updateStatus(_ now: String? = nil) {
         if isClient { statusLine.title = now ?? clientStatus; statusLine.toolTip = client?.base; notch?.model.busy = false; return }
         let state = now ?? (running != nil ? "정리 중…" : "대기")
@@ -560,7 +587,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !lastRun.isEmpty { t += " · \(lastRun) 정리함" + (lastError ? " ⚠️" : "") }
         statusLine.title = t
         notch?.model.busy = running != nil
-        statusLine.toolTip = lastError ? "마지막 정리에 문제가 있었어요 — 설정 › 로그 에서 확인" : nil
+        if failCount > 1, !lastRun.isEmpty { statusLine.title = t.replacingOccurrences(of: " ⚠️", with: " ⚠️ \(failCount)번째 실패") }
+        statusLine.toolTip = lastError ? "마지막 정리에 문제가 있었어요" + (failReason.isEmpty ? "" : " (\(failReason))") + " — 설정 › 로그 에서 확인" : nil
     }
 
     func add(_ title: String, _ sel: Selector, _ key: String, icon: String? = nil) {
@@ -699,6 +727,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         do {
             try p.run()
             running = p
+            runStartedAt = Date().timeIntervalSince1970
             if args.contains("--kakao-db") { lastKakaoRun = Date() }
             setIcon(busy: true)
         } catch {
@@ -718,6 +747,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastLine.title = "마지막 실행: \(f.string(from: Date()))\(ok)"
         lastRun = f.string(from: Date())
         lastError = p.terminationStatus != 0
+        lastRunAt = Date().timeIntervalSince1970
+        let a0 = p.arguments ?? []
+        if !a0.contains("--setup-obsidian") && !a0.contains("--enroll") {
+            if lastError {
+                if failCount == 0 { failSince = lastRunAt }
+                failCount += 1
+                failReason = failReasonFromLog()
+            } else { failCount = 0; failSince = 0; failReason = ""; lastOK = lastRunAt }
+        }
         // 권한이 풀려 카톡을 못 읽으면 한 번 알림 (앱을 다시 빌드하면 macOS 가 권한을 풀 때가 있음)
         if s.kakaoOn && !hasFullDiskAccess && !fdaWarned {
             fdaWarned = true
@@ -1475,6 +1513,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "at": Date().timeIntervalSince1970, "pid": ProcessInfo.processInfo.processIdentifier,
             "state": running != nil ? "running" : (busy != nil ? "busy" : (deferredWork ? "deferred" : "idle")),
             "busyReason": busy ?? "", "statusLine": statusLine.title, "lastRun": lastRun, "lastError": lastError,
+            "failCount": failCount, "failSince": failSince, "failReason": failReason, "lastOK": lastOK, "lastRunAt": lastRunAt, "runStartedAt": running != nil ? runStartedAt : 0,
+            "nextAt": timer?.isValid == true ? (timer?.fireDate.timeIntervalSince1970 ?? 0) : 0,
             "load": ["cpu": load.cpuAvg as Any, "gpu": load.gpuAvg as Any, "pressure": load.pressure, "cpuMax": LoadMonitor.cpuMax, "gpuMax": LoadMonitor.gpuMax],
             "keepAwake": awakeID != 0, "fullDiskAccess": hasFullDiskAccess, "server": server?.isRunning == true,
             "settings": settings, "logTail": tail, "acks": acks,

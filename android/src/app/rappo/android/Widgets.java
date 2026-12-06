@@ -31,7 +31,7 @@ public final class Widgets {
 
     static final String ACT_REFRESH = "app.rappo.android.widget.REFRESH";
     static final String ACT_DONE = "app.rappo.android.widget.DONE";
-    static final String ACT_RUN = "app.rappo.android.widget.RUN";
+    static final String ACT_MAC = "app.rappo.android.widget.MAC";
     static final String WPREFS = "rappo-widgets";
 
     public static class Quick extends Base { String kind() { return "quick"; } }
@@ -89,20 +89,27 @@ public final class Widgets {
                     refreshAll(c);
                     pr.finish();
                 }).start();
-            } else if (ACT_RUN.equals(a)) {
+            } else if (ACT_MAC.equals(a)) {          // 정리 위젯 버튼: 지금 정리 · 녹취만 · 화면 끄기 · 잠 안 듦
+                String op = in.getStringExtra("op");
+                if (op == null) return;
                 PendingResult pr = goAsync();
                 new Thread(() -> {
                     String msg;
                     try {
                         String b = Net.base(c);
-                        JSONObject r = Net.post(c, b, "/api/mac", new JSONObject().put("op", "run"));
-                        msg = r.optString("msg", "보냈어요");
+                        JSONObject body = new JSONObject();
+                        if (op.startsWith("awake")) body.put("op", "keepAwake").put("on", op.equals("awakeOn"));
+                        else body.put("op", op);
+                        JSONObject r = Net.post(c, b, "/api/mac", body);
+                        msg = r.optString("msg", op.equals("displayOff") ? "화면을 껐어요" : op.startsWith("awake") ? (op.equals("awakeOn") ? "잠들지 않게 했어요" : "잠들 수 있게 했어요") : "보냈어요");
                     } catch (Net.Fail f) {
-                        msg = f.code == 403 ? "관리자 계정만 정리를 시작할 수 있어요" : f.getMessage();
+                        msg = f.code == 403 ? "관리자 계정만 할 수 있어요" : f.getMessage();
                     } catch (Exception e) {
                         msg = "보내지 못했어요";
                     }
                     wp(c).edit().putString("macMsg", msg).putLong("macMsgAt", System.currentTimeMillis()).apply();
+                    refreshOne(c, Mac.class);
+                    try { Thread.sleep(3500); } catch (InterruptedException ignored) { }   // 맥 앱이 상태를 다시 쓴 뒤 한 번 더
                     refreshOne(c, Mac.class);
                     pr.finish();
                 }).start();
@@ -111,7 +118,7 @@ public final class Widgets {
 
         void refresh(Context c, AppWidgetManager m, int[] ids) {
             if (kind().equals("quick")) {             // 빠른 추가: 받을 데이터 없음
-                for (int id : ids) m.updateAppWidget(id, Render.build(c, kind(), id, null, null));
+                for (int id : ids) m.updateAppWidget(id, Render.quickViews(c, id));
                 return;
             }
             PendingResult pr = goAsync();
@@ -142,64 +149,105 @@ public final class Widgets {
         String b = Net.base(c);
         JSONObject out = new JSONObject();
         switch (kind) {
-            case "today":
-            case "home": {
+            case "today": {                       // 캘린더 일정만 (시각 순) + 확인할 메일 수 — 할 일은 라포 홈 위젯에
                 JSONObject h = Net.get(c, b, "/api/home");
                 out.put("label", h.optString("label"));
                 out.put("today", h.optString("today"));
-                out.put("tasks", h.optJSONObject("tasks"));
-                out.put("todayItems", h.optJSONArray("todayItems"));
                 out.put("mailCount", h.optInt("mailCount"));
-                JSONArray rc = h.optJSONArray("recent");
-                JSONArray slim = new JSONArray();
-                if (rc != null) for (int i = 0; i < Math.min(3, rc.length()); i++) {
-                    JSONObject x = rc.getJSONObject(i);
-                    slim.put(new JSONObject().put("title", x.optString("title")).put("kind", x.optString("kind")).put("when", x.optString("when")));
+                java.util.List<JSONObject> ev = new java.util.ArrayList<>();
+                JSONArray it = h.optJSONArray("todayItems");
+                if (it != null) for (int i = 0; i < it.length(); i++) {
+                    JSONObject x = it.optJSONObject(i);
+                    if (x != null && "cal".equals(x.optString("type"))) ev.add(x);
                 }
-                out.put("recent", slim);
-                if (kind.equals("home")) {
-                    JSONArray ts = Net.get(c, b, "/api/tasks").optJSONArray("items");
-                    JSONArray open = new JSONArray();
-                    if (ts != null) {
-                        java.util.List<JSONObject> l = new java.util.ArrayList<>();
-                        for (int i = 0; i < ts.length(); i++) {
-                            JSONObject t = ts.getJSONObject(i);
-                            if (" ".equals(t.optString("status"))) l.add(t);
-                        }
-                        // 마감이 있는 것 먼저 (가까운 순), 그다음 나머지
-                        l.sort((x, y) -> {
-                            String a = x.optString("due"), d = y.optString("due");
-                            if (a.isEmpty() != d.isEmpty()) return a.isEmpty() ? 1 : -1;
-                            return a.compareTo(d);
-                        });
-                        for (int i = 0; i < Math.min(4, l.size()); i++) {
-                            JSONObject t = l.get(i);
-                            open.put(new JSONObject().put("key", t.optString("key")).put("text", t.optString("text"))
-                                    .put("due", t.optString("due")).put("time", t.optString("time")));
-                        }
-                    }
-                    out.put("open", open);
-                }
+                ev.sort((x, y) -> x.optString("time").compareTo(y.optString("time")));   // 하루 종일("") 먼저, 그다음 시각 순
+                JSONArray evs = new JSONArray();
+                for (int i = 0; i < Math.min(2, ev.size()); i++)
+                    evs.put(new JSONObject().put("time", ev.get(i).optString("time")).put("text", ev.get(i).optString("text")));
+                out.put("events", evs);
+                out.put("eventCount", ev.size());
                 break;
             }
-            case "para": {
+            case "home": {                        // 할 일 (지남 → 오늘 → 마감 순) + 최근 연락
+                JSONObject h = Net.get(c, b, "/api/home");
+                String today = h.optString("today");
+                out.put("today", today);
+                JSONArray ts = Net.get(c, b, "/api/tasks").optJSONArray("items");
+                java.util.List<JSONObject> l = new java.util.ArrayList<>();
+                int late = 0, now = 0;
+                if (ts != null) for (int i = 0; i < ts.length(); i++) {
+                    JSONObject x = ts.getJSONObject(i);
+                    if (!" ".equals(x.optString("status"))) continue;
+                    l.add(x);
+                    String du = x.optString("due");
+                    if (!du.isEmpty() && du.compareTo(today) < 0) late++;
+                    else if (du.equals(today)) now++;
+                }
+                l.sort((x, y) -> {
+                    String a = x.optString("due"), d = y.optString("due");
+                    if (a.isEmpty() != d.isEmpty()) return a.isEmpty() ? 1 : -1;
+                    int k = a.compareTo(d);
+                    return k != 0 ? k : x.optString("time").compareTo(y.optString("time"));
+                });
+                JSONArray open = new JSONArray();
+                for (int i = 0; i < Math.min(4, l.size()); i++) {
+                    JSONObject x = l.get(i);
+                    open.put(new JSONObject().put("key", x.optString("key")).put("text", x.optString("text")).put("due", x.optString("due")));
+                }
+                out.put("open", open);
+                out.put("counts", new JSONObject().put("open", l.size()).put("late", late).put("today", now));
+                JSONArray rc = h.optJSONArray("recent"), people = new JSONArray();
+                java.util.Set<String> seen = new java.util.HashSet<>();
+                if (rc != null) for (int i = 0; i < rc.length() && people.length() < 2; i++) {
+                    JSONObject x = rc.getJSONObject(i);
+                    String k = x.optString("kind");
+                    if (!k.equals("call") && !k.equals("kakao")) continue;        // 사람과 주고받은 것만
+                    String name = x.optString("title");
+                    if (k.equals("call")) name = name.replaceAll("\\s·\\s[\\d/]+$", "");
+                    else name = name.replaceAll("\\s\\d{4}-\\d{2}$", "");
+                    if (name.isEmpty() || !seen.add(name)) continue;
+                    people.put(new JSONObject().put("name", name).put("kind", k).put("when", x.optString("when")));
+                }
+                out.put("people", people);
+                break;
+            }
+            case "para": {                        // 노트(진행 중 → 시작 전, 마감 가까운 순) 먼저, 그다음 진행 중 프로젝트
                 JSONObject p = Net.get(c, b, "/api/para");
-                JSONArray doing = p.optJSONArray("doing"), backlog = p.optJSONArray("backlog");
-                JSONArray pr = new JSONArray();
-                for (JSONArray arr : new JSONArray[]{doing, backlog}) {
+                JSONObject board = p.optJSONObject("board");
+                JSONArray notes = new JSONArray();
+                int nc = 0;
+                for (String st : new String[]{"진행 중", "시작 전"}) {
+                    JSONArray arr = board == null ? null : board.optJSONArray(st);
                     if (arr == null) continue;
-                    for (int i = 0; i < arr.length() && pr.length() < 4; i++) {
+                    java.util.List<JSONObject> l = new java.util.ArrayList<>();
+                    for (int i = 0; i < arr.length(); i++) {
                         JSONObject x = arr.getJSONObject(i);
-                        pr.put(new JSONObject().put("name", x.optString("name")).put("path", x.optString("path"))
-                                .put("status", x.optString("status")).put("progress", x.opt("progress")));
+                        if ("note".equals(x.optString("type"))) l.add(x);
                     }
+                    l.sort((x, y) -> {
+                        String a = x.optString("end"), d = y.optString("end");
+                        if (a.isEmpty() != d.isEmpty()) return a.isEmpty() ? 1 : -1;
+                        return a.compareTo(d);
+                    });
+                    nc += l.size();
+                    for (JSONObject x : l) if (notes.length() < 3)
+                        notes.put(new JSONObject().put("name", x.optString("name")).put("path", x.optString("path"))
+                                .put("status", st).put("end", x.optString("end")));
+                }
+                out.put("notes", notes);
+                out.put("noteCount", nc);
+                JSONArray doing = p.optJSONArray("doing"), pr = new JSONArray();
+                int pc = 0;
+                if (doing != null) for (int i = 0; i < doing.length(); i++) {
+                    JSONObject x = doing.getJSONObject(i);
+                    if (!"project".equals(x.optString("type", "project"))) continue;
+                    pc++;
+                    if (pr.length() < 2) pr.put(new JSONObject().put("name", x.optString("name")).put("path", x.optString("path"))
+                            .put("progress", x.opt("progress")));
                 }
                 out.put("projects", pr);
-                JSONObject cn = p.optJSONObject("counts");
-                out.put("doing", cn == null ? 0 : cn.optInt("doing"));
-                out.put("areas", len(p.optJSONArray("areas")));
-                out.put("resources", len(p.optJSONArray("resources")));
-                out.put("archives", len(p.optJSONArray("archives")));
+                out.put("projectCount", pc);
+                out.put("today", p.optString("today"));
                 break;
             }
             case "mac": {
@@ -209,9 +257,15 @@ public final class Widgets {
                 try {
                     JSONObject s = Net.get(c, b, "/api/mac");
                     out.put("admin", true);
-                    out.put("state", s.optString("state"));
-                    out.put("lastRun", s.optString("lastRun"));
+                    for (String k : new String[]{"state", "lastRun", "busyReason", "failReason"}) out.put(k, s.optString(k));
+                    for (String k : new String[]{"lastRunAt", "nextAt", "failSince", "lastOK", "runStartedAt"}) out.put(k, s.optDouble(k, 0));
+                    out.put("failCount", s.optInt("failCount"));
+                    out.put("keepAwake", s.optBoolean("keepAwake"));
                     out.put("stale", s.optBoolean("stale") || !s.optBoolean("ok", true));   // 앱 상태를 못 받았으면 꺼진 것으로
+                    JSONObject ld = s.optJSONObject("load");
+                    if (ld != null) out.put("load", ld);
+                    JSONArray tail = s.optJSONArray("logTail");
+                    out.put("step", step(tail));
                 } catch (Net.Fail f) {
                     if (f.code != 403) throw f;
                     out.put("admin", false);
@@ -220,6 +274,23 @@ public final class Widgets {
             }
         }
         return out;
+    }
+
+    /** 정리 중일 때 로그 끝줄로 지금 하는 단계. */
+    static String step(JSONArray tail) {
+        if (tail == null) return "";
+        for (int i = tail.length() - 1; i >= Math.max(0, tail.length() - 8); i--) {
+            String l = tail.optString(i);
+            if (l.startsWith("────────")) break;
+            if (l.contains("문자")) return "문자 정리 중…";
+            if (l.contains("메일")) return "메일 확인 중…";
+            if (l.contains("할 일")) return "할 일 찾는 중…";
+            if (l.contains("소비")) return "소비 정리 중…";
+            if (l.contains("카카오톡") || l.contains("카톡")) return "카톡 읽는 중…";
+            if (l.contains("녹취") || l.contains("통화") || l.contains("요약")) return "녹취 정리 중…";
+            if (l.contains("회의")) return "회의 정리 중…";
+        }
+        return "정리 중…";
     }
 
     static int len(JSONArray a) { return a == null ? 0 : a.length(); }
@@ -306,6 +377,64 @@ public final class Widgets {
             return due.length() >= 10 ? Integer.parseInt(due.substring(5, 7)) + "/" + Integer.parseInt(due.substring(8, 10)) : due;
         }
 
+        static PendingIntent macOp(Context c, String op, int req) {
+            Intent i = new Intent(c, Mac.class).setAction(ACT_MAC).putExtra("op", op).setData(Uri.parse("rappo://mac/" + op));
+            return PendingIntent.getBroadcast(c, req, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        }
+
+        static PendingIntent search(Context c, int req) {
+            Intent i = new Intent(c, SearchActivity.class).setData(Uri.parse("rappo://search"))
+                    .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
+            return PendingIntent.getActivity(c, req, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        }
+
+        /** 빠른 추가: 높이가 낮으면(한 줄 높이로 놓은 위젯) 칸 이름을 빼서 잘리지 않게. */
+        static RemoteViews quickViews(Context c, int id) {
+            RemoteViews full = build(c, "quick", id, null, null);
+            if (Build.VERSION.SDK_INT < 31) return full;
+            RemoteViews compact = build(c, "quick", id, null, null);
+            for (int l : new int[]{R.id.q_notet, R.id.q_meett, R.id.q_taskt, R.id.q_projt, R.id.q_eventt}) compact.setViewVisibility(l, View.GONE);
+            for (int q : new int[]{R.id.q_note, R.id.q_meet, R.id.q_task, R.id.q_proj, R.id.q_event}) compact.setViewPadding(q, 0, 0, 0, 0);
+            float dn = c.getResources().getDisplayMetrics().density;
+            compact.setViewPadding(R.id.qrow, 0, Math.round(4 * dn), 0, 0);
+            compact.setViewLayoutHeight(R.id.search, 34, android.util.TypedValue.COMPLEX_UNIT_DIP);
+            java.util.Map<android.util.SizeF, RemoteViews> m = new java.util.HashMap<>();
+            m.put(new android.util.SizeF(200f, 60f), compact);
+            m.put(new android.util.SizeF(200f, 125f), full);
+            return new RemoteViews(m);
+        }
+
+        static String hm(double sec) { return new SimpleDateFormat("HH:mm", Locale.KOREA).format(new Date((long) (sec * 1000))); }
+
+        /** 오늘이면 14:10, 어제면 '어제', 아니면 12/4 — "2026-12-06 14:10" 꼴에서. */
+        static String ago(String when, String today) {
+            if (when == null || when.length() < 10) return "";
+            String day = when.substring(0, 10);
+            if (day.equals(today)) return when.length() >= 16 ? when.substring(11, 16) : "오늘";
+            try {
+                SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd", Locale.KOREA);
+                long diff = f.parse(today).getTime() - f.parse(day).getTime();
+                if (diff > 0 && diff <= 86_400_000L + 3_600_000L) return "어제";
+            } catch (Exception ignored) { }
+            return Integer.parseInt(day.substring(5, 7)) + "/" + Integer.parseInt(day.substring(8, 10));
+        }
+
+        static String mdhm(double sec) {
+            if (sec <= 0) return "";
+            Date d = new Date((long) (sec * 1000));
+            boolean today = new SimpleDateFormat("yyyyMMdd", Locale.KOREA).format(d).equals(new SimpleDateFormat("yyyyMMdd", Locale.KOREA).format(new Date()));
+            return new SimpleDateFormat(today ? "HH:mm" : "M/d HH:mm", Locale.KOREA).format(d);
+        }
+
+        static int col(boolean light, int onDark, int onLight) { return light ? onDark : onLight; }
+        static final int RED_L = 0xFFFF8A8A, RED_D = 0xFFC62828, OR_D = 0xFFC0661F, GREEN_L = 0xFF8CD9A8, GREEN_D = 0xFF2E8B57,
+                ACC_L = 0xFFC4B5FF, ACC_D = 0xFF5B3FD0, MUTED_L = 0xFFC9C9D2, MUTED_D = 0xFF5C5C68, MAIN_L = 0xFFF4F4F6, MAIN_D = 0xFF1D1D22,
+                PON_L = 0xFFE3E0FF, PON_D = 0xFF4A32B0, POFF_L = 0xFFE0E0E6, POFF_D = 0xFF4A4A55;
+
+        static int dueColor(String du, boolean light) {
+            return du.equals("오늘") ? col(light, ORANGE, OR_D) : du.equals("지남") ? col(light, RED_L, RED_D) : col(light, MUTED_L, MUTED_D);
+        }
+
         static RemoteViews build(Context c, String kind, int id, JSONObject d, String err) {
             int a = alpha(c, id);
             String tone = tone(c, id);
@@ -317,6 +446,7 @@ public final class Widgets {
             int req = id * 100;
             switch (kind) {
                 case "quick": {
+                    v.setOnClickPendingIntent(R.id.search, search(c, req + 7));
                     v.setOnClickPendingIntent(R.id.q_note, quick(c, "note", req + 1));
                     v.setOnClickPendingIntent(R.id.q_meet, quick(c, "meeting", req + 2));
                     v.setOnClickPendingIntent(R.id.q_task, quick(c, "task", req + 3));
@@ -326,52 +456,32 @@ public final class Widgets {
                     break;
                 }
                 case "today": {
-                    String label = d.optString("label", "");
-                    v.setTextViewText(R.id.date, shortDate(d.optString("today", ""), label));
-                    JSONObject ts = d.optJSONObject("tasks");
-                    v.setTextViewText(R.id.count, ts == null ? "–" : String.valueOf(ts.optInt("open")));
-                    JSONArray it = d.optJSONArray("todayItems");
-                    String next = "오늘 일정 없음";
-                    boolean cal = true;
-                    if (it != null) for (int i = 0; i < it.length(); i++) {
-                        JSONObject x = it.optJSONObject(i);
-                        if (x != null) {                       // 라포 홈의 '오늘 일정'과 같게: 캘린더 + 시각 있는 오늘 할 일
-                            cal = "cal".equals(x.optString("type"));
-                            next = (x.optString("time").isEmpty() ? "" : x.optString("time") + " ") + x.optString("text");
-                            break;
-                        }
+                    v.setTextViewText(R.id.date, shortDate(d.optString("today", ""), d.optString("label", "")));
+                    boolean has = d.has("eventCount");
+                    int n = d.optInt("eventCount", 0);
+                    v.setTextViewText(R.id.count, has ? String.valueOf(n) : "–");
+                    JSONArray ev = d.optJSONArray("events");
+                    int[][] rows = {{R.id.evr0, R.id.evt0, R.id.ev0}, {R.id.evr1, R.id.evt1, R.id.ev1}};
+                    for (int i = 0; i < 2; i++) {
+                        JSONObject x = ev == null ? null : ev.optJSONObject(i);
+                        v.setViewVisibility(rows[i][0], x == null ? View.GONE : View.VISIBLE);
+                        if (x == null) continue;
+                        String tm = x.optString("time");
+                        v.setTextViewText(rows[i][1], tm.isEmpty() ? "종일" : tm);
+                        v.setTextViewText(rows[i][2], x.optString("text"));
                     }
-                    v.setTextViewText(R.id.l1, next);
-                    v.setImageViewResource(R.id.dot1, cal ? (light ? R.drawable.wi_dot_pink_l : R.drawable.wi_dot_pink_d) : (light ? R.drawable.wi_dot_blue_l : R.drawable.wi_dot_blue_d));
+                    if (n > 2) v.setTextViewText(R.id.ev1, ev.optJSONObject(1).optString("text") + "  외 " + (n - 2));
+                    v.setViewVisibility(R.id.evn, has && n == 0 ? View.VISIBLE : View.GONE);
                     int mc = d.optInt("mailCount", 0);
-                    int late = ts == null ? 0 : ts.optInt("late");
-                    v.setTextViewText(R.id.l2, mc > 0 ? "확인할 메일 " + mc : late > 0 ? "지난 할 일 " + late : "");
-                    v.setViewVisibility(R.id.l2r, mc > 0 || late > 0 ? View.VISIBLE : View.GONE);
-                    if (mc == 0 && late > 0) v.setInt(R.id.dot2, "setColorFilter", ORANGE);
+                    v.setTextViewText(R.id.mail, "확인할 메일 " + mc);
+                    v.setViewVisibility(R.id.mailr, mc > 0 ? View.VISIBLE : View.GONE);
                     v.setTextViewText(R.id.st, err != null ? stLine(c, kind, err) : "");
-                    v.setOnClickPendingIntent(R.id.root, openApp(c, "#view=home", req + 1));
+                    v.setViewVisibility(R.id.st, err != null ? View.VISIBLE : View.GONE);
+                    v.setOnClickPendingIntent(R.id.mailr, openApp(c, "#view=home", req + 2));
+                    v.setOnClickPendingIntent(R.id.root, openApp(c, "#view=calendar", req + 1));
                     break;
                 }
-                case "mac": {
-                    v.setTextViewText(R.id.name, d.optString("name", ""));
-                    boolean admin = d.optBoolean("admin", false);
-                    String ms = d.optString("state");
-                    String state = err != null ? "● 연결 안 됨" : !admin ? "● 연결" : d.optBoolean("stale") ? "● 앱 꺼짐"
-                            : "running".equals(ms) ? "● 정리 중" : "busy".equals(ms) ? "● 바빠서 미룸" : "● 대기 중";
-                    v.setTextViewText(R.id.state, state);
-                    int sc = err != null ? (light ? 0xFFFF8A8A : 0xFFC62828) : d.optBoolean("stale") && admin ? (light ? 0xFFB0B0BA : 0xFF7A7A86)
-                            : "running".equals(ms) ? (light ? 0xFFC4B5FF : 0xFF5B3FD0) : "busy".equals(ms) ? (light ? ORANGE : 0xFFC0661F) : (light ? 0xFF8CD9A8 : 0xFF2E8B57);
-                    v.setTextColor(R.id.state, sc);
-                    String last = d.optString("lastRun", "");
-                    v.setTextViewText(R.id.last, last.isEmpty() ? (admin ? "–" : "관리자만") : last);
-                    String msg = wp(c).getString("macMsg", "");
-                    boolean fresh = System.currentTimeMillis() - wp(c).getLong("macMsgAt", 0) < 60_000;
-                    v.setTextViewText(R.id.run, fresh && !msg.isEmpty() ? msg : "지금 정리");
-                    v.setViewVisibility(R.id.run, admin || fresh ? View.VISIBLE : View.GONE);
-                    v.setOnClickPendingIntent(R.id.run, bc(c, Mac.class, ACT_RUN, null, req + 1));
-                    v.setOnClickPendingIntent(R.id.root, bc(c, Mac.class, ACT_REFRESH, null, req + 2));
-                    break;
-                }
+                case "mac": buildMac(c, v, d, err, light, req); break;
                 case "home": {
                     String today = d.optString("today", "");
                     JSONArray open = d.optJSONArray("open");
@@ -385,77 +495,184 @@ public final class Widgets {
                             v.setTextViewText(rows[i][2], t.optString("text"));
                             String du = shortDue(t.optString("due"), today);
                             v.setTextViewText(rows[i][3], du);
-                            v.setTextColor(rows[i][3], du.equals("오늘") ? (light ? ORANGE : 0xFFC0661F) : du.equals("지남") ? (light ? 0xFFFF8A8A : 0xFFC62828) : (light ? 0xFFC9C9D2 : 0xFF5C5C68));
+                            v.setTextColor(rows[i][3], dueColor(du, light));
                             v.setOnClickPendingIntent(rows[i][1], bc(c, Home.class, ACT_DONE, t.optString("key"), req + 10 + i));
-                            v.setOnClickPendingIntent(rows[i][2], openApp(c, "#view=home", req + 20 + i));
+                            v.setOnClickPendingIntent(rows[i][2], openApp(c, "#view=tasks", req + 20 + i));
                         } else {
                             v.setViewVisibility(rows[i][0], View.GONE);
                         }
                     }
-                    v.setViewVisibility(R.id.empty, n == 0 && err == null ? View.VISIBLE : View.GONE);
-                    JSONObject ts = d.optJSONObject("tasks");
-                    v.setTextViewText(R.id.lt, "할 일" + (ts == null ? "" : " " + ts.optInt("open")));
-                    StringBuilder ev = new StringBuilder();
-                    JSONArray it = d.optJSONArray("todayItems");
-                    if (it != null) for (int i = 0; i < it.length(); i++) {
-                        JSONObject x = it.optJSONObject(i);
-                        if (x == null || !"cal".equals(x.optString("type"))) continue;
-                        if (ev.length() > 0) ev.append(" · ");
-                        ev.append(x.optString("time").isEmpty() ? "" : x.optString("time") + " ").append(x.optString("text"));
+                    v.setViewVisibility(R.id.empty, n == 0 && err == null && d.has("counts") ? View.VISIBLE : View.GONE);
+                    JSONObject cn = d.optJSONObject("counts");
+                    android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder();
+                    if (cn != null) {
+                        span(sb, "할 일 " + cn.optInt("open"), col(light, MAIN_L, MAIN_D));
+                        if (cn.optInt("late") > 0) { sb.append(" · "); span(sb, "지남 " + cn.optInt("late"), col(light, RED_L, RED_D)); }
+                        if (cn.optInt("today") > 0) { sb.append(" · "); span(sb, "오늘 " + cn.optInt("today"), col(light, ORANGE, OR_D)); }
                     }
-                    v.setTextViewText(R.id.ev, ev.length() == 0 ? "없음" : ev.toString());
-                    v.setViewVisibility(R.id.evd, ev.length() == 0 ? View.GONE : View.VISIBLE);
-                    JSONArray r = d.optJSONArray("recent");
-                    int rn = r == null ? 0 : Math.min(2, r.length());
-                    int[][] rcs = {{R.id.rci0, R.id.rc0}, {R.id.rci1, R.id.rc1}};
+                    v.setTextViewText(R.id.counts, sb);
+                    JSONArray pp = d.optJSONArray("people");
+                    int rn = pp == null ? 0 : Math.min(2, pp.length());
+                    int[][] rcs = {{R.id.rcr0, R.id.rci0, R.id.rc0, R.id.rct0}, {R.id.rcr1, R.id.rci1, R.id.rc1, R.id.rct1}};
                     for (int i = 0; i < 2; i++) {
-                        JSONObject x = i < rn ? r.optJSONObject(i) : null;
-                        v.setViewVisibility(rcs[i][0], x == null ? View.GONE : View.VISIBLE);
-                        v.setViewVisibility(rcs[i][1], x == null ? View.GONE : View.VISIBLE);
+                        JSONObject x = i < rn ? pp.optJSONObject(i) : null;
+                        v.setViewVisibility(rcs[i][0], x == null ? (i == 1 && rn == 1 ? View.INVISIBLE : View.GONE) : View.VISIBLE);
                         if (x == null) continue;
-                        String k = x.optString("kind");
-                        boolean call = k.contains("통화") || k.equals("call"), meet = k.contains("회의") || k.equals("meeting");
-                        v.setImageViewResource(rcs[i][0], call ? (light ? R.drawable.wi_phone_l : R.drawable.wi_phone_d)
-                                : meet ? (light ? R.drawable.wi_users_l : R.drawable.wi_users_d) : (light ? R.drawable.wi_msg_l : R.drawable.wi_msg_d));
-                        v.setTextViewText(rcs[i][1], x.optString("title"));
+                        boolean call = "call".equals(x.optString("kind"));
+                        v.setImageViewResource(rcs[i][1], call ? (light ? R.drawable.wi_phone_l : R.drawable.wi_phone_d) : (light ? R.drawable.wi_msg_l : R.drawable.wi_msg_d));
+                        v.setTextViewText(rcs[i][2], x.optString("name"));
+                        v.setTextViewText(rcs[i][3], ago(x.optString("when"), today));
                     }
                     v.setViewVisibility(R.id.rcn, rn == 0 ? View.VISIBLE : View.GONE);
-                    v.setTextViewText(R.id.st, stLine(c, kind, err));
+                    v.setTextViewText(R.id.st, err != null ? stLine(c, kind, err) : "");
+                    v.setViewVisibility(R.id.st, err != null ? View.VISIBLE : View.GONE);
                     v.setOnClickPendingIntent(R.id.refresh, bc(c, Home.class, ACT_REFRESH, null, req + 1));
+                    v.setOnClickPendingIntent(R.id.counts, openApp(c, "#view=tasks", req + 3));
+                    v.setOnClickPendingIntent(R.id.tasks, openApp(c, "#view=tasks", req + 4));
+                    v.setOnClickPendingIntent(R.id.people, openApp(c, "#view=people", req + 5));
                     v.setOnClickPendingIntent(R.id.root, openApp(c, "#view=home", req + 2));
                     break;
                 }
                 case "para": {
-                    JSONArray ps = d.optJSONArray("projects");
-                    int[] icons = {R.id.pi0, R.id.pi1, R.id.pi2, R.id.pi3};
-                    int[][] rows = {{R.id.pr0, R.id.pn0, R.id.ps0}, {R.id.pr1, R.id.pn1, R.id.ps1}, {R.id.pr2, R.id.pn2, R.id.ps2}, {R.id.pr3, R.id.pn3, R.id.ps3}};
-                    int n = ps == null ? 0 : ps.length();
-                    for (int i = 0; i < 4; i++) {
-                        if (i < n) {
-                            JSONObject p = ps.optJSONObject(i);
-                            v.setViewVisibility(rows[i][0], View.VISIBLE);
-                            v.setTextViewText(rows[i][1], p.optString("name"));
-                            Object pg = p.opt("progress");
-                            String st = p.optString("status");
-                            v.setTextViewText(rows[i][2], st + (pg instanceof Number ? " · " + ((Number) pg).intValue() + "%" : ""));
-                            boolean on = st.contains("진행");
-                            v.setInt(rows[i][2], "setBackgroundResource", on ? (light ? R.drawable.wi_pill_on_l : R.drawable.wi_pill_on_d) : (light ? R.drawable.wi_pill_off_l : R.drawable.wi_pill_off_d));
-                            v.setTextColor(rows[i][2], on ? (light ? 0xFFE3E0FF : 0xFF4A32B0) : (light ? 0xFFE0E0E6 : 0xFF4A4A55));
-                            v.setImageViewResource(icons[i], on ? (light ? R.drawable.wi_target_l : R.drawable.wi_target_d) : (light ? R.drawable.wi_target_m_l : R.drawable.wi_target_m_d));
-                            v.setOnClickPendingIntent(rows[i][0], openApp(c, "#note=" + Uri.encode(p.optString("path")), req + 10 + i));
-                        } else {
-                            v.setViewVisibility(rows[i][0], View.GONE);
-                        }
+                    String today = d.optString("today", "");
+                    JSONArray ns = d.optJSONArray("notes"), ps = d.optJSONArray("projects");
+                    int nn = ns == null ? 0 : ns.length(), pn = ps == null ? 0 : ps.length();
+                    int[][] nrows = {{R.id.nr0, R.id.nn0, R.id.nd0, R.id.ns0}, {R.id.nr1, R.id.nn1, R.id.nd1, R.id.ns1}, {R.id.nr2, R.id.nn2, R.id.nd2, R.id.ns2}};
+                    for (int i = 0; i < 3; i++) {
+                        JSONObject x = i < nn ? ns.optJSONObject(i) : null;
+                        v.setViewVisibility(nrows[i][0], x == null ? View.GONE : View.VISIBLE);
+                        if (x == null) continue;
+                        v.setTextViewText(nrows[i][1], x.optString("name"));
+                        String du = shortDue(x.optString("end"), today);
+                        v.setTextViewText(nrows[i][2], du);
+                        v.setTextColor(nrows[i][2], dueColor(du, light));
+                        pillOn(v, nrows[i][3], x.optString("status"), x.optString("status").contains("진행"), light);
+                        v.setOnClickPendingIntent(nrows[i][0], openApp(c, "#note=" + Uri.encode(x.optString("path")), req + 10 + i));
                     }
-                    v.setViewVisibility(R.id.pempty, n == 0 && err == null ? View.VISIBLE : View.GONE);
-                    v.setTextViewText(R.id.pcount, "진행 중 " + d.optInt("doing", 0));
-                    v.setTextViewText(R.id.pc, "영역 " + d.optInt("areas") + " · 자료 " + d.optInt("resources") + " · 보관 " + d.optInt("archives"));
+                    int[][] prows = {{R.id.pr0, R.id.pn0, R.id.ps0}, {R.id.pr1, R.id.pn1, R.id.ps1}};
+                    for (int i = 0; i < 2; i++) {
+                        JSONObject x = i < pn ? ps.optJSONObject(i) : null;
+                        v.setViewVisibility(prows[i][0], x == null ? View.GONE : View.VISIBLE);
+                        if (x == null) continue;
+                        v.setTextViewText(prows[i][1], x.optString("name"));
+                        Object pg = x.opt("progress");
+                        pillOn(v, prows[i][2], pg instanceof Number ? ((Number) pg).intValue() + "%" : "진행 중", true, light);
+                        v.setOnClickPendingIntent(prows[i][0], openApp(c, "#note=" + Uri.encode(x.optString("path")), req + 20 + i));
+                    }
+                    v.setViewVisibility(R.id.nl, nn > 0 ? View.VISIBLE : View.GONE);
+                    v.setViewVisibility(R.id.pl, pn > 0 ? View.VISIBLE : View.GONE);
+                    v.setViewVisibility(R.id.pempty, nn == 0 && pn == 0 && err == null && d.has("notes") ? View.VISIBLE : View.GONE);
+                    v.setTextViewText(R.id.pcount, d.has("notes") ? "노트 " + d.optInt("noteCount") + " · 프로젝트 " + d.optInt("projectCount") : "");
                     v.setTextViewText(R.id.st, err != null ? stLine(c, kind, err) : "");
+                    v.setViewVisibility(R.id.st, err != null ? View.VISIBLE : View.GONE);
                     v.setOnClickPendingIntent(R.id.root, openApp(c, "#view=para", req + 1));
                     break;
                 }
             }
             return v;
+        }
+
+        static void span(android.text.SpannableStringBuilder sb, String s, int color) {
+            int at = sb.length();
+            sb.append(s);
+            sb.setSpan(new android.text.style.ForegroundColorSpan(color), at, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+
+        static void pillOn(RemoteViews v, int id, String text, boolean on, boolean light) {
+            v.setTextViewText(id, text);
+            v.setInt(id, "setBackgroundResource", on ? (light ? R.drawable.wi_pill_on_l : R.drawable.wi_pill_on_d) : (light ? R.drawable.wi_pill_off_l : R.drawable.wi_pill_off_d));
+            v.setTextColor(id, on ? col(light, PON_L, PON_D) : col(light, POFF_L, POFF_D));
+        }
+
+        /** 정리 위젯: 대기 중(다음 정리·부하) / 정리 중(단계·걸린 시간) / 실패(언제부터 몇 번·이유). */
+        static void buildMac(Context c, RemoteViews v, JSONObject d, String err, boolean light, int req) {
+            String name = d.optString("name", "");
+            v.setTextViewText(R.id.name, name.isEmpty() ? "정리" : "정리 · " + name);
+            boolean admin = d.optBoolean("admin", false), stale = d.optBoolean("stale");
+            String ms = d.optString("state");
+            int fails = d.optInt("failCount", 0);
+            boolean running = "running".equals(ms), failed = fails > 0 && !running && !stale && err == null && admin;
+            String state, big, sub, sub2 = "";
+            int sc;
+            boolean showLoad = admin && err == null && !stale && !failed && d.has("load"), acts = admin && err == null && !stale;
+            long nowS = System.currentTimeMillis() / 1000;
+            if (err != null) {
+                state = "● 연결 안 됨"; sc = col(light, RED_L, RED_D);
+                big = "메인 맥에 닿지 않아요"; sub = stLine(c, "mac", err).replace("⚠ ", "");
+            } else if (!admin) {
+                state = "● 연결"; sc = col(light, GREEN_L, GREEN_D);
+                big = "관리자 계정만 볼 수 있어요"; sub = "";
+            } else if (stale) {
+                state = "● 앱 꺼짐"; sc = col(light, 0xFFB0B0BA, 0xFF7A7A86);
+                big = "라포 앱이 꺼져 있어요"; sub = d.optString("lastRun").isEmpty() ? "" : "마지막 정리 " + d.optString("lastRun");
+            } else if (running) {
+                state = "● 정리 중"; sc = col(light, ACC_L, ACC_D);
+                big = d.optString("step", "정리 중…");
+                double st = d.optDouble("runStartedAt", 0);
+                long min = st > 0 ? (nowS - (long) st) / 60 : -1;
+                sub = st <= 0 ? "" : hm(st) + " 시작 · " + (min < 1 ? "방금" : min + "분째");
+            } else if (failed) {
+                state = "● 정리 실패"; sc = col(light, RED_L, RED_D);
+                String since = mdhm(d.optDouble("failSince", 0));
+                big = (since.isEmpty() ? "" : since + "부터 ") + fails + "번 실패";
+                sub = d.optString("failReason").isEmpty() ? "로그를 확인해 주세요" : d.optString("failReason");
+                String ok = mdhm(d.optDouble("lastOK", 0));
+                sub2 = ok.isEmpty() ? "" : "마지막 성공 " + ok;
+            } else if ("busy".equals(ms)) {
+                state = "● 바빠서 미룸"; sc = col(light, ORANGE, OR_D);
+                big = "맥이 바빠서 잠시 미뤘어요"; sub = d.optString("busyReason");
+            } else {
+                state = "● 대기 중"; sc = col(light, GREEN_L, GREEN_D);
+                double next = d.optDouble("nextAt", 0), last = d.optDouble("lastRunAt", 0);
+                big = next > nowS ? "다음 정리 " + hm(next) : "deferred".equals(ms) ? "정해진 시간에 몰아서 정리" : "카톡이 바뀌면 정리";
+                if (last > 0) {
+                    long min = (nowS - (long) last) / 60;
+                    sub = "마지막 " + mdhm(last) + " · " + (min < 1 ? "방금" : min < 60 ? min + "분 전" : (min / 60) + "시간 전") + " · 문제 없음";
+                } else sub = d.optString("lastRun").isEmpty() ? "" : "마지막 " + d.optString("lastRun");
+            }
+            String msg = wp(c).getString("macMsg", "");
+            if (System.currentTimeMillis() - wp(c).getLong("macMsgAt", 0) < 60_000 && !msg.isEmpty()) sub = msg;
+            v.setTextViewText(R.id.state, state);
+            v.setTextColor(R.id.state, sc);
+            v.setTextViewText(R.id.big, big);
+            v.setTextColor(R.id.big, failed ? col(light, RED_L, RED_D) : col(light, MAIN_L, MAIN_D));
+            v.setTextViewText(R.id.sub, sub);
+            v.setViewVisibility(R.id.sub, sub.isEmpty() ? View.GONE : View.VISIBLE);
+            v.setTextViewText(R.id.sub2, sub2);
+            v.setViewVisibility(R.id.sub2, sub2.isEmpty() ? View.GONE : View.VISIBLE);
+            v.setViewVisibility(R.id.alert, failed ? View.VISIBLE : View.GONE);
+            JSONObject ld = d.optJSONObject("load");
+            v.setViewVisibility(R.id.load, showLoad && ld != null ? View.VISIBLE : View.GONE);
+            if (ld != null) {
+                loadBar(v, R.id.cput, R.id.cpug, R.id.cpuo, "CPU", ld.optDouble("cpu", -1), ld.optDouble("cpuMax", 50));
+                loadBar(v, R.id.gput, R.id.gpug, R.id.gpuo, "GPU", ld.optDouble("gpu", -1), ld.optDouble("gpuMax", 40));
+            }
+            v.setViewVisibility(R.id.acts, acts ? View.VISIBLE : View.GONE);
+            // 버튼: 지금 정리(실패면 '다시 정리', 정리 중이면 흐리게) · 녹취만(실패면 '로그 보기') · 화면 끄기 · 잠 안 듦
+            v.setTextViewText(R.id.b_runt, running ? "정리 중" : failed ? "다시 정리" : "지금 정리");
+            v.setTextColor(R.id.b_runt, running ? col(light, MUTED_L, MUTED_D) : col(light, ACC_L, ACC_D));
+            v.setImageViewResource(R.id.b_runi, running ? (light ? R.drawable.wi_refresh_l : R.drawable.wi_refresh_d) : (light ? R.drawable.wi_refresh_a_l : R.drawable.wi_refresh_a_d));
+            v.setOnClickPendingIntent(R.id.b_run, running ? bc(c, Mac.class, ACT_REFRESH, null, req + 1) : macOp(c, "run", req + 1));
+            v.setTextViewText(R.id.b_rect, failed ? "로그 보기" : "녹취만");
+            v.setImageViewResource(R.id.b_reci, failed ? (light ? R.drawable.wi_logs_l : R.drawable.wi_logs_d) : (light ? R.drawable.wi_mic_l : R.drawable.wi_mic_d));
+            v.setOnClickPendingIntent(R.id.b_rec, failed ? openApp(c, "#view=mac", req + 2) : macOp(c, "runRecord", req + 2));
+            v.setOnClickPendingIntent(R.id.b_off, macOp(c, "displayOff", req + 3));
+            boolean aw = d.optBoolean("keepAwake");
+            v.setInt(R.id.b_awake, "setBackgroundResource", aw ? (light ? R.drawable.wi_btn_on_l : R.drawable.wi_btn_on_d) : (light ? R.drawable.wi_btn_l : R.drawable.wi_btn_d));
+            v.setImageViewResource(R.id.b_awakei, aw ? (light ? R.drawable.wi_coffee_on_l : R.drawable.wi_coffee_on_d) : (light ? R.drawable.wi_coffee_l : R.drawable.wi_coffee_d));
+            v.setTextColor(R.id.b_awaket, aw ? col(light, PON_L, PON_D) : col(light, MUTED_L, MUTED_D));
+            v.setOnClickPendingIntent(R.id.b_awake, macOp(c, aw ? "awakeOff" : "awakeOn", req + 4));
+            v.setOnClickPendingIntent(R.id.root, admin ? openApp(c, "#view=mac", req + 5) : bc(c, Mac.class, ACT_REFRESH, null, req + 5));
+        }
+
+        static void loadBar(RemoteViews v, int text, int g, int o, String label, double val, double max) {
+            boolean ok = val >= 0;
+            int p = ok ? (int) Math.round(Math.min(100, val)) : 0;
+            v.setTextViewText(text, label + (ok ? " " + p + "%" : " –"));
+            boolean high = ok && val >= max;
+            v.setViewVisibility(g, high ? View.GONE : View.VISIBLE);
+            v.setViewVisibility(o, high ? View.VISIBLE : View.GONE);
+            v.setProgressBar(high ? o : g, 100, p, false);
         }
     }
 }

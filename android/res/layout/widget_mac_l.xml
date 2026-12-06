@@ -1,16 +1,46 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/root" android:layout_width="match_parent" android:layout_height="match_parent">
   <ImageView android:id="@+id/bg" android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/widget_bg" android:scaleType="fitXY" android:importantForAccessibility="no"/>
-  <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:paddingStart="14dp" android:paddingEnd="14dp" android:paddingTop="12dp" android:paddingBottom="12dp">
+  <ImageView android:id="@+id/alert" android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/wi_alert_l" android:scaleType="fitXY" android:visibility="gone" android:importantForAccessibility="no"/>
+  <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:paddingStart="14dp" android:paddingEnd="14dp" android:paddingTop="11dp" android:paddingBottom="11dp">
 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical" android:minHeight="20dp">
-  <TextView android:id="@+id/title"  android:layout_height="wrap_content" android:text="메인 맥" android:textSize="11sp" style="@style/W.SL" android:maxLines="1" android:ellipsize="end" android:layout_width="0dp" android:layout_weight="1"/>
+  <TextView android:id="@+id/name"  android:layout_height="wrap_content" android:text="정리" android:textSize="11sp" style="@style/W.SL" android:maxLines="1" android:ellipsize="end" android:layout_width="0dp" android:layout_weight="1"/>
   <TextView android:id="@+id/state" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="" android:textSize="11sp" style="@style/W.SL" android:maxLines="1" android:ellipsize="end" android:paddingStart="6dp"/>
 </LinearLayout>
-<TextView android:id="@+id/name" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="" android:textSize="11sp" style="@style/W.SL" android:maxLines="1" android:ellipsize="end" android:paddingTop="2dp"/>
+<TextView android:id="@+id/big" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="" android:textSize="16sp" style="@style/W.ML" android:maxLines="1" android:ellipsize="end" android:paddingTop="4dp" android:textStyle="bold"/>
+<TextView android:id="@+id/sub" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="" android:textSize="11sp" style="@style/W.SL" android:maxLines="1" android:ellipsize="end" android:paddingTop="1dp"/>
+<TextView android:id="@+id/sub2" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="" android:textSize="11sp" style="@style/W.SL" android:maxLines="1" android:ellipsize="end" android:paddingTop="1dp" android:visibility="gone"/>
+<LinearLayout android:id="@+id/load" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:paddingTop="6dp">
+  <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical">
+  <TextView android:id="@+id/cput" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="" android:textSize="10sp" style="@style/W.SL" android:maxLines="1" android:ellipsize="end" />
+  <ProgressBar android:id="@+id/cpug" style="@android:style/Widget.Material.ProgressBar.Horizontal" android:layout_width="match_parent" android:layout_height="4dp" android:layout_marginTop="2dp" android:max="100" android:progressDrawable="@drawable/wi_bar_g_l"/>
+  <ProgressBar android:id="@+id/cpuo" style="@android:style/Widget.Material.ProgressBar.Horizontal" android:layout_width="match_parent" android:layout_height="4dp" android:layout_marginTop="2dp" android:max="100" android:progressDrawable="@drawable/wi_bar_o_l" android:visibility="gone"/>
+</LinearLayout>
+  <FrameLayout android:layout_width="10dp" android:layout_height="1dp"/>
+  <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical">
+  <TextView android:id="@+id/gput" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="" android:textSize="10sp" style="@style/W.SL" android:maxLines="1" android:ellipsize="end" />
+  <ProgressBar android:id="@+id/gpug" style="@android:style/Widget.Material.ProgressBar.Horizontal" android:layout_width="match_parent" android:layout_height="4dp" android:layout_marginTop="2dp" android:max="100" android:progressDrawable="@drawable/wi_bar_g_l"/>
+  <ProgressBar android:id="@+id/gpuo" style="@android:style/Widget.Material.ProgressBar.Horizontal" android:layout_width="match_parent" android:layout_height="4dp" android:layout_marginTop="2dp" android:max="100" android:progressDrawable="@drawable/wi_bar_o_l" android:visibility="gone"/>
+</LinearLayout>
+</LinearLayout>
 <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"/>
-<TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="마지막 정리" android:textSize="12sp" style="@style/W.ML" android:maxLines="1" android:ellipsize="end" />
-<TextView android:id="@+id/last" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="–" android:textSize="18sp" style="@style/W.ML" android:maxLines="1" android:ellipsize="end" android:textStyle="bold"/>
-<FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"/>
-<TextView android:id="@+id/run" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="지금 정리" android:textSize="12sp" style="@style/W.AL" android:maxLines="1" android:ellipsize="end" android:drawableStart="@drawable/wi_refresh_a_l" android:drawablePadding="6dp" android:gravity="center_vertical" android:paddingTop="4dp" android:paddingBottom="2dp"/>
+<LinearLayout android:id="@+id/acts" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:paddingTop="6dp">
+  <LinearLayout android:id="@+id/b_run" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center_horizontal" android:background="@drawable/wi_btn_l" android:paddingTop="5dp" android:paddingBottom="4dp" android:layout_marginEnd="6dp">
+  <ImageView android:id="@+id/b_runi" android:layout_width="17dp" android:layout_height="17dp" android:src="@drawable/wi_refresh_a_l" android:importantForAccessibility="no" />
+  <TextView android:id="@+id/b_runt" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="지금 정리" android:textSize="10sp" style="@style/W.SL" android:maxLines="1" android:ellipsize="end" android:paddingTop="1dp"/>
+</LinearLayout>
+  <LinearLayout android:id="@+id/b_rec" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center_horizontal" android:background="@drawable/wi_btn_l" android:paddingTop="5dp" android:paddingBottom="4dp" android:layout_marginEnd="6dp">
+  <ImageView android:id="@+id/b_reci" android:layout_width="17dp" android:layout_height="17dp" android:src="@drawable/wi_mic_l" android:importantForAccessibility="no" />
+  <TextView android:id="@+id/b_rect" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="녹취만" android:textSize="10sp" style="@style/W.SL" android:maxLines="1" android:ellipsize="end" android:paddingTop="1dp"/>
+</LinearLayout>
+  <LinearLayout android:id="@+id/b_off" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center_horizontal" android:background="@drawable/wi_btn_l" android:paddingTop="5dp" android:paddingBottom="4dp" android:layout_marginEnd="6dp">
+  <ImageView android:id="@+id/b_offi" android:layout_width="17dp" android:layout_height="17dp" android:src="@drawable/wi_screenoff_l" android:importantForAccessibility="no" />
+  <TextView android:id="@+id/b_offt" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="화면 끄기" android:textSize="10sp" style="@style/W.SL" android:maxLines="1" android:ellipsize="end" android:paddingTop="1dp"/>
+</LinearLayout>
+  <LinearLayout android:id="@+id/b_awake" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center_horizontal" android:background="@drawable/wi_btn_l" android:paddingTop="5dp" android:paddingBottom="4dp" >
+  <ImageView android:id="@+id/b_awakei" android:layout_width="17dp" android:layout_height="17dp" android:src="@drawable/wi_coffee_l" android:importantForAccessibility="no" />
+  <TextView android:id="@+id/b_awaket" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="잠 안 듦" android:textSize="10sp" style="@style/W.SL" android:maxLines="1" android:ellipsize="end" android:paddingTop="1dp"/>
+</LinearLayout>
+</LinearLayout>
   </LinearLayout>
 </FrameLayout>

@@ -24,10 +24,12 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 {
   echo "──────── $(date "+%Y-%m-%d %H:%M:%S")  args: $*  녹취: ${RAPPO_RECORD:-기본}  since: ${RAPPO_SINCE:-없음}"
   "$PY" "$HERE/rappo.py" "$@"
-  echo "끝 (exit $?)"
+  rc=$?
+  echo "끝 (exit $rc)"
 } >>"$LOG" 2>&1
 
 # 로그가 5MB 넘으면 잘라냄
 if [ "$(stat -f%z "$LOG" 2>/dev/null || echo 0)" -gt 5242880 ]; then
   tail -n 2000 "$LOG" >"$LOG.tmp" && mv "$LOG.tmp" "$LOG"
 fi
+exit ${rc:-1}                                    # 앱이 실패를 알 수 있게 (정리 실패 표시)

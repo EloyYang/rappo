@@ -2,7 +2,7 @@ package app.rappo.android;
 
 // 위젯의 빠른 추가: 홈 화면 위에 작은 창을 띄워 바로 적고 메인 맥에 저장한다 (앱을 열지 않음).
 // 노트(기본 상태 '시작 전') · 회의 노트 · 할 일(마감: 없음/오늘/내일) · 프로젝트 · 캘린더 일정(오늘/내일 + 시각).
-// 🎤 는 폰의 음성 입력으로 받아 적는다.
+// 마이크는 폰의 음성 입력으로 받아 적는다. 종류 칸은 위젯과 같은 선 아이콘·색 (고른 칸은 보라 테두리).
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
@@ -34,7 +34,8 @@ import java.util.Locale;
 
 public class QuickAddActivity extends Activity {
     static final String[] KINDS = {"note", "meeting", "task", "project", "event"};
-    static final String[] LABELS = {"📝 노트", "👥 회의", "✅ 할 일", "🎯 프로젝트", "📅 일정"};
+    static final String[] LABELS = {"노트", "회의", "할 일", "프로젝트", "일정"};
+    static final int[] ICONS = {R.drawable.wi_note_l, R.drawable.wi_users_l, R.drawable.wi_checkbox_l, R.drawable.wi_target_l, R.drawable.wi_calplus_l};
     static final int VOICE = 7;
 
     String kind = "note";
@@ -68,6 +69,12 @@ public class QuickAddActivity extends Activity {
         for (int i = 0; i < KINDS.length; i++) {
             final String kk = KINDS[i];
             TextView c = chip(LABELS[i]);
+            android.graphics.drawable.Drawable ic = getDrawable(ICONS[i]);
+            ic.setBounds(0, 0, dp(17), dp(17));
+            c.setCompoundDrawablesRelative(ic, null, null, null);
+            c.setCompoundDrawablePadding(dp(6));
+            c.setGravity(Gravity.CENTER_VERTICAL);
+            c.setPadding(dp(11), dp(7), dp(13), dp(7));
             c.setOnClickListener(v -> { kind = kk; if (kk.equals("task")) day = -1; else if (day < 0) day = 0; paint(); });
             kindChips.add(c);
             kinds.addView(c, chipLp());
@@ -89,11 +96,12 @@ public class QuickAddActivity extends Activity {
         text.setImeOptions(EditorInfo.IME_ACTION_DONE);
         text.setOnEditorActionListener((v, a, e) -> { submit(); return true; });
         inRow.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        TextView mic = label("🎤", 22, MainActivity.FG);
-        mic.setPadding(dp(10), dp(6), dp(2), dp(6));
+        android.widget.ImageView mic = new android.widget.ImageView(this);
+        mic.setImageResource(R.drawable.wi_mic_l);
+        mic.setPadding(dp(12), dp(8), dp(4), dp(8));
         mic.setContentDescription("음성으로 입력");
         mic.setOnClickListener(v -> listen());
-        inRow.addView(mic);
+        inRow.addView(mic, new LinearLayout.LayoutParams(dp(42), dp(42)));
         box.addView(inRow);
 
         dayRow = new LinearLayout(this);
@@ -146,7 +154,13 @@ public class QuickAddActivity extends Activity {
     }
 
     void paint() {
-        for (int i = 0; i < KINDS.length; i++) chipOn(kindChips.get(i), KINDS[i].equals(kind));
+        for (int i = 0; i < KINDS.length; i++) {           // 종류: 고른 칸은 보라 테두리 (아이콘 색은 그대로)
+            boolean on = KINDS[i].equals(kind);
+            GradientDrawable g = round(MainActivity.FIELD, on ? MainActivity.ACCENT : MainActivity.LINE, 16);
+            if (on) g.setStroke(dp(1.5f), MainActivity.ACCENT);
+            kindChips.get(i).setBackground(g);
+            kindChips.get(i).setTextColor(MainActivity.FG);
+        }
         String[] hints = {"노트 이름 (비우면 오늘 날짜)", "회의 이름", "할 일", "프로젝트 이름", "일정 제목"};
         for (int i = 0; i < KINDS.length; i++) if (KINDS[i].equals(kind)) text.setHint(hints[i]);
         boolean dated = kind.equals("task") || kind.equals("event");

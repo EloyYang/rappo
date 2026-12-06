@@ -135,8 +135,8 @@ public class WidgetConfigActivity extends Activity {
         try {
             View v = Widgets.Render.build(this, kind, id, data, null).apply(this, preview);
             preview.removeAllViews();
-            int h = kind.equals("home") ? 280 : kind.equals("quick") ? 100 : 160;
-            int w = kind.equals("today") || kind.equals("mac") ? 170 : ViewGroup.LayoutParams.MATCH_PARENT;
+            int h = kind.equals("home") ? 250 : kind.equals("quick") ? 112 : kind.equals("para") ? 210 : kind.equals("mac") ? 170 : 150;
+            int w = kind.equals("today") ? 170 : ViewGroup.LayoutParams.MATCH_PARENT;
             preview.addView(v, new FrameLayout.LayoutParams(w == ViewGroup.LayoutParams.MATCH_PARENT ? w : dp(w), dp(h)));
         } catch (Exception ignored) { }
     }
