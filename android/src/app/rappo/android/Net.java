@@ -34,25 +34,16 @@ final class Net {
 
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE); }
 
-    static List<String> candidates(Context c) {
-        List<String> out = new ArrayList<>();
-        String home = MainActivity.normalize(prefs(c).getString(MainActivity.KEY_HOME, null));
-        String saved = MainActivity.normalize(prefs(c).getString(MainActivity.KEY_URL, null));
-        if (home != null) out.add(home);
-        if (saved != null && !out.contains(saved)) out.add(saved);
-        return out;
-    }
+    static List<String> candidates(Context c) { return MainActivity.candidates(c); }
 
     /** 지금 닿는 메인 맥 주소. 없으면 Fail. */
     static String base(Context c) throws Fail {
         List<String> list = candidates(c);
         if (list.isEmpty()) throw new Fail("라포 앱에서 먼저 메인 맥에 연결해 주세요", 0);
-        for (String b : list) {
-            String r = MainActivity.probe(b);
-            if (r != null) {
-                if (!r.isEmpty()) prefs(c).edit().putString(MainActivity.KEY_HOME, r).apply();
-                return b;
-            }
+        String[] w = MainActivity.probeAny(c, list);           // 넣어 둔 주소들에 한꺼번에 물어보고 먼저 답한 것
+        if (w != null) {
+            if (!w[1].isEmpty()) prefs(c).edit().putString(MainActivity.KEY_HOME, w[1]).apply();
+            return w[0];
         }
         throw new Fail("연결 안 됨", 0);
     }
@@ -64,6 +55,25 @@ final class Net {
         CountDownLatch done = new CountDownLatch(1);
         new Handler(Looper.getMainLooper()).post(() -> {
             try { out[0] = cookieNow(c); } finally { done.countDown(); }
+        });
+        try { done.await(5, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+        return out[0];
+    }
+
+    /** 이 주소로 로그인해 둔 세션 쿠키가 있는지 (메인 스레드에서 읽어 옴). */
+    static boolean hasCookie(Context c, String base) {
+        String k = onMain(() -> {
+            try { return CookieManager.getInstance().getCookie(base); } catch (Exception e) { return null; }
+        });
+        return k != null && k.contains("rappo_session=");
+    }
+
+    private static String onMain(java.util.concurrent.Callable<String> f) {
+        if (Looper.myLooper() == Looper.getMainLooper()) { try { return f.call(); } catch (Exception e) { return null; } }
+        final String[] out = {null};
+        CountDownLatch done = new CountDownLatch(1);
+        new Handler(Looper.getMainLooper()).post(() -> {
+            try { out[0] = f.call(); } catch (Exception ignored) { } finally { done.countDown(); }
         });
         try { done.await(5, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
         return out[0];

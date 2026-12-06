@@ -45,12 +45,16 @@ import java.net.InetAddress;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
     static final String PREFS = "rappo";
-    static final String KEY_URL = "server";
+    static final String KEY_URL = "server";    // 넣어 둔 주소 중 첫 번째 (예전 버전과 같이 씀)
+    static final String KEY_URLS = "servers";  // 넣어 둔 주소 목록 (줄바꿈으로 구분, 최대 MAX_URLS)
+    static final int MAX_URLS = 4;
     static final String KEY_HOME = "home";     // 서버가 알려 준 집 와이파이 주소 — 같은 망이면 이것부터 (VPN 없이)
     static final int DEFAULT_PORT = 8790;
     static final int BG = Color.rgb(11, 11, 16), FG = Color.rgb(236, 236, 241), MUTED = Color.rgb(150, 150, 165),
@@ -78,8 +82,9 @@ public class MainActivity extends Activity {
             return WindowInsets.CONSUMED;
         });
         setContentView(root);
-        server = prefs().getString(KEY_URL, null);
-        if (server == null || normalize(server) == null) showSetup(null);
+        List<String> urls = savedUrls(this);
+        server = urls.isEmpty() ? null : urls.get(0);
+        if (server == null) showSetup(null);
         else connect(saved);
     }
 
@@ -142,60 +147,135 @@ public class MainActivity extends Activity {
         box.setPadding(dp(28), dp(48), dp(28), dp(28));
 
         TextView logo = text("라포", 30, FG, true);
-        TextView sub = text("메인 맥에서 켠 라포 웹에 연결해요.\n메뉴바 Rappo › 다른 기기에서 접속 허용 을 켜면 나오는 주소를 넣어 주세요.\n\n와이파이 밖(LTE·5G)에서도 쓰려면 폰에 Tailscale 을 켜고, 메뉴의 '밖에서 http://100.x.x.x:8790' 주소를 넣으세요. 집에서도 그대로 돼요.", 14, MUTED, false);
-        sub.setPadding(0, dp(8), 0, dp(28));
+        TextView sub = text("메인 맥에서 켠 라포 웹에 연결해요.\n메뉴바 Rappo › 다른 기기에서 접속 허용 을 켜면 나오는 주소를 넣어 주세요.\n\n주소를 여러 개 넣어 두면 그중 지금 닿는 주소로 연결해요. 예: 집 와이파이 주소와 WireGuard·Tailscale 주소를 함께.", 14, MUTED, false);
+        sub.setPadding(0, dp(8), 0, dp(24));
         TextView label = text("메인 맥 주소", 13, MUTED, true);
-        EditText in = new EditText(this);
-        in.setSingleLine(true);
-        in.setHint("예: 100.101.102.103:8790");
-        in.setHintTextColor(Color.rgb(95, 95, 110));
-        in.setTextColor(FG);
-        in.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        in.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        in.setImeOptions(EditorInfo.IME_ACTION_GO);
-        in.setPadding(dp(14), dp(12), dp(14), dp(12));
-        in.setBackground(round(FIELD, LINE, 10));
-        String cur = prefs().getString(KEY_URL, "");
-        in.setText(cur);
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
         TextView err = text(error == null ? "" : error, 13, RED, false);
-        err.setPadding(0, dp(10), 0, 0);
+        err.setPadding(0, dp(6), 0, 0);
+        Button add = new Button(this);
+        add.setText("＋ 주소 추가");
+        add.setAllCaps(false);
+        add.setTextColor(FG);
+        add.setBackground(round(FIELD, LINE, 10));
         Button go = new Button(this);
         go.setText("연결");
         go.setAllCaps(false);
         go.setTextColor(Color.WHITE);
         go.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         go.setBackground(round(ACCENT, ACCENT, 10));
-        TextView note = text("같은 와이파이나 Tailscale 로만 열려요 (공유기 포트를 열지 않아요). 아이디·비밀번호는 메인 맥의 Rappo › 접속 계정 관리 에서 만들어요.", 12, MUTED, false);
+        TextView note = text("최대 " + MAX_URLS + "개 · 같은 와이파이, WireGuard, Tailscale 주소만 받아요 (공유기 포트를 열지 않아요). 아이디·비밀번호는 메인 맥의 Rappo › 접속 계정 관리 에서 만들어요.", 12, MUTED, false);
         note.setPadding(0, dp(18), 0, 0);
 
         Runnable submit = () -> {
-            String n = normalize(in.getText().toString());
-            if (n == null) { err.setText("집·사무실 네트워크 주소(192.168.x.x · 10.x · 172.16~31.x), 맥이름.local, Tailscale 주소만 넣을 수 있어요."); return; }
-            prefs().edit().putString(KEY_URL, n).apply();
-            server = n;
+            List<String> out = new ArrayList<>();
+            for (int i = 0; i < rows.getChildCount(); i++) {
+                EditText e = (EditText) ((ViewGroup) rows.getChildAt(i)).getChildAt(0);
+                String raw = e.getText().toString().trim();
+                if (raw.isEmpty()) continue;
+                String n = normalize(raw);
+                if (n == null) { err.setText(raw + " — 집·사무실 네트워크 주소(192.168.x.x · 10.x · 172.16~31.x), 맥이름.local, Tailscale 주소만 넣을 수 있어요."); e.requestFocus(); return; }
+                if (!out.contains(n)) out.add(n);
+            }
+            if (out.isEmpty()) { err.setText("주소를 하나 이상 넣어 주세요."); return; }
+            saveUrls(this, out);
+            server = out.get(0);
             InputMethodManager im = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-            if (im != null) im.hideSoftInputFromWindow(in.getWindowToken(), 0);
+            if (im != null) im.hideSoftInputFromWindow(rows.getWindowToken(), 0);
             root.removeView(setupView);
             setupView = null;
             connect(null);
         };
+        Runnable[] refreshAdd = new Runnable[1];
+        java.util.function.Consumer<String> addRow = val -> {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            EditText in = new EditText(this);
+            in.setSingleLine(true);
+            in.setHint(rows.getChildCount() == 0 ? "예: 192.168.0.10:8790" : "예: 10.0.0.1:8790");
+            in.setHintTextColor(Color.rgb(95, 95, 110));
+            in.setTextColor(FG);
+            in.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            in.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            in.setImeOptions(EditorInfo.IME_ACTION_GO);
+            in.setPadding(dp(14), dp(12), dp(14), dp(12));
+            in.setBackground(round(FIELD, LINE, 10));
+            in.setText(val == null ? "" : val.replaceFirst("^http://", ""));
+            in.setOnEditorActionListener((v, id, ev) -> { submit.run(); return true; });
+            in.addTextChangedListener(new android.text.TextWatcher() {
+                public void beforeTextChanged(CharSequence c, int a, int b, int d) { }
+                public void onTextChanged(CharSequence c, int a, int b, int d) { err.setText(""); }
+                public void afterTextChanged(android.text.Editable e) { }
+            });
+            row.addView(in, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            Button del = new Button(this);
+            del.setText("✕");
+            del.setTextColor(MUTED);
+            del.setBackground(null);
+            del.setContentDescription("이 주소 지우기");
+            del.setOnClickListener(v -> {
+                if (rows.getChildCount() > 1) rows.removeView(row); else in.setText("");
+                refreshAdd[0].run();
+            });
+            row.addView(del, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rp.topMargin = dp(8);
+            rows.addView(row, rp);
+        };
+        refreshAdd[0] = () -> add.setVisibility(rows.getChildCount() < MAX_URLS ? View.VISIBLE : View.GONE);
+        add.setOnClickListener(v -> {
+            addRow.accept("");
+            refreshAdd[0].run();
+            ((ViewGroup) rows.getChildAt(rows.getChildCount() - 1)).getChildAt(0).requestFocus();
+        });
         go.setOnClickListener(v -> submit.run());
-        in.setOnEditorActionListener((v, id, ev) -> { submit.run(); return true; });
+        // 넣어 둔 주소 + 메인 맥이 알려 준 집 주소
+        List<String> cur = new ArrayList<>(savedUrls(this));
+        String home = normalize(prefs().getString(KEY_HOME, null));
+        if (home != null && !cur.contains(home) && cur.size() < MAX_URLS) cur.add(0, home);
+        if (cur.isEmpty()) cur.add("");
+        for (String u : cur) addRow.accept(u);
+        refreshAdd[0].run();
 
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.setFillViewport(true);
+        sv.setBackgroundColor(BG);
         box.addView(logo);
         box.addView(sub);
         box.addView(label);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(8);
-        box.addView(in, lp);
+        box.addView(rows);
         box.addView(err);
+        LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
+        ap.topMargin = dp(10);
+        box.addView(add, ap);
         LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
         bp.topMargin = dp(18);
         box.addView(go, bp);
         box.addView(note);
-        setupView = box;
-        root.addView(box, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        in.requestFocus();
+        sv.addView(box);
+        setupView = sv;
+        root.addView(sv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        ((ViewGroup) rows.getChildAt(0)).getChildAt(0).requestFocus();
+    }
+
+    /** 넣어 둔 주소 목록. 예전 버전이 남긴 주소 하나(KEY_URL)도 읽는다. */
+    static List<String> savedUrls(Context c) {
+        SharedPreferences p = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        List<String> out = new ArrayList<>();
+        String all = p.getString(KEY_URLS, null);
+        if (all == null) all = p.getString(KEY_URL, "");
+        for (String x : all.split("\n")) {
+            String n = normalize(x);
+            if (n != null && !out.contains(n) && out.size() < MAX_URLS) out.add(n);
+        }
+        return out;
+    }
+
+    static void saveUrls(Context c, List<String> urls) {
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_URLS, String.join("\n", urls))
+                .putString(KEY_URL, urls.get(0)).apply();
     }
 
     TextView text(String s, float sp, int color, boolean bold) {
@@ -217,13 +297,46 @@ public class MainActivity extends Activity {
     }
 
     // ---------- 연결: 집 와이파이 주소 먼저, 안 되면 넣어 둔 주소 (WireGuard·Tailscale) ----------
-    List<String> candidates() {
+    List<String> candidates() { return candidates(this); }
+
+    /** 메인 맥이 알려 준 집 주소 + 넣어 둔 주소들 (겹치는 것 빼고). 위젯·빠른 추가도 이것을 쓴다. */
+    static List<String> candidates(Context ctx) {
         List<String> c = new ArrayList<>();
-        String home = normalize(prefs().getString(KEY_HOME, null));
-        String saved = normalize(prefs().getString(KEY_URL, null));
+        String home = normalize(ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_HOME, null));
         if (home != null) c.add(home);
-        if (saved != null && !c.contains(saved)) c.add(saved);
+        for (String u : savedUrls(ctx)) if (!c.contains(u)) c.add(u);
         return c;
+    }
+
+    /** 주소들에 한꺼번에 물어보고 답한 것 중 하나: {주소, 서버가 알려 준 집 주소}. 아무도 안 되면 null.
+     *  첫 답이 오면 0.4초 더 기다렸다가, 로그인해 둔(쿠키가 있는) 주소 → 목록 순서로 고른다.
+     *  (주소마다 로그인이 따로라, 아무거나 고르면 로그인 화면이 다시 뜰 수 있다) */
+    static String[] probeAny(Context ctx, List<String> list) {
+        if (list.isEmpty()) return null;
+        String[] got = new String[list.size()];
+        CountDownLatch done = new CountDownLatch(list.size());
+        CountDownLatch first = new CountDownLatch(1);
+        for (int i = 0; i < list.size(); i++) {
+            final int k = i;
+            new Thread(() -> {
+                String r = probe(list.get(k));
+                if (r != null) { synchronized (got) { got[k] = r; } first.countDown(); }
+                done.countDown();
+            }).start();
+        }
+        try {
+            long until = System.currentTimeMillis() + 6000;
+            while (first.getCount() > 0 && done.getCount() > 0 && System.currentTimeMillis() < until) first.await(100, TimeUnit.MILLISECONDS);
+            if (first.getCount() == 0) done.await(400, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) { }
+        List<String> ok = new ArrayList<>();
+        String[] snap;
+        synchronized (got) { snap = got.clone(); }
+        for (int i = 0; i < list.size(); i++) if (snap[i] != null) ok.add(list.get(i));
+        if (ok.isEmpty()) return null;
+        String pick = ok.get(0);
+        for (String b : ok) if (Net.hasCookie(ctx, b)) { pick = b; break; }
+        return new String[]{pick, snap[list.indexOf(pick)]};
     }
 
     String addrList() {
@@ -278,12 +391,8 @@ public class MainActivity extends Activity {
         final int my = ++tries;
         final List<String> list = candidates();
         new Thread(() -> {
-            String ok = null, learned = null;
-            for (String base : list) {
-                String r = probe(base);
-                if (r != null) { ok = base; learned = r; break; }
-            }
-            final String pick = ok, home = learned;
+            String[] w = probeAny(this, list);
+            final String pick = w == null ? null : w[0], home = w == null ? null : w[1];
             runOnUiThread(() -> {
                 if (my != tries || isFinishing()) return;
                 if (waitView != null) { root.removeView(waitView); waitView = null; }
@@ -318,7 +427,7 @@ public class MainActivity extends Activity {
             s.setSupportMultipleWindows(false);
             s.setJavaScriptCanOpenWindowsAutomatically(false);
             s.setMediaPlaybackRequiresUserGesture(true);
-            s.setUserAgentString(s.getUserAgentString() + " RappoAndroid/0.3");
+            s.setUserAgentString(s.getUserAgentString() + " RappoAndroid/0.4");
             CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
             cm.setAcceptThirdPartyCookies(web, false);
