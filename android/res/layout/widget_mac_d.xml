@@ -42,5 +42,9 @@
   <TextView android:id="@+id/b_awaket" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="잠 안 듦" android:textSize="10sp" style="@style/W.SD" android:maxLines="1" android:ellipsize="end" android:paddingTop="1dp"/>
 </LinearLayout>
 </LinearLayout>
+<LinearLayout android:id="@+id/b_retry" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center" android:background="@drawable/wi_btn_d" android:paddingTop="7dp" android:paddingBottom="7dp" android:layout_marginTop="6dp" android:visibility="gone">
+  <ImageView android:id="@+id/b_retryi" android:layout_width="16dp" android:layout_height="16dp" android:src="@drawable/wi_refresh_a_d" android:importantForAccessibility="no" android:layout_marginEnd="6dp"/>
+  <TextView android:id="@+id/b_retryt" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="다시 연결" android:textSize="12sp" android:textColor="#4A32B0" android:maxLines="1"/>
+</LinearLayout>
   </LinearLayout>
 </FrameLayout>

@@ -2124,11 +2124,13 @@ def home() -> dict:
     soon = [t for t in open_ if t["due"] and td <= t["due"] and (date.fromisoformat(t["due"]) - date.today()).days <= 3]
     today_items = cal_today(td) + [{"time": t["time"], "text": t["text"], "type": "task"} for t in open_ if t["due"] == td]
     today_items.sort(key=lambda x: x["time"] or "99")
+    tm = (date.today() + timedelta(days=1)).isoformat()
+    tomorrow_items = sorted(cal_today(tm), key=lambda x: x["time"] or "")
     m = mails()
     now = datetime.now()
     return {"today": td, "label": f"{now.month}월 {now.day}일 {WEEK[now.weekday()]}요일", "host": socket.gethostname().split(".")[0],
             "tasks": {"open": len(open_), "late": len(late), "soon": len(soon)},
-            "todayItems": today_items, "mails": m["items"][:5], "mailCount": len(m["items"]), "recent": recent(),
+            "todayItems": today_items, "tomorrow": tm, "tomorrowItems": tomorrow_items, "mails": m["items"][:5], "mailCount": len(m["items"]), "recent": recent(),
             "spend": spend(), "days": upcoming_days(),
             "recentMail": sorted((x for x in m["recent"] + m["items"] if x.get("kind") == "person"), key=lambda x: x["when"], reverse=True)[:10]}
 
