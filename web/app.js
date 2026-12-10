@@ -6,9 +6,49 @@ const PRIO_RANK = { 높음: 0, 보통: 1, '': 1, 낮음: 2 };
 const PRIO_CLS = { 높음: 'p0', 보통: 'p1', '': 'p1', 낮음: 'p2' };
 const SRC = { call: '통화', kakao: '카톡', mail: '메일', me: '직접' };
 const WEEK = '일월화수목금토';
-// 강조색: 보라(기본) · 빨강 — 이 브라우저에만 기억
-const setAccent = (a) => { if (a === 'red') document.documentElement.dataset.accent = 'red'; else delete document.documentElement.dataset.accent; try { localStorage.setItem('rappo-accent', a); } catch (e) { /* 사생활 모드 */ } };
-try { setAccent(localStorage.getItem('rappo-accent') || 'purple'); } catch (e) { /* */ }
+// ---------- 화면 설정: 메인 맥 서버에 사용자별로 두고 모든 기기가 같이 씀 (끈 캘린더 · 강조색) ----------
+// 먼저 이 기기에 기억한 값으로 그리고, 서버 값이 오면 맞춘다. 못 보낸 변경은 'rappo-prefs-dirty' 에 두었다가 다시 연결되면 보낸다.
+const PREF_LS = { calHidden: 'rappo-cal-hidden', accent: 'rappo-accent' };
+function prefLocal(k) {
+  try { const v = localStorage.getItem(PREF_LS[k]); return k === 'calHidden' ? JSON.parse(v || '[]') : v; } catch (e) { return k === 'calHidden' ? [] : null; }
+}
+function prefStore(k, v) { try { localStorage.setItem(PREF_LS[k], k === 'calHidden' ? JSON.stringify(v) : v); } catch (e) { /* 사생활 모드 */ } }
+function prefDirty(o) {
+  try {
+    if (o === undefined) return JSON.parse(localStorage.getItem('rappo-prefs-dirty') || '{}');
+    if (Object.keys(o).length) localStorage.setItem('rappo-prefs-dirty', JSON.stringify(o)); else localStorage.removeItem('rappo-prefs-dirty');
+  } catch (e) { /* */ }
+  return o || {};
+}
+async function prefPush() {
+  const d = prefDirty();
+  if (!Object.keys(d).length) return true;
+  try { await rawApi('/api/prefs', { method: 'POST', body: d }); } catch (e) { return false; }
+  const now = prefDirty();
+  for (const k of Object.keys(d)) if (JSON.stringify(now[k]) === JSON.stringify(d[k])) delete now[k];   // 보내는 사이 또 바꾼 건 남김
+  prefDirty(now);
+  return true;
+}
+function setPref(k, v) { prefStore(k, v); prefDirty({ ...prefDirty(), [k]: v }); prefPush(); }
+/** 서버 값으로 맞추기 (바뀐 게 있으면 true). 오프라인이면 이 기기 값 그대로. */
+async function prefSync() {
+  try {   // 서버에 맞추기 전, 이 기기에서 끈 캘린더가 있으면 한 번 올려 둔다 (예전 기기별 설정 옮기기)
+    if (!localStorage.getItem('rappo-prefs-synced') && prefLocal('calHidden').length && !('calHidden' in prefDirty())) prefDirty({ ...prefDirty(), calHidden: prefLocal('calHidden') });
+  } catch (e) { /* */ }
+  if (!(await prefPush())) return false;
+  let p;
+  try { p = (await rawApi('/api/prefs')).prefs || {}; } catch (e) { return false; }
+  try { localStorage.setItem('rappo-prefs-synced', '1'); } catch (e) { /* */ }
+  if (Object.keys(prefDirty()).length) return false;      // 그새 또 바꿈 → 다음 차례에
+  let changed = false;
+  for (const k of Object.keys(PREF_LS)) if (k in p && JSON.stringify(p[k]) !== JSON.stringify(prefLocal(k))) { prefStore(k, p[k]); changed = true; }
+  if (changed) applyAccent(prefLocal('accent') || 'purple');
+  return changed;
+}
+// 강조색: 보라(기본) · 빨강
+const applyAccent = (a) => { if (a === 'red') document.documentElement.dataset.accent = 'red'; else delete document.documentElement.dataset.accent; };
+const setAccent = (a) => { applyAccent(a); setPref('accent', a); };
+applyAccent(prefLocal('accent') || 'purple');
 let page = 'home', taskView = 'open', me = {}, cache = {};
 
 // ---------- 작은 도구 ----------
@@ -65,7 +105,10 @@ async function snapSettle() {
   if (changed && !busyNow()) { cache.host = null; await keepScroll(render); }
   snapFresh.clear();
 }
-function toast(t) { const e = h('div', { cls: 'toast' }, t); document.body.append(e); setTimeout(() => e.remove(), 2200); }
+function toast(t, ms) {
+  document.querySelectorAll('.toast').forEach((x) => x.remove());          // 쌓이지 않게: 새 알림이 이전 것을 바꾼다
+  const e = h('div', { cls: 'toast' }, t); document.body.append(e); setTimeout(() => e.remove(), ms || 1800);
+}
 
 // ---------- 아이콘: 가는 선 아이콘 (이모지 대신) ----------
 const ICON = {
@@ -395,6 +438,21 @@ function whoInput(value) {
 // ---------- 속성 칩: 마감 · 프로젝트 · 영역 · 누구와 — 눌러서 바로 고치기, 없으면 + 로 넣기 ----------
 let paraNamesCache = null;
 async function paraNames() { if (!paraNamesCache) paraNamesCache = await api('/api/paranames').catch(() => ({ areas: [], projects: [] })); return paraNamesCache; }
+/** 창을 기다리게 하지 않는 이름 목록: 기억해 둔 것을 바로 돌려주고, 새 목록은 받아서 datalist(ids) 를 채운다 */
+function namesQuick(ids) {
+  rawApi('/api/paranames').then((n) => {
+    paraNamesCache = n;
+    for (const [id, k] of ids || []) { const d = document.getElementById(id); if (d) d.replaceChildren(...n[k].map((x) => h('option', { value: x }))); }
+  }).catch(() => {});
+  return paraNamesCache || { areas: [], projects: [] };
+}
+/** 저장은 뒤에서: 창·화면은 바로 바꾸고, 다 되면 화면을 조용히 새로, 실패하면 알리고 다시 불러온다 */
+function saveBg(job, okMsg) {
+  if (okMsg) toast(okMsg, 1100);
+  const run = (async () => { try { await job(); } catch (x) { if (x.message !== 'login') toast('저장하지 못했어요: ' + x.message, 4000); } })();
+  run.then(() => { if (!busyNow()) { cache.host = null; keepScroll(render); } });
+  return run;
+}
 const PROP = {
   end: { label: '마감', icon: 'calendar' },
   project: { label: '프로젝트', icon: 'flag', cls: 'violet' },
@@ -596,9 +654,9 @@ const field = (label, el) => h('label', { cls: 'fld' }, h('span', {}, label), el
 
 // ---------- 노트 · 프로젝트 · 영역 편집 (라포 홈 등에서 ✎) ----------
 // 이름 바꾸기(볼트 안 [[링크]]도 함께) · 상태 · 마감 · 영역 · 프로젝트 · 누구와 · 지우기
-async function editItemModal(it, kind) {
+async function editItemModal(it, kind, row) {
   kind = kind || (it.type === 'project' ? 'project' : it.type === 'area' ? 'area' : it.type === 'resource' ? 'resource' : 'note');
-  const names = await api('/api/paranames').catch(() => ({ areas: [], projects: [] }));
+  const names = namesQuick([['dl-ed-areas', 'areas'], ['dl-ed-projects', 'projects']]);
   const KIND = { note: '노트', project: '프로젝트', area: '영역', resource: '리소스' };
   const opts = kind === 'note' ? ['메모용', '시작 전', '진행 중', '완료', '중단'] : kind === 'project' ? ['시작 안 함', '진행 중', '완료', '중단'] : kind === 'resource' ? ['자원', '아카이브'] : ['영역', '아카이브'];
   const flat = kind === 'area' || kind === 'resource';      // 영역·리소스: 이름 · 상태만
@@ -614,25 +672,32 @@ async function editItemModal(it, kind) {
   const list = (el) => (el ? el.value.split(',').map((x) => x.trim()).filter(Boolean) : []);
   const save = async (close) => {
     err.textContent = '';
-    let path = 'vault:' + it.path;
-    try {
-      const nm = name.value.trim();
-      if (!nm) { err.textContent = '이름을 적어 주세요'; return; }
-      let links = 0;
-      if (nm !== it.name) { const r = await api('/api/note/rename', { method: 'POST', body: { path, name: nm } }); path = r.path; links = r.links; }
-      // 바뀐 것만 (없던 속성을 빈 값으로 만들지 않게)
-      const same = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
-      const set = {};
-      if (st.value !== cur) set.status = st.value;
-      if (end && end.value !== (it.end || '')) set.end = end.value;
-      if (area && !same(list(area), it.areas)) set.area = list(area);
-      if (proj && !same(list(proj), it.projects)) set.project = list(proj);
-      if (whoBox && !same(list(whoBox.input), it.with)) set.with = list(whoBox.input);
+    const nm = name.value.trim();
+    if (!nm) { err.textContent = '이름을 적어 주세요'; return; }
+    // 바뀐 것만 (없던 속성을 빈 값으로 만들지 않게)
+    const same = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
+    const set = {};
+    if (st.value !== cur) set.status = st.value;
+    if (end && end.value !== (it.end || '')) set.end = end.value;
+    if (area && !same(list(area), it.areas)) set.area = list(area);
+    if (proj && !same(list(proj), it.projects)) set.project = list(proj);
+    if (whoBox && !same(list(whoBox.input), it.with)) set.with = list(whoBox.input);
+    close();
+    if (nm === it.name && !Object.keys(set).length) return;
+    // 화면에 바로: 이 항목의 이름·상태를 지금 보이는 곳에서 바꿔 둔다 (저장은 뒤에서)
+    if (row && row.isConnected) {
+      for (const el of row.querySelectorAll('*')) {
+        if (el.children.length) continue;
+        if (nm !== it.name && el.textContent === it.name) el.textContent = nm;
+        else if (set.status && el.textContent === cur) el.textContent = set.status;
+      }
+      row.classList.add('saving');
+    }
+    saveBg(async () => {
+      let path = 'vault:' + it.path;
+      if (nm !== it.name) { const r = await api('/api/note/rename', { method: 'POST', body: { path, name: nm } }); path = r.path; }
       if (Object.keys(set).length) await api('/api/note/props', { method: 'POST', body: { path, set } });
-      close();
-      toast(nm !== it.name ? `저장했어요 — 이름을 바꾸고 링크 ${links}곳도 고쳤어요` : '저장했어요');
-      render();
-    } catch (x) { err.textContent = x.message; }
+    }, '저장됨');
   };
   const del = async (close) => {
     if (!window.confirm(`'${it.name}' ${KIND[kind]}을(를) 지울까요? 볼트의 .trash 로 옮겨져서 옵시디언에서 되살릴 수 있어요.`)) return;
@@ -652,7 +717,7 @@ async function editItemModal(it, kind) {
     h('button', { cls: 'btn pri', onclick: () => save(close) }, '저장')]);
 }
 const editBtn = (it, kind) => h('button', { cls: 'icon-btn row-edit', title: '편집 (이름 · 상태 · 속성 · 지우기)', 'aria-label': '편집',
-  onclick: (e) => { e.stopPropagation(); editItemModal(it, kind); } }, icon('pen', 13));
+  onclick: (e) => { e.stopPropagation(); editItemModal(it, kind, e.currentTarget.parentElement); } }, icon('pen', 13));
 
 // ---------- 끌어다 놓기 (PARA) ----------
 let dragItem = null;
@@ -678,7 +743,7 @@ const setProps = (it, body, msg) => api('/api/note/props', { method: 'POST', bod
 // 새 노트 · 프로젝트 · 영역 (메인 맥 볼트에 바로 — _Templates 서식 그대로)
 async function newItemModal(kind, status, pre) {
   pre = pre || {};
-  const names = await api('/api/paranames').catch(() => ({ areas: [], projects: [] }));
+  const names = namesQuick([['dl-areas', 'areas'], ['dl-projects', 'projects']]);
   const LABEL = { note: pre.task ? '새 할 일' : '새 노트', project: '새 프로젝트', area: '새 영역' };
   const opts = kind === 'note' ? ['시작 전', '진행 중', '메모용', '완료'] : kind === 'project' ? ['시작 안 함', '진행 중'] : [];
   const name = h('input', { placeholder: `이름 (비워 두면 「${LABEL[kind]} 날짜 시각」)` });
@@ -1091,9 +1156,21 @@ function md(text) {
 }
 async function openNote(path) {
   if (String(path).startsWith('mail:')) return openMail(path.slice(5));
-  const n = await api('/api/note?path=' + encodeURIComponent(path));
   noteKey = null;
-  openEditor(n, page === 'note' ? 'home' : page);
+  const back = page === 'note' ? 'home' : page;
+  const url = '/api/note?path=' + encodeURIComponent(path);
+  const old = noteMemo.get(path);
+  if (!old) {
+    const n = await rawApi(url);
+    noteMemo.set(path, n);
+    return openEditor(n, back);
+  }
+  // 열어 봤던 노트: 기억한 내용으로 바로 열고, 새 내용이 다르면 (아직 손대지 않았을 때) 바꿔 연다
+  openEditor(old, back);
+  const n = await rawApi(url).catch(() => null);
+  if (!n) return;
+  noteMemo.set(path, n);
+  if (n.hash !== old.hash && cache.curNote === 'vault:' + n.vpath && !cache.edDirty) openEditor(n, back);
 }
 let noteKey = null;
 document.addEventListener('keydown', (e) => { if (noteKey && !e.metaKey && !e.ctrlKey && document.querySelector('.note')) noteKey(e); });
@@ -1289,7 +1366,7 @@ document.addEventListener('keydown', (e) => {
 
 // ---------- 📆 캘린더 (맥·구글 캘린더 — Rappo 앱이 내보낸 일정, 고치면 Rappo 앱이 캘린더에 반영) ----------
 let calOff = 0, calPick = false;
-const calHidden = () => { try { return new Set(JSON.parse(localStorage.getItem('rappo-cal-hidden') || '[]')); } catch (e) { return new Set(); } };
+const calHidden = () => new Set(prefLocal('calHidden'));   // 서버에 두고 모든 기기가 같이 (위 '화면 설정')
 const ymd = (x) => `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
 const hm = (t) => `${Number(t.slice(0, 2)) < 12 ? '오전' : '오후'} ${((Number(t.slice(0, 2)) + 11) % 12) + 1}${t.slice(3) === '00' ? '시' : ':' + t.slice(3)}`;
 async function calendarCard(big) {
@@ -1305,9 +1382,9 @@ async function calendarCard(big) {
   const pick = data.connected && data.allCalendars.length ? h('div', { cls: 'cal-pick-wrap' },
     h('button', { cls: 'btn sm' + (hidden.size ? ' on' : ''), onclick: () => { calPick = !calPick; redraw(); } }, hidden.size ? `캘린더 ${data.allCalendars.length - hidden.size}/${data.allCalendars.length}` : '캘린더', ' ▾'),
     calPick ? h('div', { cls: 'cal-pick' }, data.allCalendars.map((c) => h('div', { cls: 'cal-pick-row' + (hidden.has(c.id) ? '' : ' on'), onclick: () => {
-        const s2 = calHidden(); if (s2.has(c.id)) s2.delete(c.id); else s2.add(c.id); localStorage.setItem('rappo-cal-hidden', JSON.stringify([...s2])); redraw();
+        const s2 = calHidden(); if (s2.has(c.id)) s2.delete(c.id); else s2.add(c.id); setPref('calHidden', [...s2]); redraw();
       } }, h('span', { cls: 'cal-box', style: `--c:${c.color || '#8b5cf6'}` }), h('span', {}, c.title || '(이름 없음)'), c.source ? h('span', { cls: 'm' }, c.source) : null)),
-      h('div', { cls: 'cal-pick-foot' }, h('a', { onclick: () => { localStorage.setItem('rappo-cal-hidden', '[]'); redraw(); } }, '모두 보기'), h('a', { onclick: () => { calPick = false; redraw(); } }, '닫기'))) : null) : null;
+      h('div', { cls: 'cal-pick-foot' }, h('a', { onclick: () => { setPref('calHidden', []); redraw(); } }, '모두 보기'), h('a', { onclick: () => { calPick = false; redraw(); } }, '닫기'))) : null) : null;
   const headEl = h('div', { cls: 'cal-head' },
     h('button', { cls: 'icon-btn', onclick: nav(-1), 'aria-label': '이전 달' }, icon('back', 14)),
     h('span', { cls: 'cal-title' }, `${y}년 ${m + 1}월`),
@@ -1547,6 +1624,7 @@ let liveStamp = '';
 const LIVE_PAGES = new Set(['home', 'para', 'people', 'person', 'spend', 'tasks', 'calendar']);
 async function liveTick() {
   if (document.visibilityState !== 'visible' || !me || !me.ok) return;
+  prefSync().then((ch) => { if (ch) prefRedraw(); });   // 다른 기기에서 바꾼 화면 설정
   let v = '';
   try { v = (await api('/api/stamp')).v; } catch (e) { return; }
   if (!liveStamp) { liveStamp = v; return; }
@@ -1570,6 +1648,13 @@ async function keepScroll(fn) {
   const m2 = document.querySelector('.main'); if (m2) m2.scrollTop = my;
 }
 setInterval(liveTick, 30000);
+window.addEventListener('online', liveTick);   // 다시 연결되면 못 보낸 설정부터
+/** 화면 설정이 서버 값으로 바뀌었을 때: 쓰는 중이 아니면 다시 그림 */
+function prefRedraw() {
+  const a = document.activeElement;
+  if (cache.curNote || document.querySelector('.pal-bg, .pop') || (a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable))) return;
+  keepScroll(render);
+}
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') liveTick(); });
 
 // 주소에 #note=… 가 있으면 그 노트를 바로 편집기로 (새 창에서 쓰기 · 노트 링크 공유)
@@ -1596,6 +1681,7 @@ window.addEventListener('hashchange', () => {
 async function start() {
   me = await api('/api/me').catch(() => ({}));
   if (!me.ok) return login();
+  prefSync().then((ch) => { if (ch) prefRedraw(); });   // 화면 설정을 서버 값으로 (기다리지 않고 먼저 그림)
   if (me.admin && !NAV.some((x) => x[0] === 'mac')) NAV.push(['mac', 'gear', '맥 관리', 'c-orange']);   // 관리자만
   const v = viewFromHash(); if (v) page = v;
   const path = noteFromHash();

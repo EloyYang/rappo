@@ -157,30 +157,42 @@ views:
       - property: created
         direction: DESC`;
 
+// 편집기 밖에서도 부르는 것: 지금 편집기의 밀린 저장 (앱을 떠날 때 바로) · 열어 본 노트 기억 (다시 열 때 바로)
+let edFlush = null;
+const noteMemo = new Map();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && edFlush) edFlush(); });
+window.addEventListener('pagehide', () => { if (edFlush) edFlush(); });
 function openEditor(n, back) {
+  if (edFlush) edFlush();
+  cache.edDirty = false;
   const big = n.body.split('\n').length > 8000;
   const blocks = parseBlocks(n.body);
   let base = n.hash, saving = false, pending = false, timer = null, closed = false;
   const status = h('span', { cls: 'ed-status' }, '저장됨');
   const root = h('div', { cls: 'ed' + (big ? ' ro' : '') });
 
-  // 저장 (입력이 멈추고 1.2초 뒤, 그사이 바뀌었으면 덮어쓰지 않음)
+  // 저장 (입력이 멈추고 0.4초 뒤, 그사이 바뀌었으면 덮어쓰지 않음). 표시는 조용히: 0.8초 넘게 걸릴 때만 '저장 중…'
   const save = async () => {
     if (saving) { pending = true; return; }
-    saving = true; status.textContent = '저장 중…'; status.className = 'ed-status busy';
+    saving = true;
+    const slow = setTimeout(() => { if (saving) { status.textContent = '저장 중…'; status.className = 'ed-status busy'; } }, 800);
     try {
       const r = await api('/api/note/save', { method: 'POST', body: { path: 'vault:' + n.vpath, base, body: blocksMd(blocks) } });
       base = r.hash; status.textContent = '저장됨'; status.className = 'ed-status';
+      noteMemo.set('vault:' + n.vpath, { ...n, hash: base, body: blocksMd(blocks) });
+      if (!pending) cache.edDirty = false;
     } catch (x) {
       status.className = 'ed-status err';
       status.replaceChildren(x.message.slice(0, 60), ' ', h('a', { onclick: () => openNote('vault:' + n.vpath) }, '다시 불러오기'));
       closed = true;
     }
+    clearTimeout(slow);
     saving = false;
     if (pending && !closed) { pending = false; save(); }
   };
-  const changed = (b) => { if (b) b.dirty = true; if (closed) return; status.textContent = '고치는 중…'; status.className = 'ed-status busy'; clearTimeout(timer); timer = setTimeout(save, 1200); };
+  const changed = (b) => { if (b) b.dirty = true; if (closed) return; cache.edDirty = true; clearTimeout(timer); timer = setTimeout(() => { timer = null; save(); }, 400); };
   const flush = () => { if (timer) { clearTimeout(timer); timer = null; return save(); } };
+  edFlush = flush;
 
   const idx = (b) => blocks.indexOf(b);
   const focusBlock = (b, pos) => { const el = b && b.el && b.el.querySelector('.txt, textarea, [contenteditable="true"]'); if (el) (el.tagName === 'TEXTAREA' ? (el.focus(), el.setSelectionRange(pos === 0 ? 0 : el.value.length, pos === 0 ? 0 : el.value.length)) : setCaret(el, pos)); };

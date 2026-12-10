@@ -689,3 +689,5 @@ table.db tr.click:hover td { background: var(--hover); }
 .login .keep { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--tx2); cursor: pointer; margin: 2px 0 4px; }
 .login .keep input { width: 16px; height: 16px; accent-color: var(--ac); }
 .login .keep .m { color: var(--mu); font-size: 12px; }
+
+.saving { opacity: .75; transition: opacity .2s; }

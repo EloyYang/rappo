@@ -21,9 +21,45 @@ func notchLog(_ m: String) {
 }
 
 final class NotchPanel: NSPanel {
+    weak var model: NotchModel?
+    // 여러 개를 고른 채 그중 하나를 끌면: SwiftUI(한 개만 끌 수 있음) 대신 AppKit 으로 전부 끈다
+    private var downCell: URL? = nil
+    private var downPt = NSPoint.zero
+    private var multiDragging = false
+    let dragSource = MultiDragSource()
     override func sendEvent(_ e: NSEvent) {
         if e.type == .leftMouseDown || e.type == .leftMouseUp {
             notchLog("\(e.type == .leftMouseDown ? "down" : "up  ") loc=\(Int(e.locationInWindow.x)),\(Int(e.locationInWindow.y)) clicks=\(e.clickCount) key=\(isKeyWindow) ignores=\(ignoresMouseEvents)")
+        }
+        switch e.type {
+        case .leftMouseDown:
+            multiDragging = false
+            if let m = model, m.tab == 0, m.renaming == nil, let c = m.hoverCell, m.picks.contains(c), m.picks.count > 1,
+               e.modifierFlags.intersection([.command, .shift]).isEmpty {
+                downCell = c; downPt = e.locationInWindow
+            } else { downCell = nil }
+        case .leftMouseDragged where downCell != nil:
+            if multiDragging { return }
+            let d = hypot(e.locationInWindow.x - downPt.x, e.locationInWindow.y - downPt.y)
+            if d > 4, let m = model, let v = contentView {
+                multiDragging = true
+                let urls = m.picked
+                let p = v.convert(e.locationInWindow, from: nil)
+                let items: [NSDraggingItem] = urls.enumerated().map { i, u in
+                    let it = NSDraggingItem(pasteboardWriter: u as NSURL)
+                    let img = m.icons[u] ?? NSWorkspace.shared.icon(forFile: u.path)
+                    it.setDraggingFrame(NSRect(x: p.x - 24 + CGFloat(i) * 3, y: p.y - 24 - CGFloat(i) * 3, width: 48, height: 48), contents: img)
+                    return it
+                }
+                let session = v.beginDraggingSession(with: items, event: e, source: dragSource)
+                session.draggingFormation = .stack
+                session.animatesToStartingPositionsOnCancelOrFail = true
+            }
+            return
+        case .leftMouseUp:
+            downCell = nil
+            if multiDragging { multiDragging = false }
+        default: break
         }
         super.sendEvent(e)
     }
@@ -48,6 +84,15 @@ final class HoverHost<V: View>: NSHostingView<V> {
     override func mouseEntered(with e: NSEvent) { super.mouseEntered(with: e); onEnter?() }
     override func mouseExited(with e: NSEvent) { super.mouseExited(with: e); onExit?() }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+final class MultiDragSource: NSObject, NSDraggingSource {
+    var onEnd: (() -> Void)?
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        [.copy, .move, .generic]
+    }
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        onEnd?()
+    }
 }
 
 final class NotchController {
@@ -162,7 +207,10 @@ final class NotchController {
             p.isReleasedWhenClosed = false
             p.ignoresMouseEvents = true                 // 접혀 있을 땐 메뉴 막대를 가리지 않게
             p.acceptsMouseMovedEvents = true
-            p.contentView = HoverHost(rootView: NotchRoot(model: model, id: i, zone: NotchController.zone(s).size))
+            let host = HoverHost(rootView: NotchRoot(model: model, id: i, zone: NotchController.zone(s).size))
+            p.dragSource.onEnd = { [weak self] in DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.model.refresh() } }
+            p.contentView = host
+            p.model = model
             p.orderFrontRegardless()
             panels.append((p, s, i))
         }
@@ -294,10 +342,17 @@ final class NotchController {
         guard model.expanded, let w = e.window, panels.contains(where: { $0.panel === w }) else { return e }
         let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
         let typing = (w.firstResponder as? NSTextView)?.isFieldEditor == true
-        if typing && model.tab == 0 && [49, 36, 51].contains(e.keyCode) {
-            if e.keyCode == 36, model.renaming == nil, model.renamingPin == nil, let first = model.shown.first { model.selected = first.url; model.open(first.url); return nil }
-            return e
+        let editingName = model.renaming != nil || model.renamingPin != nil
+        if model.tab == 0 && !editingName {
+            // 찾기 칸에 글자가 있으면 ⌘A·⌘C·⌘V·⌘⌫·← → 는 글자 편집에 (↑ ↓ 는 찾은 파일 사이 옮기기)
+            let textBusy = typing && !model.query.isEmpty
+            if textBusy && e.keyCode == 36, let first = model.shown.first {
+                model.selected = first.url; model.open(first.url); return nil
+            }
+            if typing && e.keyCode == 49 { return e }          // 찾기 칸의 띄어쓰기
+            if fileKey(e, mods, textBusy: textBusy) { return nil }
         }
+        if typing && [49, 36, 51].contains(e.keyCode) { return e }
         switch e.keyCode {
         case 53:                                           // esc
             if model.renaming != nil { model.renaming = nil; return nil }
@@ -311,10 +366,7 @@ final class NotchController {
         case 49:                                           // space: 훑어보기
             if model.tab == 0 && model.renaming == nil && model.selected != nil { model.quickLook(); return nil }
             return e
-        case 51:                                           // ⌘⌫: 휴지통
-            if model.tab == 0 && mods == .command && model.renaming == nil { model.trash(); return nil }
-            return e
-        case 36:                                           // ↩ (폴더): 열기
+        case 36:                                          // ↩ (폴더): 열기
             if model.tab == 0 && model.renaming == nil, let s = model.selected { model.open(s); return nil }
             return e
         case 3:                                            // ⌘F: 이 폴더에서 찾기
@@ -324,6 +376,41 @@ final class NotchController {
             if mods == .command { model.setTab(e.keyCode == 18 ? 0 : 1); return nil }
             return e
         default: return e
+        }
+    }
+    // 폴더 탭의 Finder 단축키. 처리했으면 true
+    private func fileKey(_ e: NSEvent, _ mods: NSEvent.ModifierFlags, textBusy: Bool) -> Bool {
+        let has = !model.picks.isEmpty
+        let cmd = mods == .command, plain = mods.isEmpty || mods == .shift
+        func drop() { e.window?.makeFirstResponder(nil) }    // 단축키를 쓰면 찾기 칸에서 나온다
+        switch e.keyCode {
+        case 51 where cmd && !textBusy && has:             // ⌘⌫ 휴지통
+            drop(); model.trash(); return true
+        case 6 where cmd && !textBusy:                     // ⌘Z 되돌리기
+            if model.lastTrash.isEmpty { return false }
+            drop(); model.undoTrash(); return true
+        case 0 where cmd && !textBusy:                     // ⌘A 모두 고르기
+            drop(); model.pickAll(); return true
+        case 8 where cmd && !textBusy && has:              // ⌘C 복사
+            model.copyPicks(); return true
+        case 9 where cmd && !textBusy:                     // ⌘V 붙여넣기
+            drop(); model.paste(); return true
+        case 2 where cmd && has:                           // ⌘D 복제
+            drop(); model.duplicate(); return true
+        case 45 where mods == [.command, .shift]:          // ⇧⌘N 새 폴더
+            drop(); model.newFolder(); return true
+        case 31 where cmd && has:                          // ⌘O 열기
+            model.openPicks(); return true
+        case 125 where cmd && has:                         // ⌘↓ 열기
+            model.openPicks(); return true
+        case 126 where cmd:                                // ⌘↑ 위 폴더
+            drop(); model.goUp(); return true
+        case 123 where plain && !textBusy, 124 where plain && !textBusy:   // ← →
+            drop(); model.moveCursor(e.keyCode == 123 ? -1 : 1, extend: mods == .shift); return true
+        case 126 where plain, 125 where plain:             // ↑ ↓ (한 줄 6칸)
+            if !textBusy { drop() }
+            model.moveCursor(e.keyCode == 126 ? -6 : 6, extend: mods == .shift); return true
+        default: return false
         }
     }
 }
@@ -366,7 +453,17 @@ final class NotchModel: ObservableObject {
     @Published var items: [FileItem] = []
     @Published var total = 0
     @Published var loading = false
-    @Published var selected: URL? = nil
+    // selected = 마지막으로 고른 것(기준) · picks = 고른 것 전부 (Finder 처럼 여러 개)
+    @Published var selected: URL? = nil {
+        didSet { if let s = selected { if !picks.contains(s) { picks = [s] } } else if !picks.isEmpty { picks = [] } }
+    }
+    @Published var picks: Set<URL> = []
+    var anchor: URL? = nil                    // ⇧ 로 늘릴 때 시작점
+    var lastTrash: [(from: URL, to: URL)] = []   // ⌘Z 로 되돌릴 것
+    @Published var lasso: CGRect? = nil       // 끌어서 고르는 사각형 (목록 좌표)
+    var cellFrames: [URL: CGRect] = [:]
+    var lassoBase: Set<URL>? = nil
+    var hoverCell: URL? = nil                 // 마우스 아래 파일 (여러 개 끌기 시작점)
     @Published var renaming: URL? = nil
     @Published var renameText = ""
     @Published var menuOpen = false
@@ -521,7 +618,9 @@ final class NotchModel: ObservableObject {
             DispatchQueue.main.async {
                 guard seq == self.loadSeq else { return }
                 self.items = shown; self.total = count; self.loading = false
-                if let s = self.selected, !shown.contains(where: { $0.url == s }) { self.selected = nil }
+                let have = Set(shown.map { $0.url })
+                self.picks = self.picks.intersection(have)
+                if let s = self.selected, !have.contains(s) { self.selected = self.ordered(self.picks).first }
                 self.loadIcons(shown)
             }
         }
@@ -551,22 +650,160 @@ final class NotchModel: ObservableObject {
         controller?.collapse()
     }
     func reveal(_ u: URL) { NSWorkspace.shared.activateFileViewerSelecting([u]); controller?.collapse() }
-    func quickLook() {
-        guard let u = selected else { return }
+    func quickLook(_ list: [URL]? = nil) {
+        let us = list ?? ordered(picks)
+        guard !us.isEmpty else { return }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/qlmanage")
-        p.arguments = ["-p", u.path]
+        p.arguments = ["-p"] + us.map { $0.path }
         p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
         try? p.run()
     }
-    func trash(_ u: URL? = nil) {
-        guard let u = u ?? selected else { return }
-        do {
-            try FileManager.default.trashItem(at: u, resultingItemURL: nil)
-            selected = nil
-            show("휴지통으로 옮겼어요")
-        } catch { show("옮기지 못했어요") }
+
+    // MARK: 여러 개 고르기
+    func ordered(_ s: Set<URL>) -> [URL] { shown.map { $0.url }.filter { s.contains($0) } }
+    var picked: [URL] { ordered(picks) }
+    // 오른쪽 클릭 메뉴: 고른 것 위면 고른 것 전부, 아니면 그 하나
+    func targets(_ u: URL) -> [URL] { picks.contains(u) ? picked : [u] }
+    // 클릭: 그냥 = 하나만 · ⌘ = 더하기/빼기 · ⇧ = 기준부터 여기까지
+    func click(_ u: URL, _ mods: NSEvent.ModifierFlags) {
+        NSApp.keyWindow?.makeFirstResponder(nil)            // 찾기 칸이 단축키를 가져가지 않게
+        if renaming != u { renaming = nil }
+        if mods.contains(.shift), let a = anchor ?? selected { pickRange(a, u, add: mods.contains(.command)); return }
+        if mods.contains(.command) {
+            if picks.contains(u) {
+                picks.remove(u)
+                selected = picks.isEmpty ? nil : (selected == u ? picked.first : selected)
+            } else { picks.insert(u); selected = u }
+            anchor = u
+            return
+        }
+        picks = [u]; selected = u; anchor = u
+    }
+    func pickRange(_ a: URL, _ b: URL, add: Bool = false) {
+        let urls = shown.map { $0.url }
+        guard let i = urls.firstIndex(of: a), let j = urls.firstIndex(of: b) else { picks = [b]; selected = b; anchor = b; return }
+        let r = Set(urls[min(i, j)...max(i, j)])
+        picks = add ? picks.union(r) : r
+        selected = b
+        anchor = a
+    }
+    func pickAll() {
+        let urls = shown.map { $0.url }
+        guard let f = urls.first else { return }
+        picks = Set(urls); selected = f; anchor = f
+    }
+    func clearPicks() { selected = nil; picks = []; anchor = nil }
+    // ← → ↑ ↓ (한 줄 6칸). ⇧ 면 늘리기
+    func moveCursor(_ dx: Int, extend: Bool) {
+        let urls = shown.map { $0.url }
+        guard !urls.isEmpty else { return }
+        let cur = selected.flatMap { urls.firstIndex(of: $0) }
+        let n = cur.map { max(0, min(urls.count - 1, $0 + dx)) } ?? 0
+        let u = urls[n]
+        if extend, let a = anchor ?? selected { pickRange(a, u) } else { picks = [u]; selected = u; anchor = u }
+    }
+
+    func trash(_ list: [URL]? = nil) {
+        let us = list ?? picked
+        guard !us.isEmpty else { return }
+        var done: [(from: URL, to: URL)] = []
+        for u in us {
+            var res: NSURL?
+            if (try? FileManager.default.trashItem(at: u, resultingItemURL: &res)) != nil, let t = res as URL? { done.append((u, t)) }
+        }
+        if !done.isEmpty { lastTrash = done; clearPicks() }
+        show(done.isEmpty ? "옮기지 못했어요" : done.count < us.count ? "\(done.count)개만 휴지통으로 옮겼어요" :
+             (us.count == 1 ? "휴지통으로 옮겼어요 — ⌘Z 로 되돌리기" : "\(us.count)개를 휴지통으로 옮겼어요 — ⌘Z 로 되돌리기"))
         refresh()
+    }
+    func undoTrash() {
+        guard !lastTrash.isEmpty else { show("되돌릴 것이 없어요"); return }
+        var back: [URL] = []
+        for (from, to) in lastTrash where !FileManager.default.fileExists(atPath: from.path) {
+            if (try? FileManager.default.moveItem(at: to, to: from)) != nil { back.append(from) }
+        }
+        lastTrash = []
+        show(back.isEmpty ? "되돌리지 못했어요" : "\(back.count)개를 되돌렸어요")
+        refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self = self else { return }
+            self.picks = Set(back).intersection(self.shown.map { $0.url }); self.selected = self.picked.first
+        }
+    }
+    // 같은 이름이 있으면 "이름 2" · "이름 복사본" 처럼
+    func freeName(_ name: String, in folder: URL, suffix: String? = nil) -> URL {
+        let fm = FileManager.default
+        let ext = (name as NSString).pathExtension, stem = (name as NSString).deletingPathExtension
+        func make(_ s: String) -> URL { folder.appendingPathComponent(ext.isEmpty ? s : s + "." + ext) }
+        var dst = suffix == nil ? folder.appendingPathComponent(name) : make("\(stem) \(suffix!)")
+        var n = 2
+        while fm.fileExists(atPath: dst.path) { dst = make(suffix == nil ? "\(stem) \(n)" : "\(stem) \(suffix!) \(n)"); n += 1 }
+        return dst
+    }
+    // ⌘C: Finder 와 같은 파일 복사
+    func copyPicks() {
+        let us = picked
+        guard !us.isEmpty else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects(us as [NSURL])
+        show(us.count == 1 ? "복사했어요" : "\(us.count)개를 복사했어요")
+    }
+    // ⌘V: 복사한 파일을 지금 폴더에
+    func paste() {
+        guard let folder = dir else { show("폴더를 고른 뒤 붙여 넣어 주세요"); return }
+        let us = (NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        guard !us.isEmpty else { show("붙여 넣을 파일이 없어요"); return }
+        var made: [URL] = []
+        for u in us {
+            let same = u.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL
+            let dst = same ? freeName(u.lastPathComponent, in: folder, suffix: "복사본") : freeName(u.lastPathComponent, in: folder)
+            if (try? FileManager.default.copyItem(at: u, to: dst)) != nil { made.append(dst) }
+        }
+        show(made.isEmpty ? "붙여 넣지 못했어요" : "\(made.count)개를 붙여 넣었어요")
+        selectAfter(made)
+    }
+    // ⌘D: 복제
+    func duplicate() {
+        var made: [URL] = []
+        for u in picked {
+            let dst = freeName(u.lastPathComponent, in: u.deletingLastPathComponent(), suffix: "복사본")
+            if (try? FileManager.default.copyItem(at: u, to: dst)) != nil { made.append(dst) }
+        }
+        if made.isEmpty { return }
+        show(made.count == 1 ? "복제했어요" : "\(made.count)개를 복제했어요")
+        selectAfter(made)
+    }
+    // ⇧⌘N: 새 폴더 → 바로 이름 바꾸기
+    func newFolder() {
+        guard let folder = dir else { show("폴더를 고른 뒤 만들어 주세요"); return }
+        let dst = freeName("무제 폴더", in: folder)
+        do { try FileManager.default.createDirectory(at: dst, withIntermediateDirectories: false) } catch { show("폴더를 만들지 못했어요"); return }
+        refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self = self, self.items.contains(where: { $0.url == dst }) else { return }
+            self.startRename(dst)
+        }
+    }
+    private func selectAfter(_ made: [URL]) {
+        refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self = self else { return }
+            self.picks = Set(made).intersection(self.shown.map { $0.url }); self.selected = self.picked.first; self.anchor = self.selected
+        }
+    }
+    // ⌘↓ · ⌘O: 열기 (폴더 하나면 들어가기)
+    func openPicks() {
+        let us = picked
+        if us.count == 1 { open(us[0]); return }
+        let files = us.filter { u in !(items.first { $0.url == u }?.isDir ?? false) }
+        guard !files.isEmpty else { return }
+        for u in files { NSWorkspace.shared.open(u) }
+        controller?.collapse()
+    }
+    func goUp() {
+        if !stack.isEmpty { up(to: stack.count - 1) }
     }
     func startRename(_ u: URL) { renameText = u.lastPathComponent; renaming = u; selected = u }
     func commitRename() {
@@ -598,9 +835,11 @@ final class NotchModel: ObservableObject {
             return true
         } catch { show("옮기지 못했어요"); return false }
     }
-    func moveSelected(to folder: URL) {
-        guard let u = selected else { return }
-        transfer(u, into: folder, forceMove: true)
+    func moveSelected(to folder: URL, _ list: [URL]? = nil) {
+        let us = list ?? picked
+        guard !us.isEmpty else { return }
+        let n = us.filter { transfer($0, into: folder, forceMove: true) }.count
+        if us.count > 1 && n > 0 { show("\(n)개를 \(label(folder))(으)로 옮겼어요") }
         refresh()
     }
     func drop(_ providers: [NSItemProvider], into folder: URL?) -> Bool {
@@ -1412,19 +1651,62 @@ struct FileGrid: View {
                 ForEach(model.shown) { it in FileCell(model: model, it: it) }
             }
             .padding(.vertical, 2)
+            .frame(maxWidth: .infinity, minHeight: 292, alignment: .top)
+            // 빈 곳: 누르면 고른 것 풀기 · 누르고 끌면 사각형 안의 것 고르기
+            .background(
+                Color.white.opacity(0.001)
+                    .onTapGesture { NSApp.keyWindow?.makeFirstResponder(nil); model.clearPicks(); model.renaming = nil }
+                    .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("grid"))
+                        .onChanged { g in lassoMoved(g) }
+                        .onEnded { _ in model.lasso = nil; model.lassoBase = nil })
+            )
+            .overlay(
+                Group {
+                    if let r = model.lasso {
+                        Rectangle().fill(Color.white.opacity(0.08))
+                            .overlay(Rectangle().stroke(Color.white.opacity(0.45), lineWidth: 1))
+                            .frame(width: r.width, height: r.height)
+                            .position(x: r.midX, y: r.midY)
+                            .allowsHitTesting(false)
+                    }
+                }, alignment: .topLeading)
+            .coordinateSpace(name: "grid")
+            .onPreferenceChange(CellFrames.self) { model.cellFrames = $0 }
         }
         .frame(height: 296)
-        .contentShape(Rectangle())
-        .onTapGesture { model.selected = nil; model.renaming = nil }
         .onDrop(of: [UTType.fileURL], isTargeted: nil) { model.drop($0, into: nil) }
     }
+    // ⌘·⇧ 를 누르고 끌면 원래 고른 것에 더한다
+    private func lassoMoved(_ g: DragGesture.Value) {
+        if model.lassoBase == nil {
+            NSApp.keyWindow?.makeFirstResponder(nil)
+            model.renaming = nil
+            let m = NSEvent.modifierFlags
+            model.lassoBase = m.contains(.command) || m.contains(.shift) ? model.picks : []
+        }
+        let a = g.startLocation, b = g.location
+        let r = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+        model.lasso = r
+        let hit = Set(model.cellFrames.filter { $0.value.intersects(r) }.map { $0.key })
+        let now = (model.lassoBase ?? []).union(hit)
+        if now != model.picks {
+            model.picks = now
+            if let s = model.selected, now.contains(s) {} else { model.selected = model.picked.first }
+            model.anchor = model.selected
+        }
+    }
+}
+
+struct CellFrames: PreferenceKey {
+    static var defaultValue: [URL: CGRect] = [:]
+    static func reduce(value: inout [URL: CGRect], nextValue: () -> [URL: CGRect]) { value.merge(nextValue()) { $1 } }
 }
 
 struct FileCell: View {
     @ObservedObject var model: NotchModel
     let it: FileItem
     @FocusState private var focus: Bool
-    var sel: Bool { model.selected == it.url }
+    var sel: Bool { model.picks.contains(it.url) }
     var body: some View {
         VStack(spacing: 6) {
             Group {
@@ -1456,15 +1738,20 @@ struct FileCell: View {
                     .background(RoundedRectangle(cornerRadius: 4).fill(sel ? Color(red: 0.04, green: 0.39, blue: 0.85) : .clear))
             }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 6)
-        .contentShape(Rectangle())
+        .contentShape(Rectangle())                     // 아이콘·이름만 누를 자리 — 둘레 빈 곳은 끌어서 고르기
+        .background(GeometryReader { g in Color.clear.preference(key: CellFrames.self, value: [it.url: g.frame(in: .named("grid"))]) })
+        .onHover { h in if h { model.hoverCell = it.url } else if model.hoverCell == it.url { model.hoverCell = nil } }
         .onTapGesture(count: 2) { model.open(it.url) }
-        .simultaneousGesture(TapGesture().onEnded { if model.renaming != it.url { model.renaming = nil }; model.selected = it.url })
-        .onDrag { model.selected = it.url; return NSItemProvider(object: it.url as NSURL) }
+        .simultaneousGesture(TapGesture().onEnded { model.click(it.url, NSEvent.modifierFlags) })
+        .onDrag {
+            if !model.picks.contains(it.url) { model.picks = [it.url]; model.selected = it.url; model.anchor = it.url }
+            return NSItemProvider(object: it.url as NSURL)
+        }
         .onDrop(of: [UTType.fileURL], isTargeted: nil) { it.isDir ? model.drop($0, into: it.url) : model.drop($0, into: nil) }
         .contextMenu { FileMenu(model: model, url: it.url, isDir: it.isDir) }
         .help(it.name)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
     }
 }
 
@@ -1472,20 +1759,28 @@ struct FileMenu: View {
     @ObservedObject var model: NotchModel
     let url: URL
     let isDir: Bool
+    var many: [URL] { model.targets(url) }
+    var n: String { many.count > 1 ? " (\(many.count)개)" : "" }
     var body: some View {
-        Button(isDir ? "열기" : "열기") { model.open(url) }
-        Button("훑어보기") { model.selected = url; model.quickLook() }
-        Button("Finder에서 보기") { model.reveal(url) }
+        if many.count > 1 {
+            Button("열기" + n) { model.picks = Set(many); model.openPicks() }
+        } else {
+            Button("열기") { model.open(url) }
+        }
+        Button("훑어보기" + n) { model.quickLook(many) }
+        Button("Finder에서 보기") { NSWorkspace.shared.activateFileViewerSelecting(many); model.controller?.collapse() }
         Divider()
-        Button("이름 바꾸기") { model.startRename(url) }
-        Menu("옮기기") {
+        if many.count == 1 { Button("이름 바꾸기") { model.startRename(url) } }
+        Button("복사하기" + n) { model.picks = Set(many); model.copyPicks() }
+        Button("복제하기" + n) { model.picks = Set(many); model.duplicate() }
+        Menu("옮기기" + n) {
             ForEach(model.pins.filter { $0 != url.deletingLastPathComponent() }, id: \.self) { p in
-                Button(model.label(p)) { model.selected = url; model.moveSelected(to: p) }
+                Button(model.label(p)) { model.moveSelected(to: p, many) }
             }
         }
-        if !isDir { Button("옵시디언 노트에 붙이기") { model.attachToNote(url) } }
+        if !isDir && many.count == 1 { Button("옵시디언 노트에 붙이기") { model.attachToNote(url) } }
         Divider()
-        Button("휴지통으로") { model.trash(url) }
+        Button("휴지통으로" + n) { model.trash(many) }
     }
 }
 
@@ -1493,12 +1788,12 @@ struct Footer: View {
     @ObservedObject var model: NotchModel
     var body: some View {
         HStack(spacing: 2) {
-            Text((model.query.isEmpty ? "\(model.total)개 항목" : "\(model.shown.count)개 찾음") + (model.selected == nil ? "" : " · 1개 선택됨"))
+            Text((model.query.isEmpty ? "\(model.total)개 항목" : "\(model.shown.count)개 찾음") + (model.picks.isEmpty ? "" : " · \(model.picks.count)개 선택됨"))
                 .font(.system(size: 11.5)).foregroundColor(fg3)
             Spacer()
             if let u = model.selected {
                 RoundIcon(symbol: "eye", help: "훑어보기 (스페이스)") { model.quickLook() }
-                ShareButton(url: u).frame(width: 28, height: 26).help("공유")
+                ShareButton(urls: model.picked.isEmpty ? [u] : model.picked).frame(width: 28, height: 26).help("공유")
                 RoundIcon(symbol: "trash", help: "휴지통으로 (⌘⌫)") { model.trash() }
                 Menu {
                     FileMenu(model: model, url: u, isDir: model.items.first { $0.url == u }?.isDir ?? false)
@@ -1512,17 +1807,17 @@ struct Footer: View {
             }
         }
         .frame(height: 26)
-        .animation(.easeOut(duration: 0.15), value: model.selected)
+        .animation(.easeOut(duration: 0.15), value: model.picks)
     }
 }
 
 struct ShareButton: NSViewRepresentable {
-    let url: URL
+    let urls: [URL]
     final class Coord: NSObject {
-        var url: URL?
+        var urls: [URL] = []
         @objc func tap(_ b: NSButton) {
-            guard let u = url else { return }
-            NSSharingServicePicker(items: [u]).show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
+            guard !urls.isEmpty else { return }
+            NSSharingServicePicker(items: urls).show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
         }
     }
     func makeCoordinator() -> Coord { Coord() }
@@ -1534,7 +1829,7 @@ struct ShareButton: NSViewRepresentable {
         b.symbolConfiguration = .init(pointSize: 12.5, weight: .medium)
         return b
     }
-    func updateNSView(_ b: NSButton, context: Context) { context.coordinator.url = url }
+    func updateNSView(_ b: NSButton, context: Context) { context.coordinator.urls = urls }
 }
 
 // MARK: 추가

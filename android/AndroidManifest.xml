@@ -2,8 +2,8 @@
 <!-- Rappo 안드로이드 앱: 메인 맥의 라포 웹(server.py)을 앱처럼 여는 껍데기. 오프라인(설정, 기본 꺼짐)을 켜면 메인 맥에 닿지 않을 때 폰의 볼트 폴더로 앱 안 Python 서버(127.0.0.1)를 띄움 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.rappo.android"
-    android:versionCode="10"
-    android:versionName="0.10">
+    android:versionCode="11"
+    android:versionName="0.11">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />

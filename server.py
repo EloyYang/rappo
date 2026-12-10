@@ -546,7 +546,8 @@ def cal_today(td: str) -> list[dict]:
     out = []
     for e in d.get("events", []):
         if str(e.get("start", ""))[:10] == td and not str(e.get("title", "")).startswith("✅ "):
-            out.append({"time": "" if e.get("allDay") else str(e["start"])[11:16], "text": str(e.get("title", "")), "type": "cal"})
+            out.append({"time": "" if e.get("allDay") else str(e["start"])[11:16], "text": str(e.get("title", "")), "type": "cal",
+                        "calId": str(e.get("calId") or "")})
     return out
 
 
@@ -1018,8 +1019,15 @@ _MEMO_GEN = {"n": 0}            # 이 서버로 쓸 때마다 +1
 
 
 def memo_dirty():
+    """이 서버로 썼다: 기억해 둔 화면 데이터를 바로 뒤에서 새로 읽어 둔다 (다음 화면이 기다리지 않게 — 볼트 전체 훑기는 하지 않음)."""
     _MEMO_GEN["n"] += 1
-    _STAMP["t"] = 0.0
+    def bg():
+        for name, fn in (("home", home), ("tasks", tasks_with_notes), ("para", para)):
+            try:
+                memo(name, fn)
+            except Exception:
+                pass
+    threading.Thread(target=bg, daemon=True).start()
 
 
 def memo(name: str, fn):
@@ -2194,6 +2202,45 @@ def set_favorite(user: str, d: dict) -> dict:
     return {"items": favorites(user)}
 
 
+# ---------- 화면 설정 (사용자별, 모든 기기가 같이 씀 — 끈 캘린더 · 강조색) ----------
+def get_prefs(user: str) -> dict:
+    p = dict(_rw("prefs.json").get(user) or {})
+    if "calHidden" not in p:               # 처음엔 옵시디언 플러그인에서 끈 캘린더를 그대로
+        hid = read_json(plugin_dir() / "data.json", {}).get("calHidden")
+        p["calHidden"] = [str(x) for x in hid][:500] if isinstance(hid, list) else []
+    return p
+
+
+def set_prefs(user: str, d: dict) -> dict:
+    up = {}
+    if "calHidden" in d:
+        v = d["calHidden"]
+        if not isinstance(v, list):
+            raise ValueError("calHidden 은 목록이어야 해요")
+        up["calHidden"] = list(dict.fromkeys(str(x)[:300] for x in v if x))[:500]
+    if "accent" in d:
+        if d["accent"] not in ("purple", "red"):
+            raise ValueError("알 수 없는 강조색이에요")
+        up["accent"] = d["accent"]
+    if not up:
+        raise ValueError("바꿀 설정이 없어요")
+    with WRITE_LOCK:
+        allp = _rw("prefs.json")
+        allp[user] = {**get_prefs(user), **up}
+        _rw("prefs.json", allp)
+    return {"prefs": allp[user]}
+
+
+def home_for(user: str) -> dict:
+    """홈 · 위젯의 오늘/내일 일정에서 그 사용자가 끈 캘린더는 뺀다."""
+    h = memo("home", home)
+    hid = set(get_prefs(user).get("calHidden") or [])
+    if not hid:
+        return h
+    keep = lambda xs: [x for x in xs if not (x.get("type") == "cal" and x.get("calId") in hid)]
+    return {**h, "todayItems": keep(h["todayItems"]), "tomorrowItems": keep(h["tomorrowItems"])}
+
+
 def home() -> dict:
     td = date.today().isoformat()
     ts = load_tasks()
@@ -2433,7 +2480,9 @@ class H(BaseHTTPRequestHandler):
         q = parse_qs(u.query)
         try:
             if u.path == "/api/home":
-                return self.json(memo("home", home))
+                return self.json(home_for(self.user()))
+            if u.path == "/api/prefs":
+                return self.json({"prefs": get_prefs(self.user())})
             if u.path == "/api/mac":
                 if not is_admin(self.user()):
                     return self.json({"error": "관리자만 볼 수 있어요"}, 403)
@@ -2490,7 +2539,8 @@ class H(BaseHTTPRequestHandler):
         try:
             self.post()
         finally:
-            memo_dirty()                 # 이 서버로 쓴 것은 다음 화면에 바로
+            if urlparse(self.path).path not in ("/api/login", "/api/logout", "/api/ai", "/api/mailsum", "/api/convsum", "/api/base"):
+                memo_dirty()             # 이 서버로 쓴 것은 다음 화면에 바로
 
     def post(self):
         if not self.gate():
@@ -2565,6 +2615,8 @@ class H(BaseHTTPRequestHandler):
                     return self.json({"error": "이 노트는 지울 수 없어요"}, 403)
             if u.path == "/api/person/memo":
                 return self.json(person_memo(self.body()))
+            if u.path == "/api/prefs":
+                return self.json(set_prefs(self.user(), self.body()))
             if u.path == "/api/favorites":
                 try:
                     return self.json(set_favorite(self.user(), self.body()))

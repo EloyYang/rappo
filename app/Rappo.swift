@@ -1079,8 +1079,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         var c = URLComponents(string: "obsidian://open")!
-        c.queryItems = [URLQueryItem(name: "path", value: dashboardPath)]
+        c.queryItems = [URLQueryItem(name: "path", value: obsidianPath(dashboardPath))]
         if let u = c.url { NSWorkspace.shared.open(u) }
+    }
+    // 라포가 쓰는 볼트(예: NAS 경로)가 옵시디언에 등록된 볼트(예: 동기화 복사본)와 다를 때:
+    // 폴더 이름이 같은 등록 볼트에 같은 파일이 있으면 그 경로로 연다 (없으면 그대로)
+    func obsidianPath(_ p: String) -> String {
+        let nfc = { (x: String) in x.precomposedStringWithCanonicalMapping }
+        let vaults = SetupWindow.obsidianVaults()
+        let file = nfc(p)
+        if vaults.contains(where: { file.hasPrefix(nfc($0) + "/") }) { return p }
+        let mine = nfc((s.vaultDir as NSString).standardizingPath)
+        guard file.hasPrefix(mine + "/") else { return p }
+        let rel = String(file.dropFirst(mine.count + 1))
+        let name = (mine as NSString).lastPathComponent
+        for v in vaults where nfc((v as NSString).lastPathComponent) == name {
+            let q = v + "/" + rel
+            if FileManager.default.fileExists(atPath: q) { return q }
+        }
+        return p
     }
     // 설정 화면 '읽는 곳' — 맥 카톡 앱 대화를 자동으로 읽고 있는지
     func kakaoReadState() -> (text: String, tip: String?) {
