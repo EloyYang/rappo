@@ -2781,7 +2781,7 @@ class SpendView {
     const head = r.createDiv({ cls: 'rd-header' });
     const ht = head.createDiv();
     ht.createDiv({ cls: 'rd-date', text: `💳 ${y}년 ${m}월 소비` });
-    ht.createDiv({ cls: 'rd-sub', text: '현대카드 승인 문자·이용내역 파일에서 모았어요' });
+    ht.createDiv({ cls: 'rd-sub', text: '현대카드 승인 문자·이용내역 파일과 카카오페이 페이머니 결제에서 모았어요' });
     const act = head.createDiv({ cls: 'rd-actions' });
     this.modeSeg(act);
     act.createEl('button', { text: '◀' }).onclick = () => { this.month = prev; this.cat = ''; this.render(); };
@@ -2867,6 +2867,7 @@ class SpendView {
       const t = x.createDiv({ cls: 'rd-text sp-what' });
       shopEl(t, P, p.merchant, () => this.render(), p);
       if (p.item && p.item !== '-') t.createSpan({ cls: 'rd-muted', text: ` · ${p.item}` });
+      if (/페이머니/.test(p.method)) t.createSpan({ cls: 'rd-muted', text: ' · 💛 페이머니' });
       { const pm = payMemoOf(P, p);   // 뭘 샀는지 메모: 있으면 글, 없으면 마우스 올릴 때 📝
         const e = t.createSpan({ cls: pm ? 'sp-paymemo' : 'sp-paymemo-add', text: pm ? `📝 ${pm}` : '📝', attr: { 'aria-label': pm ? '메모 고치기' : '뭘 샀는지 메모' } });
         e.onclick = (ev) => { ev.stopPropagation(); askMemos(P, p.merchant, p, () => this.render(), 'pay'); }; }

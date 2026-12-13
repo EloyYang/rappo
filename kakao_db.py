@@ -183,22 +183,26 @@ def _phone(num: str | None) -> str:
 
 CARD_MSGS: list = []   # read_rooms 가 채움: 카톡 현대카드 방의 승인·취소 알림 (message, attachment, sentAt, logId)
 
+PAY_MSGS: list = []    # read_rooms 가 채움: 카톡 카카오페이 방의 '페이머니' 알림 (같은 모양)
 
-def _read_card(con):
-    """알림톡(브랜드) 방 중 이름에 '현대카드'가 들어간 방의 승인·취소 알림."""
+
+def _read_card(con, room: str = r"현대카드", words: tuple = ("승인", "취소")):
+    """알림톡(브랜드) 방 중 이름에 room 이 들어간 방에서 words 가 든 알림."""
     out = []
+    like = " OR ".join("message LIKE ? OR attachment LIKE ?" for _ in words)
+    vals = [f"%{w}%" for w in words for _ in (0, 1)]
     try:
         users = {r["userId"]: (r["displayName"] or r["nickName"] or "") for r in con.execute("SELECT userId, displayName, nickName FROM NTUser")}
         ids = [r["chatId"] for r in con.execute("SELECT chatId, chatName, directChatMemberUserId FROM NTChatRoom WHERE type=2")
-               if re.search(r"현대카드", (r["chatName"] or users.get(r["directChatMemberUserId"], "") or ""))]
+               if re.search(room, (r["chatName"] or users.get(r["directChatMemberUserId"], "") or ""))]
         if not ids:
             return out
         for r in con.execute(
                 f"SELECT message, attachment, sentAt, logId FROM NTChatMessage WHERE chatId IN ({','.join('?' * len(ids))})"
-                " AND (message LIKE '%승인%' OR message LIKE '%취소%' OR attachment LIKE '%승인%' OR attachment LIKE '%취소%')", ids):
+                f" AND ({like})", [*ids, *vals]):
             out.append((r["message"] or "", r["attachment"] or "", r["sentAt"], str(r["logId"])))
     except Exception as e:
-        print(f"  ! 현대카드 알림 읽기 실패: {e}", file=sys.stderr)
+        print(f"  ! 결제 알림 읽기 실패 ({room}): {e}", file=sys.stderr)
     return out
 
 
@@ -245,6 +249,7 @@ def read_rooms(plain: Path, person_only: bool = True) -> tuple[dict[str, list], 
                       "phone": phones.get(r["directChatMemberUserId"], "")}
 
     CARD_MSGS[:] = _read_card(con)
+    PAY_MSGS[:] = _read_card(con, r"카카오\s*페이", ("페이머니",))
     rooms: dict[str, list] = {}
     for r in con.execute(
         "SELECT chatId, authorId, message, sentAt FROM NTChatMessage ORDER BY sentAt ASC"):

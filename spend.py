@@ -84,7 +84,7 @@ cssclasses: [rappo-dash]
 ---
 # 💳 {month} 소비
 
-Rappo 가 현대카드 승인 문자·이용내역 파일에서 모은 내역이에요. 분류(#태그)는 고쳐도 그대로 유지돼요.
+Rappo 가 현대카드 승인 문자·이용내역 파일과 카카오페이 페이머니 결제 알림에서 모은 내역이에요. 분류(#태그)는 고쳐도 그대로 유지돼요.
 대시보드: [[소비 대시보드]]
 
 """
@@ -392,4 +392,61 @@ def from_kakao_card(root: Path, rows: list) -> int:
     n = save(root, pays) if pays else 0
     if rows:
         print(f"소비: 카톡 현대카드 알림 {len(rows)}건 → 결제 {len(pays)}건, 새로 {n}건")
+    return n
+
+
+# ---------- 카톡 카카오페이 방: 페이머니로 낸 결제 ----------
+# 「페이머니 충전 후 결제가 완료되었어요.」 = 은행에서 충전한 돈으로 낸 것이라 카드 내역에는 없다 → 따로 적는다.
+# 카카오페이에 등록한 카드로 낸 결제는 카드 내역에 이미 있으므로 넣지 않는다.
+PAY_MONEY = "카카오페이(페이머니)"
+
+
+def _pay_text(message: str, attachment: str) -> str:
+    """알림톡 본문 + 붙은 칸(제목·금액·표)을 '이름: 값' 줄로 펼친 글."""
+    out = [message or ""]
+
+    def walk(x):
+        if isinstance(x, dict):
+            d, t = x.get("D"), x.get("T")
+            if isinstance(d, str) and isinstance(t, str):
+                out.append(f"{t}: {d}" if re.search(r"\d\s*원|\d{4}[.\-/]\d", d) and not re.search(r"\d\s*원", t) else f"{d}: {t}")
+                return
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+        elif isinstance(x, str) and re.search(r"[가-힣]", x):
+            out.append(x)
+    try:
+        walk(json.loads(attachment) if attachment else {})
+    except Exception:
+        pass
+    return "\n".join(out)
+
+
+def parse_kakao_pay(message: str, attachment: str, sent: float, log_id: str) -> dict | None:
+    """카카오페이 알림 → 페이머니 결제 한 건. 페이머니로 낸 결제(와 그 취소)가 아니면 None."""
+    text = _pay_text(message, attachment)
+    paid = re.search(r"페이머니\s*충전\s*후\s*결제가?\s*완료", text)
+    undo = re.search(r"결제가?\s*취소", text) and re.search(r"페이머니", text) and not re.search(r"결제\s*수단\s*[:：][^\n]*카드", text)
+    if not paid and not undo:
+        return None
+    # 충전 금액·남은 잔액을 결제 금액으로 잘못 읽지 않게
+    body = "\n".join(l for l in text.split("\n") if not re.search(r"(충전|잔액|잔고|적립|혜택|할인)[^\n]*\d\s*원", l))
+    p = parse(body, "", sent, log_id, "카카오페이")
+    if not p:
+        return None
+    p["amount"] = abs(p["amount"]) if paid else -abs(p["amount"])
+    p.update(id="k" + hashlib.sha1(f"pay|{log_id}".encode()).hexdigest()[:11], method=PAY_MONEY, room="카카오페이 카톡", src="p")
+    return p
+
+
+def from_kakao_pay(root: Path, rows: list) -> int:
+    """소비 기록을 시작한 달부터만 (그 전 것까지 한꺼번에 들어오지 않게)."""
+    months = sorted(f.stem for f in ensure_dir(root / "소비").glob("*.md") if re.fullmatch(r"\d{4}-\d{2}", f.stem))
+    since = months[0] if months else f"{datetime.now():%Y-%m}"
+    pays = [p for p in (parse_kakao_pay(*r) for r in rows) if p and f"{p['dt']:%Y-%m}" >= since]
+    n = save(root, pays) if pays else 0
+    print(f"소비: 카카오페이 알림 {len(rows)}건 → 페이머니 결제 {len(pays)}건, 새로 {n}건")
     return n

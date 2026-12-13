@@ -1535,7 +1535,8 @@ function donut(cats, total, onPick) {
   return svg;
 }
 // ---------- 💳 소비 대시보드 (현대카드 승인 문자·이용내역 — Rappo 가 소비/YYYY-MM.md 로) ----------
-let spendMonth = '', spendCat = '';
+let spendMonth = '', spendCat = '', spendPay = '';
+const payKind = (p) => (/페이머니/.test(p.card) ? '카카오페이 페이머니' : /현대카드/.test(p.card) ? '현대카드' : p.card && p.card !== '-' ? p.card : '기타');
 const CAT_NAME = { 생활: '생활', 의료: '의료', 사치: '사치', 여가: '여가', 사교: '사교', 기타: '기타' };
 const CAT_COL = { 생활: '#5ea2ff', 의료: '#4cd387', 사치: '#b78cff', 여가: '#ffb340', 사교: '#ff7eb6', 기타: '#8a8a93', 업무: '#3fd1c7' };
 async function spendPage() {
@@ -1543,7 +1544,7 @@ async function spendPage() {
   spendMonth = d.month;
   if (d.allCats) spendCats = d.allCats;
   const [y, m] = d.month.split('-').map(Number);
-  const nav = (k) => () => { spendMonth = k; spendCat = ''; render(); };
+  const nav = (k) => () => { spendMonth = k; spendCat = ''; spendPay = ''; render(); };
   const diff = d.lastSame ? Math.round((d.total - d.lastSame) / Math.abs(d.lastSame) * 100) : null;
   const left = d.budget ? d.budget - d.total : 0;
   const kpis = h('div', { cls: 'grid g4' },
@@ -1565,9 +1566,16 @@ async function spendPage() {
       h('div', { cls: 'sp-cat-top' }, h('span', { cls: 'dot', style: `background:${CAT_COL[c] || '#8a8a93'}` }), h('span', { cls: 't' }, CAT_NAME[c] || c), h('b', {}, won(v)), h('span', { cls: 'm' }, `${Math.round(v / Math.max(1, d.cats.reduce((a, x) => a + x[1], 0)) * 100)}%`)))))) : empty('이 달 결제가 없어요'));
   const shops = card('많이 쓴 곳', d.shops.length, null, d.shops.length ? h('div', { cls: 'list' }, d.shops.map(([nm, v, n], i) => h('div', { cls: 'row' },
     h('span', { cls: 'rank' }, String(i + 1)), h('span', { cls: 't' }, nm), h('span', { cls: 'm' }, `${n}건`), h('b', {}, won(v))))) : empty('이 달 결제가 없어요'));
-  const lst = d.list.filter((p) => !spendCat || p.cat === spendCat);
+  // 무엇으로 냈는지: 현대카드 · 카카오페이 페이머니 따로
+  const pk = {};
+  for (const p of d.list) { const e = pk[payKind(p)] = pk[payKind(p)] || { v: 0, n: 0 }; e.v += p.amount; if (p.amount > 0 && !p.canceledBy) e.n++; }
+  if (spendPay && !pk[spendPay]) spendPay = '';
+  const byPay = Object.keys(pk).length > 1 ? card('결제 수단별', null, null, h('div', { cls: 'list' }, Object.entries(pk).sort((a, b) => b[1].v - a[1].v).map(([k, e]) =>
+    h('div', { cls: 'row click' + (spendPay === k ? ' on' : ''), title: '눌러서 이것만 보기', onclick: () => { spendPay = spendPay === k ? '' : k; render(); } },
+      h('span', { cls: 'dot', style: `background:${/카카오페이/.test(k) ? '#ffd400' : k === '현대카드' ? '#5ea2ff' : '#8a8a93'}` }), h('span', { cls: 't' }, k), h('span', { cls: 'm' }, `${e.n}건`), h('b', {}, won(e.v)))))) : null;
+  const lst = d.list.filter((p) => (!spendCat || p.cat === spendCat) && (!spendPay || payKind(p) === spendPay));
   const list = h('div', { cls: 'card' }, h('div', { cls: 'card-h' }, h('span', { cls: 'card-t' }, `결제 내역 ${lst.length}건`),
-      spendCat ? h('a', { cls: 'more', onclick: () => { spendCat = ''; render(); } }, `${CAT_NAME[spendCat] || spendCat} 만 보는 중 · 모두 보기`) : null),
+      spendCat || spendPay ? h('a', { cls: 'more', onclick: () => { spendCat = ''; spendPay = ''; render(); } }, `${[spendPay, CAT_NAME[spendCat] || spendCat].filter(Boolean).join(' · ')} 만 보는 중 · 모두 보기`) : null),
     h('div', { cls: 'list' }, lst.length ? lst.map((p) => h('div', { cls: 'row click' + (p.canceledBy || p.cancels ? ' canceled' : ''), title: '눌러서 분류 · 메모', onclick: (e) => spendPop(e.currentTarget, p) },
       h('span', { cls: 'm', style: 'min-width:74px' }, `${p.date.slice(5).replace('-', '/')} ${p.time}`),
       h('span', { cls: 'dot', style: `background:${CAT_COL[p.cat] || '#8a8a93'}` }),
@@ -1577,14 +1585,14 @@ async function spendPage() {
   const ymax = Math.max(1, ...d.year.map((x) => x[1]));
   const year = card(`${y}년 달마다`, null, null, h('div', { cls: 'sp-year' }, d.year.map(([k, v]) => h('div', { cls: 'sp-ycol' + (k === d.month ? ' on' : ''), title: `${k} ${won(v)}`, onclick: nav(k) },
     h('div', { cls: 'sp-yv' }, v ? `${Math.round(v / 10000)}만` : ''), h('div', { cls: 'sp-bar' }, h('i', { style: `height:${v > 0 ? Math.max(3, v / ymax * 100) : 0}%` })), h('div', { cls: 'sp-lab' }, `${Number(k.slice(5))}월`)))));
-  return [head('소비 대시보드', '현대카드 승인 문자·이용내역에서 모았어요',
+  return [head('소비 대시보드', '현대카드 승인 문자·이용내역과 카카오페이 페이머니 결제에서 모았어요',
       h('button', { cls: 'btn', onclick: nav(d.prev), 'aria-label': '이전 달' }, icon('back', 14)),
       h('span', { cls: 'sp-month' }, `${y}년 ${m}월`),
       h('button', { cls: 'btn', onclick: nav(d.next), 'aria-label': '다음 달' }, icon('arrow', 14)),
       d.isNow ? null : h('button', { cls: 'btn', onclick: nav('') }, '이번 달')),
     d.hasAny ? kpis : card(null, null, null, empty('아직 결제 내역이 없어요. 현대카드 이용내역(엑셀)을 메인 맥의 「소비/가져오기」 폴더에 넣으면 다음 정리 때 들어가요.')),
     h('div', { cls: 'grid g21 mt' }, byDay, byCat),
-    h('div', { cls: 'grid g12 mt' }, h('div', { cls: 'stack' }, shops, year), list)];
+    h('div', { cls: 'grid g12 mt' }, h('div', { cls: 'stack' }, byPay, shops, year), list)];
 }
 
 // ---------- 🖥 맥 관리 (관리자만): Mac mini 의 Rappo 앱 — 상태 · 정리하기 · 설정 · 화면 끄기 · 잠자기 막기 ----------
