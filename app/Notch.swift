@@ -523,7 +523,11 @@ final class NotchModel: ObservableObject {
     static let maxSize = CGSize(width: 740, height: 444 + 44)     // 창 크기 (메뉴 막대가 더 높은 노치 맥북까지)
     var openSize: CGSize {
         let extra = topInset - 4
-        return tab == 0 ? CGSize(width: 740, height: 424 + extra) : CGSize(width: 580, height: (kind == .event || kind == .task ? 262 : 236) + extra)
+        if tab == 0 { return CGSize(width: 740, height: 424 + extra) }
+        // 추가: 내용 높이에 맞춘다 — 아래 여백이 폴더 탭과 같게(16)
+        let rows: CGFloat = recent.isEmpty ? 0 : recent.count == 1 ? 67 : 95      // '최근 만든 것' 한 줄 · 두 줄
+        let preview: CGFloat = kind == .event || (kind == .task && taskPreview != nil) ? 27 : 0
+        return CGSize(width: 580, height: 168 + rows + preview + extra)
     }
     var holdOpen: Bool { renaming != nil || renamingPin != nil || menuOpen || (tab == 1 && !text.isEmpty) || (tab == 0 && !query.isEmpty) }
     var dir: URL? { stack.last ?? place }

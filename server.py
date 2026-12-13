@@ -560,9 +560,25 @@ def rel_of(p: Path) -> str:
     return unicodedata.normalize("NFC", p.relative_to(root()).as_posix())
 
 
+# 시놀로지 드라이브가 두 기기에서 동시에 바뀐 파일에 남기는 사본: 「이름_기기_Jan-01-0900-2026_1.md」
+COPY_RE = re.compile(r"_[^_/]+_[A-Z][a-z]{2}-\d{2}-\d{4}-\d{4}(?:_\w+)?$")
+
+
+def is_copy(p: Path) -> bool:
+    """동기화 충돌 사본인지. 옛 내용인데 이름순으로 원본 뒤에 와서 '가장 새 노트'로 보이던 것 — 화면에서는 뺀다 (파일은 그대로 둠)."""
+    return bool(COPY_RE.search(p.stem))
+
+
+def md_files(d: Path) -> list[Path]:
+    """폴더 안 노트 (충돌 사본 빼고, 이름순)."""
+    return sorted((p for p in d.glob("*.md") if not is_copy(p)), key=lambda p: unicodedata.normalize("NFC", p.name))
+
+
 def notes():
     r = root()
     for p in r.rglob("*.md"):
+        if is_copy(p):
+            continue
         rel = rel_of(p)
         if rel.split("/")[-1] in SKIP or any(part.startswith(".") for part in rel.split("/")):
             continue
@@ -768,7 +784,7 @@ def read_note(rel: str) -> dict:
     """노트 읽기: 보통은 저장 폴더 기준, 'vault:' 로 시작하면 볼트 전체 기준 (PARA 노트). 숨김·밑줄 폴더는 안 됨."""
     base = VAULT if rel.startswith("vault:") else root()
     rel = rel[6:] if rel.startswith("vault:") else rel
-    p = (base / rel).resolve()
+    p = real(base / rel).resolve()          # 디스크에 있는 이름으로 (NAS 가 한글 NFC/NFD 를 다르게 볼 때 — 안 하면 '없어요')
     if base.resolve() not in p.parents or p.suffix != ".md" or not p.exists():
         raise KeyError(rel)
     if any(part.startswith(IGNORE_TOP) for part in p.relative_to(VAULT.resolve()).parts[:-1]):
@@ -844,6 +860,8 @@ def link_names(v, alias: bool = False) -> list[str]:
 
 def vault_notes():
     for p in VAULT.rglob("*.md"):
+        if is_copy(p):
+            continue
         rel = unicodedata.normalize("NFC", p.relative_to(VAULT).as_posix())
         if rel.split("/")[0].startswith(IGNORE_TOP):
             continue
@@ -1191,7 +1209,7 @@ def contacts_all(kind: str) -> dict:
     if kind == "rooms":
         kdir, out = vp("카톡"), []
         for d in (kdir.iterdir() if kdir.exists() else []):
-            ms = sorted(d.glob("*.md")) if d.is_dir() else []
+            ms = md_files(d) if d.is_dir() else []
             if ms:
                 out.append({"room": unicodedata.normalize("NFC", d.name), "months": len(ms), "last": note_info(ms[-1])["when"], "path": rel_of(ms[-1])})
         out.sort(key=lambda r: r["last"], reverse=True)
@@ -1218,7 +1236,7 @@ def contacts() -> dict:
     rooms = []
     for d in (kdir.iterdir() if kdir.exists() else []):
         if d.is_dir():
-            ms = sorted(d.glob("*.md"))
+            ms = md_files(d)
             if ms:
                 rooms.append({"room": unicodedata.normalize("NFC", d.name), "months": len(ms), "last": note_info(ms[-1])["when"]})
     rooms.sort(key=lambda r: r["last"], reverse=True)
@@ -1237,9 +1255,9 @@ def contacts() -> dict:
         recent_calls.append(info)
     for r in rooms[:40]:
         d0 = kdir / r["room"]
-        ms = sorted(d0.glob("*.md")) if d0.exists() else []
+        ms = md_files(d0) if d0.exists() else []
         if not ms:
-            ms = sorted(x for x in kdir.iterdir() if x.is_dir() and unicodedata.normalize("NFC", x.name) == r["room"] for x in x.glob("*.md"))
+            ms = sorted(x for x in kdir.iterdir() if x.is_dir() and unicodedata.normalize("NFC", x.name) == r["room"] for x in md_files(x))
         r["path"] = rel_of(ms[-1]) if ms else ""
         r["summary"] = conv_gist(ms[-1], "kakao") if ms else ""
     return {"contacts": out, "rooms": rooms[:40], "calls": recent_calls,

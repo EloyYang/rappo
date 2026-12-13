@@ -458,10 +458,29 @@ function openEditor(n, back) {
   });
   const isPara = n.vault && ['note', 'project', 'area', 'resource'].includes(n.fm.type);
   const it = { path: n.vpath, end: n.fm.end, projects: n.fm.project, areas: n.fm.area, with: n.fm.with || [], status: n.fm.status };
-  const stSel = isPara ? h('select', { cls: 'st-sel', onchange: async (e) => { await flush(); await api('/api/note/props', { method: 'POST', body: { path: 'vault:' + n.vpath, status: e.target.value } }); toast(`상태 → ${e.target.value}`); const m2 = await api('/api/note?path=' + encodeURIComponent('vault:' + n.vpath)); base = m2.hash; } },
+  // 상태 바꾸기: 바로 저장하고, 못 바꾸면 알리고 원래대로. 바꾸는 동안 본문 저장은 잠깐 기다린다
+  const setStatus = async (sel) => {
+    const v = sel.value, key = 'vault:' + n.vpath;
+    await flush();
+    while (saving) await new Promise((r) => setTimeout(r, 50));
+    saving = true;
+    try {
+      await api('/api/note/props', { method: 'POST', body: { path: key, status: v } });
+      n.fm.status = v; it.status = v;
+      toast(`상태 → ${v}`);
+      base = (await rawApi('/api/note?path=' + encodeURIComponent(key))).hash;
+      noteMemo.set(key, { ...n, hash: base, body: blocksMd(blocks) });
+    } catch (x) {
+      sel.value = n.fm.status;
+      toast('상태를 바꾸지 못했어요 — ' + (x instanceof TypeError ? '메인 맥에 연결되지 않아요' : x.message), 4000);
+    }
+    saving = false;
+    if (pending && !closed) { pending = false; save(); }
+  };
+  const stSel = isPara ? h('select', { cls: 'st-sel', onchange: (e) => setStatus(e.target) },
     (n.fm.type === 'project' ? ['시작 안 함', '진행 중', '완료', '중단'] : ['메모용', '시작 전', '진행 중', '완료', '중단']).map((o) => h('option', { value: o, selected: o === n.fm.status }, o))) : null;
   const leave = async (fn) => { await flush(); fn(); };
-  cache.curNote = 'vault:' + n.vpath;
+  drawSeq++; cache.curNote = 'vault:' + n.vpath; cache.curMail = '';
   $root.replaceChildren(shell([
     h('div', { cls: 'head ed-head' }, h('div', {}, h('h1', {}, n.title), h('div', { cls: 'sub' }, n.vpath)),
       h('div', { cls: 'acts' }, status,
@@ -473,7 +492,7 @@ function openEditor(n, back) {
                 cache.favs = null; toast('휴지통으로 옮겼어요'); page = back === 'note' ? 'home' : back; render(); } catch (x) { toast(x.message); }
             } }, '지우기')]);
         } }, icon('trash', 14)),
-        h('button', { cls: 'btn', onclick: () => leave(() => { page = back; render(); }) }, icon('back', 14), '돌아가기'))),
+        h('button', { cls: 'btn', onclick: () => leave(() => navBack(back)) }, icon('back', 14), '돌아가기'))),
     isPara ? h('div', { cls: 'ed-props' }, stSel, propChips(it, n.fm.type === 'project' ? 'project' : 'note',
       async (set) => { await flush(); await api('/api/note/props', { method: 'POST', body: { path: 'vault:' + n.vpath, set } }); },
       () => openNote('vault:' + n.vpath))) : null,
@@ -481,6 +500,7 @@ function openEditor(n, back) {
     h('div', { cls: 'card ed-card' }, root),
     h('div', { cls: 'ed-help m' }, "'/' 블록 넣기 · # 제목 · - 목록 · [] 할 일 · > 인용 · ``` 코드 · --- 구분선 · ⌘B 굵게 · ⌘I 기울임 · ⌘E 코드 · ⌘K 링크 · 표는 노션·엑셀에서 복사해 붙여 넣어도 돼요")]));
   window.scrollTo(0, 0);
+  navMark();
   if (!big) setTimeout(() => {
     // 새로 만든 노트: 끝에 빈 줄을 하나 두고 거기서 바로 쓰기
     if (cache.focusEnd) {

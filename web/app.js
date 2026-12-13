@@ -252,6 +252,7 @@ function shell(content) {
 
 // ---------- 로그인 (NAS 처럼 아이디 · 비밀번호) ----------
 function login() {
+  navEls.clear();
   const setup = me.setup;
   const err = h('div', { cls: 'err' });
   const id = h('input', { placeholder: '아이디', autocomplete: 'username', autocapitalize: 'off', 'aria-label': '아이디' });
@@ -636,6 +637,39 @@ function spendPop(anchor, r, after) {
   setTimeout(() => document.addEventListener('mousedown', off, true), 0);
 }
 const shopName = (r) => (r.shopMemo ? `${r.merchant}(${r.shopMemo})` : r.merchant) || '결제';
+
+// ---------- 고르는 상자: 안드로이드 앱에서는 라포가 직접 그린 목록으로 ----------
+// 펼친 폰 같은 넓은 화면의 WebView 는 기본 목록에서 눌러도 고른 값이 화면에 전해지지 않는다 (상태를 바꿔도 그대로)
+/** 누른 곳이 고르는 상자(또는 그 이름표)면 그 상자 */
+function selectOf(el) {
+  const s = el.closest && (el.closest('select') || (el.closest('label') || {}).control);
+  return s && s.tagName === 'SELECT' && !s.disabled && !s.multiple ? s : null;
+}
+function selectMenu(sel) {
+  document.querySelector('.pop.selm')?.remove();
+  const close = () => { pop.remove(); window.removeEventListener('resize', place); window.removeEventListener('mousedown', outside, true); document.removeEventListener('keydown', esc, true); };
+  const outside = (e) => { if (pop.contains(e.target)) e.stopPropagation(); else { if (selectOf(e.target) === sel) e.stopPropagation(); e.preventDefault(); close(); } };
+  const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  const pick = (o) => { close(); if (o.value === sel.value) return; sel.value = o.value; sel.dispatchEvent(new Event('input', { bubbles: true })); sel.dispatchEvent(new Event('change', { bubbles: true })); };
+  const pop = h('div', { cls: 'pop selm', role: 'listbox', onclick: (e) => e.stopPropagation() }, [...sel.options].map((o) =>
+    h('button', { type: 'button', role: 'option', cls: 'selm-it' + (o.selected ? ' on' : ''), 'aria-selected': String(o.selected), onclick: () => pick(o) }, h('span', {}, o.textContent), o.selected ? icon('check', 14) : null)));
+  pop.closePop = close;
+  const place = () => {                                   // 키보드가 내려가며 창이 움직여도 상자에 붙어 있게
+    const r = sel.getBoundingClientRect();
+    pop.style.minWidth = Math.max(150, r.width) + 'px';
+    pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)) + 'px';
+    pop.style.top = (r.bottom + 6 + pop.offsetHeight > window.innerHeight ? Math.max(8, r.top - pop.offsetHeight - 6) : r.bottom + 6) + 'px';
+  };
+  document.activeElement?.blur?.();                       // 글 쓰던 칸의 키보드는 내린다
+  document.body.append(pop);
+  place();
+  window.addEventListener('resize', place);
+  setTimeout(() => { if (pop.isConnected) { window.addEventListener('mousedown', outside, true); document.addEventListener('keydown', esc, true); } }, 0);
+}
+if (IN_APP) {
+  document.addEventListener('mousedown', (e) => { const sel = selectOf(e.target); if (sel) { e.preventDefault(); selectMenu(sel); } });
+  document.addEventListener('click', (e) => { if (selectOf(e.target)) e.preventDefault(); }, true);      // 이름표를 눌러 기본 목록이 열리는 것도 막기
+}
 
 // ---------- 창 (폼) ----------
 function formModal(title, body, buttons, headActs) {
@@ -1098,20 +1132,23 @@ function mailRow(m, todo) {
     m.due ? dday(m.due) : h('span', { cls: 'm' }, ago(m.when) || String(m.when || '').slice(5, 10)), todo ? addTask : null);
 }
 async function openMail(id) {
-  const m = await api('/api/mailone?id=' + encodeURIComponent(id));
+  const m = await noteWait(() => api('/api/mailone?id=' + encodeURIComponent(id)));
+  if (!m) return;
   const back = page;
+  drawSeq++; cache.curNote = ''; cache.curMail = id;
   const toTask = async () => { await api('/api/tasks', { method: 'POST', body: { text: m.task || m.subject, due: m.due || '', who: m.name || '', ctx: `메일: ${m.subject}`.slice(0, 120) } }); toast('할 일로 옮겼어요'); };
   const openApp = m.link ? h('a', { cls: 'btn', href: m.link, title: '메일 앱에서 이 메일 열기 (같은 계정이 있는 맥·아이폰)' }, icon('external', 14), '메일 앱에서 열기') : null;
   const sumBody = h('div', { cls: 'summary' }, h('div', { cls: 'bubble pending' }, '로컬 AI 가 요약하는 중…'));
   const body = h('div', { cls: 'note mailbody' }, h('div', { cls: 'bubble pending' }, '본문 불러오는 중…'));
   $root.replaceChildren(shell([
-    head(m.subject || '(제목 없음)', `${m.name} · ${m.when}`, h('button', { cls: 'btn', onclick: () => { page = back; render(); } }, icon('back', 14), '돌아가기'),
+    head(m.subject || '(제목 없음)', `${m.name} · ${m.when}`, h('button', { cls: 'btn', onclick: () => navBack(back) }, icon('back', 14), '돌아가기'),
       h('button', { cls: 'btn', onclick: () => openPerson(m.name) }, icon('user', 14), m.name), openApp,
       h('button', { cls: 'btn pri', onclick: toTask }, icon('plus', 14), '할 일로')),
     h('div', { cls: 'props', style: 'margin:0 0 10px' }, m.why ? h('span', { cls: 'pill violet' }, m.why) : null, m.replied ? h('span', { cls: 'pill green' }, '답장함') : null, m.bulk ? h('span', { cls: 'pill' }, '광고·알림') : null),
     h('div', { cls: 'card ai-sum' }, h('div', { cls: 'card-h' }, h('span', { cls: 'ic c-accent' }, icon('spark', 12)), h('span', { cls: 'card-t' }, 'AI 요약')), sumBody),
     h('div', { cls: 'card mt' }, h('div', { cls: 'card-h' }, h('span', { cls: 'card-t' }, '메일 내용')), body)]));
   window.scrollTo(0, 0);
+  navMark();
   api('/api/mailbody?id=' + encodeURIComponent(id)).then((b) => {
     if (b.ok) body.replaceChildren(...b.body.split('\n').map((l) => (l.trim() ? h('p', {}, l) : h('div', { style: 'height:8px' }))), b.partial ? h('p', { cls: 'm' }, '메일 앱이 정리해 둔 내용이에요. 전체는 메일 앱에서 볼 수 있어요.') : null);
     else body.replaceChildren(h('p', {}, plain(m.snippet) || '(내용 없음)'), h('div', { cls: 'fallback' }, h('span', { cls: 'm' }, `메일 앞부분만 보여요. ${b.why || ''}`), openApp ? openApp.cloneNode(true) : null));
@@ -1154,6 +1191,23 @@ function md(text) {
   }
   return box;
 }
+let noteSeq = 0;
+/** 노트를 여는 동안: 늦으면 '여는 중'을 알리고, 못 열면 왜인지 알린다. 그새 다른 것을 눌렀으면 null */
+async function noteWait(job) {
+  const seq = ++noteSeq, from = page;
+  let told = false;
+  const t = setTimeout(() => { if (seq === noteSeq) { told = true; toast('노트 여는 중…', 30000); } }, 250);
+  try {
+    const r = await job();
+    return seq === noteSeq && page === from ? r : null;
+  } catch (x) {
+    if (seq === noteSeq && x.message !== 'login') { told = false; toast('노트를 열지 못했어요 — ' + (x.message === '없어요' ? '메인 맥에서 찾을 수 없어요' : x instanceof TypeError ? '메인 맥에 연결되지 않아요' : x.message), 4000); }
+    return null;
+  } finally {
+    clearTimeout(t);
+    if (told && seq === noteSeq) document.querySelectorAll('.toast').forEach((e) => e.remove());
+  }
+}
 async function openNote(path) {
   if (String(path).startsWith('mail:')) return openMail(path.slice(5));
   noteKey = null;
@@ -1161,11 +1215,13 @@ async function openNote(path) {
   const url = '/api/note?path=' + encodeURIComponent(path);
   const old = noteMemo.get(path);
   if (!old) {
-    const n = await rawApi(url);
+    const n = await noteWait(() => rawApi(url));
+    if (!n) return;
     noteMemo.set(path, n);
     return openEditor(n, back);
   }
   // 열어 봤던 노트: 기억한 내용으로 바로 열고, 새 내용이 다르면 (아직 손대지 않았을 때) 바꿔 연다
+  noteSeq++;
   openEditor(old, back);
   const n = await rawApi(url).catch(() => null);
   if (!n) return;
@@ -1177,11 +1233,8 @@ document.addEventListener('keydown', (e) => { if (noteKey && !e.metaKey && !e.ct
 
 // 노트 고치기: 본문 + 속성 → 메인 맥 파일에 저장 (그사이 옵시디언에서 바뀌었으면 덮어쓰지 않음)
 async function openTaskNote(t) {
-  try {
-    const r = await api(`/api/tasks/${t.key}/note`, { method: 'POST', body: {} });
-    const n = await api('/api/note?path=' + encodeURIComponent(r.path));
-    openEditor(n, page);
-  } catch (x) { toast(x.message); }
+  const r = await noteWait(() => api(`/api/tasks/${t.key}/note`, { method: 'POST', body: {} }));
+  if (r) return openNote(r.path);
 }
 async function editNote(n, back) {
   noteKey = null;
@@ -1252,6 +1305,7 @@ function toggleAI(open) {
   document.querySelector('.shell')?.classList.toggle('ai-open', aiOpen);
   document.querySelector('.ai-toggle')?.classList.toggle('on', aiOpen);
   if (aiOpen) setTimeout(() => aiInput?.focus(), 160);
+  navAI = aiOpen; navLayer();
 }
 async function askAI(text) {
   text = String(text || '').trim();
@@ -1604,7 +1658,11 @@ async function macPage() {
   return [top, h('div', { cls: 'grid g2 mac-grid' }, h('div', { cls: 'stack' }, stateCard, actCard), setCard), h('div', { cls: 'mt' }), logCard];
 }
 const PAGES = { mac: macPage, spend: spendPage, home: homePage, tasks: tasksPage, calendar: calendarPage, para: paraPage, people: peoplePage, person: personPage, search: searchPage, account: accountPage };
-async function render() {
+let drawSeq = 0;
+/** quiet === true: 이미 보이는 화면을 새 내용으로만 (쓰는 중이면 다음 차례로 · 그사이 움직인 자리 그대로) */
+async function render(quiet) {
+  quiet = quiet === true;
+  const seq = ++drawSeq;
   if (!$root.querySelector('.shell')) $root.replaceChildren(shell([h('div', { cls: 'skel' }, '불러오는 중…')]));
   try {
     if (!cache.host) {
@@ -1613,10 +1671,22 @@ async function render() {
       cache.badges = { home: d.tasks.open || '', people: d.mailCount || '' };
     }
     if (!cache.favs) cache.favs = (await api('/api/favorites').catch(() => ({ items: [] }))).items;
-    cache.curNote = '';
+    if (seq !== drawSeq) return;
+    cache.curNote = ''; cache.curMail = '';
     const content = await PAGES[page]();
+    if (seq !== drawSeq) return;
+    if (quiet) {
+      const a = document.activeElement;
+      if (navTop() || document.querySelector('.suggest:not(:empty)') || (a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable))) { liveAgain = true; return; }
+    }
+    const y = quiet ? navY() : null;
     $root.replaceChildren(shell(content));
-  } catch (e) { if (e.message !== 'login') $root.replaceChildren(shell([empty(`불러오지 못했어요: ${e.message}`)])); }
+    if (y) navScroll(y);
+  } catch (e) {
+    if (e.message === 'login' || seq !== drawSeq || quiet) return;
+    $root.replaceChildren(shell([empty(`불러오지 못했어요: ${e.message}`)]));
+  }
+  navMark();
 }
 // ---------- 바로 반영: 30초마다 메인 맥의 데이터가 바뀌었는지 보고, 바뀌었으면 지금 화면을 다시 그린다 ----------
 // 노트 편집 중이거나 창·작은 창이 열려 있거나 글자를 치는 중이면 다음 차례로 미룸. 스크롤 위치는 그대로.
@@ -1638,7 +1708,7 @@ async function liveTick() {
 let liveAgain = false;
 function busyNow() {
   const a = document.activeElement;
-  return !!(cache.curNote || !LIVE_PAGES.has(page) || document.querySelector('.pal-bg, .pop, .suggest:not(:empty)')
+  return !!(cache.curNote || cache.curMail || !LIVE_PAGES.has(page) || document.querySelector('.pal-bg, .pop, .suggest:not(:empty)')
     || (a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)));
 }
 async function keepScroll(fn) {
@@ -1656,6 +1726,94 @@ function prefRedraw() {
   keepScroll(render);
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') liveTick(); });
+
+// ---------- 뒤로 가기: 화면 · 노트 · 메일을 옮길 때마다 기록을 남겨, 폰의 뒤로 가기로 바로 앞 화면에 (보던 자리 그대로) ----------
+// 창(새 할 일 · 속성 · 검색 · 폰의 AI 패널)이 떠 있으면 뒤로 = 그 창만 닫기. 맨 처음 화면에서 뒤로 = 앱 나가기.
+// history.state.nav = { i 깊이, key 화면, prev 바로 앞 화면, page · person · note · mail 다시 열 것, y 보던 자리, layer 창 }
+try { history.scrollRestoration = 'manual'; } catch (e) { /* */ }
+let navCur = null, navBusy = 0, navTodo = false, navAI = false, navTimer = null;
+const navKey = () => (cache.curNote ? 'n:' + cache.curNote : cache.curMail ? 'm:' + cache.curMail : 'p:' + page + (page === 'person' ? ':' + cache.person : ''));
+const navY = () => { const m = document.querySelector('.main'); return [document.scrollingElement.scrollTop, m ? m.scrollTop : 0]; };
+const navScroll = (y) => { document.scrollingElement.scrollTop = y[0]; const m = document.querySelector('.main'); if (m) m.scrollTop = y[1]; };
+const navEls = new Map();      // 그려 둔 화면: 뒤로 가면 기다리지 않고 바로 보여 준다 (새 내용은 뒤이어)
+const navTop = () => { const l = document.querySelectorAll('body > .pal-bg, body > .pop:not(.slash)'); return l[l.length - 1] || (navAI && aiOpen && matchMedia('(max-width: 820px)').matches ? 'ai' : null); };
+function navPut(st, push) {
+  if (push && navCur) history.replaceState({ nav: navCur }, '');      // 떠나는 화면의 보던 자리
+  navCur = st; history[push ? 'pushState' : 'replaceState']({ nav: st }, '');
+}
+/** 기록만 n 칸 되돌린다 (화면은 이미 그려져 있음) */
+function navDrop(n) { navBusy = n; history.go(-n); setTimeout(() => { if (navBusy) { navBusy = 0; navFlush(); } }, 800); }
+function navFlush() { if (navTodo) { navTodo = false; navMark(); } navLayer(); }
+/** 화면을 그린 뒤마다: 다른 화면이 됐으면 기록을 남긴다 */
+function navMark() {
+  if (!cache.curNote && !cache.curMail) {
+    navEls.delete(navKey()); navEls.set(navKey(), $root.firstElementChild);
+    if (navEls.size > 6) navEls.delete(navEls.keys().next().value);
+  }
+  if (navBusy) { navTodo = true; return; }
+  const key = navKey(), st = { i: 0, key, prev: null, page, person: cache.person, note: cache.curNote, mail: cache.curMail, y: [0, 0] };
+  if (!navCur) return navPut({ ...st, i: history.state && history.state.nav ? history.state.nav.i : 0 }, false);
+  if (!history.state || !history.state.nav) return key === navCur.key ? navDrop(1) : navPut({ ...st, i: navCur.i + 1, prev: navCur.key }, false);   // 위젯이 #view=… 로 연 화면
+  if (key === navCur.key) return;
+  if (navCur.layer) {                                                     // 창에서 바로 다른 화면으로: 창이 쓰던 칸을 그 화면이 쓴다
+    if (navTop()) return;
+    clearTimeout(navTimer); navTimer = null;
+    if (key === navCur.prev) return navDrop(2);
+    return navPut({ ...st, i: navCur.i, prev: navCur.key }, false);
+  }
+  if (key === navCur.prev && navCur.i > 0) return navDrop(1);             // 바로 앞 화면으로 돌아온 것
+  navPut({ ...st, i: navCur.i + 1, prev: navCur.key }, true);
+}
+/** 창이 열리고 닫힐 때 */
+function navLayer() {
+  if (!navCur || navBusy) return;
+  const on = !!navTop();
+  if (on) { clearTimeout(navTimer); navTimer = null; }
+  if (on && !navCur.layer) navPut({ ...navCur, i: navCur.i + 1, layer: true }, true);
+  else if (!on && navCur.layer && !navTimer) navTimer = setTimeout(() => { navTimer = null; if (navCur.layer && !navTop() && !navBusy) navDrop(1); }, 80);
+}
+new MutationObserver(navLayer).observe(document.body, { childList: true });
+for (const ev of ['scroll', 'pointerdown', 'click']) document.addEventListener(ev, () => { if (navCur && !navBusy) navCur.y = navY(); }, true);   // 보던 자리
+/** 화면 안의 '돌아가기' 단추 */
+function navBack(back) {
+  if (navCur && navCur.i > 0 && !navCur.layer && !navBusy) return history.back();
+  page = back; navCur = null; render();
+}
+window.addEventListener('popstate', async (e) => {
+  const st = e.state && e.state.nav;
+  if (!st || !me.ok) return;
+  const from = navCur;
+  navCur = st;
+  if (navBusy) { navBusy = 0; return navFlush(); }
+  if (from && from.layer) {                                              // 창만 닫기
+    const top = navTop();
+    if (top === 'ai') toggleAI(false);
+    else if (top && top.classList.contains('pal-bg')) top.click();
+    else if (top && top.closePop) top.closePop();
+    else if (top) { document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); if (top.isConnected) top.remove(); }
+    if (from.key === st.key) return navLayer();
+  }
+  if (st.layer && !navTop()) { navCur = { ...navCur, layer: false }; }   // '앞으로'로 닫힌 창에 온 것
+  noteSeq++; noteKey = null;
+  document.querySelectorAll('body > .pal-bg, body > .pop').forEach((x) => x.remove());
+  if (edFlush) await edFlush();
+  if (navCur.key !== st.key) return;
+  const y = st.y || [0, 0];
+  page = st.page; cache.person = st.person;
+  if (st.note) { await openNote(st.note); if (navCur.key === st.key && cache.curNote !== st.note) await render(); }
+  else if (st.mail) { await openMail(st.mail); if (navCur.key === st.key && cache.curMail !== st.mail) await render(); }
+  else {
+    const old = navEls.get(st.key);
+    if (old && !old.isConnected) {
+      cache.curNote = ''; cache.curMail = '';
+      old.append(aiPanel()); old.classList.toggle('ai-open', aiOpen); old.querySelector('.ai-toggle')?.classList.toggle('on', aiOpen);
+      $root.replaceChildren(old); navScroll(y);
+      return render(true);
+    }
+    await render();
+  }
+  if (navCur.key === st.key) navScroll(y);
+});
 
 // 주소에 #note=… 가 있으면 그 노트를 바로 편집기로 (새 창에서 쓰기 · 노트 링크 공유)
 function noteFromHash() {

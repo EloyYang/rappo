@@ -691,3 +691,10 @@ table.db tr.click:hover td { background: var(--hover); }
 .login .keep .m { color: var(--mu); font-size: 12px; }
 
 .saving { opacity: .75; transition: opacity .2s; }
+
+/* 고르는 상자 목록 (안드로이드 앱) */
+.pop.selm { width: auto; gap: 0; padding: 5px; max-height: 60vh; overflow: auto; }
+.selm-it { display: flex; align-items: center; justify-content: space-between; gap: 14px; width: 100%; min-height: 42px; padding: 0 12px; border: 0; border-radius: 8px; background: none; color: var(--tx); font: inherit; font-size: 14px; text-align: left; }
+.selm-it:active { background: var(--soft); }
+.selm-it.on { background: var(--soft); font-weight: 650; }
+.ed-help { white-space: normal; }
