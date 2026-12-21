@@ -56,6 +56,7 @@ public class MainActivity extends Activity {
     static final String KEY_URL = "server";    // 넣어 둔 주소 중 첫 번째 (예전 버전과 같이 씀)
     static final String KEY_URLS = "servers";  // 넣어 둔 주소 목록 (줄바꿈으로 구분, 최대 MAX_URLS)
     static final int MAX_URLS = 4;
+    static final String KEY_WAKE = "wake_nas"; // 잠든 메인 맥을 깨워 줄 NAS 주소들 (쉼표로) — 메인 맥이 /api/wake 로 알려 줌
     static final String KEY_HOME = "home";     // 서버가 알려 준 집 와이파이 주소 — 같은 망이면 이것부터 (VPN 없이)
     static final int DEFAULT_PORT = 8790;
     static final int BG = Color.rgb(11, 11, 16), FG = Color.rgb(236, 236, 241), MUTED = Color.rgb(150, 150, 165),
@@ -495,6 +496,7 @@ public class MainActivity extends Activity {
                 if (my != tries || isFinishing()) return;
                 if (waitView != null) { root.removeView(waitView); waitView = null; }
                 if (home != null && !home.isEmpty()) prefs().edit().putString(KEY_HOME, home).apply();
+                if (pick != null) learnWake(pick);
                 if (pick == null) {
                     if (Offline.ready(this)) { openOffline(keep); return; }
                     if (!list.isEmpty()) server = list.get(list.size() - 1);
@@ -574,7 +576,7 @@ public class MainActivity extends Activity {
             s.setSupportMultipleWindows(false);
             s.setJavaScriptCanOpenWindowsAutomatically(false);
             s.setMediaPlaybackRequiresUserGesture(true);
-            s.setUserAgentString(s.getUserAgentString() + " RappoAndroid/0.13");
+            s.setUserAgentString(s.getUserAgentString() + " RappoAndroid/0.19");
             CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
             cm.setAcceptThirdPartyCookies(web, false);
@@ -586,6 +588,9 @@ public class MainActivity extends Activity {
                     if (sameOrigin(u)) return false;
                     String sc = u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT);
                     if (sc.equals("rappo") && "settings".equals(u.getHost())) { showSetup(null); return true; }   // 웹 위 톱니 → 앱 설정
+                    if (sc.equals("rappo") && "unlock".equals(u.getHost())) { startActivity(new Intent(MainActivity.this, UnlockActivity.class)); return true; }   // 맥 관리 › 잠금 풀기 (지문)
+                    if (sc.equals("rappo") && "wake".equals(u.getHost())) { wakeFromApp(null); return true; }      // 오프라인 › 맥 깨우기: 누르는 즉시 지문
+                    if (sc.equals("rappo") && "woke".equals(u.getHost())) { waitForMain(24); unlockAfterWake(); return true; }      // 오프라인에서 맥 깨우기를 보냈다 → 곧 돌아가기
                     if (sc.equals("http") || sc.equals("https") || sc.equals("mailto") || sc.equals("tel")) {
                         try { startActivity(new Intent(Intent.ACTION_VIEW, u).addCategory(Intent.CATEGORY_BROWSABLE)); }
                         catch (ActivityNotFoundException ignored) { }
@@ -630,6 +635,82 @@ public class MainActivity extends Activity {
         else pendingHash = h;
     }
 
+    /** 메인 맥에 닿으면: 깨워 줄 NAS 주소를 물어 기억해 둔다 (관리자로 로그인했을 때만 알려 줌) */
+    void learnWake(String base) {
+        new Thread(() -> {
+            try {
+                org.json.JSONArray a = Net.get(this, base, "/api/wake").optJSONArray("nas");
+                if (a == null) return;
+                List<String> l = new ArrayList<>();
+                for (int i = 0; i < a.length() && i < 4; i++) {
+                    String u = a.optString(i, "");
+                    if (u.matches("http://[0-9.]{7,15}:[0-9]{2,5}")) l.add(u);
+                }
+                if (!l.isEmpty()) prefs().edit().putString(KEY_WAKE, String.join(",", l)).apply();
+            } catch (Exception ignored) { }          // 예전 서버 · 로그인 전 · 관리자 아님 — 그냥 둔다
+        }).start();
+    }
+
+    static List<String> wakeList(Context c) {
+        List<String> l = new ArrayList<>();
+        for (String u : c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_WAKE, "").split(","))
+            if (u.matches("http://[0-9.]{7,15}:[0-9]{2,5}")) l.add(u);
+        return l;
+    }
+
+    /** NAS 에 '맥 깨우기'를 부탁한다 (먼저 답한 곳). 화면 스레드에서 부르지 말 것. 결과 글을 돌려준다. */
+    static String wakeNow(Context c) {
+        for (String u : wakeList(c)) {
+            HttpURLConnection h = null;
+            try {
+                h = (HttpURLConnection) new URL(u + "/wake").openConnection();
+                h.setConnectTimeout(3000);
+                h.setReadTimeout(5000);
+                h.setRequestMethod("POST");
+                h.setRequestProperty("X-Rappo", "1");
+                h.setRequestProperty("Content-Type", "application/json");
+                h.setDoOutput(true);
+                h.getOutputStream().write("{}".getBytes());
+                if (h.getResponseCode() == 200) return null;
+            } catch (Exception ignored) {
+            } finally {
+                if (h != null) h.disconnect();
+            }
+        }
+        return "NAS 에 닿지 않았어요 — 폰의 Tailscale 이 켜져 있는지 봐 주세요";
+    }
+
+    /** 깨우기 신호를 보낸 뒤: 맥이 서버를 다시 켤 때까지 5초마다 찾아본다 (최대 2분) */
+    /** 잠금 풀기를 등록한 폰이면, 깨운 다음 지문을 물어 잠금까지 푼다 */
+    void unlockAfterWake() { if (!isFinishing() && Widgets.unlockReady(this)) startActivity(new Intent(this, UnlockActivity.class)); }
+
+    /** 맥 깨우기. 등록한 폰이면 지문 창을 바로 띄우고(깨우기 신호도 거기서 보낸다), 아니면 신호만. fail: 못 보냈을 때 할 일 */
+    void wakeFromApp(java.util.function.Consumer<String> fail) {
+        if (Widgets.unlockReady(this)) { unlockAfterWake(); waitForMain(48); return; }
+        new Thread(() -> {
+            String err = wakeNow(this);
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                if (err == null) { waitForMain(48); if (fail == null) android.widget.Toast.makeText(this, "맥을 깨우는 중이에요 (30초쯤 걸려요)", android.widget.Toast.LENGTH_LONG).show(); }
+                else if (fail != null) fail.accept(err);
+                else android.widget.Toast.makeText(this, err, android.widget.Toast.LENGTH_LONG).show();
+            });
+        }).start();
+    }
+
+    void waitForMain(int left) {
+        if (left <= 0 || isFinishing()) return;
+        final List<String> list = candidates();
+        new Thread(() -> {
+            String[] w = probeAny(this, list);
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                if (w != null) { pinned = false; connect(null); }
+                else ui.postDelayed(() -> waitForMain(left - 1), 5_000);
+            });
+        }).start();
+    }
+
     void showError(String title, String detail) {
         if (errorView != null) root.removeView(errorView);
         LinearLayout box = new LinearLayout(this);
@@ -658,6 +739,22 @@ public class MainActivity extends Activity {
         change.setOnClickListener(v -> showSetup(null));
         LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
         box.addView(retry, bp);
+        if (!wakeList(this).isEmpty()) {
+            Button wake = new Button(this);
+            wake.setText("⏰ 메인 맥 깨우기");
+            wake.setAllCaps(false);
+            wake.setTextColor(FG);
+            wake.setBackground(round(FIELD, LINE, 10));
+            wake.setOnClickListener(v -> {
+                wake.setEnabled(false);
+                wake.setText("깨우는 중… (30초쯤 걸려요)");
+                ui.postDelayed(() -> { wake.setEnabled(true); wake.setText("⏰ 메인 맥 깨우기"); }, 30_000);
+                wakeFromApp(err -> { wake.setEnabled(true); wake.setText("⏰ 메인 맥 깨우기"); t.setText(err); });
+            });
+            LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+            wp.topMargin = dp(10);
+            box.addView(wake, wp);
+        }
         LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
         cp.topMargin = dp(10);
         box.addView(change, cp);

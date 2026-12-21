@@ -285,6 +285,8 @@ input[type=checkbox]:checked::after { content: "✓"; color: #fff; font-size: 11
 .ai-toggle.on { border-color: var(--ac); background: var(--ac-soft); color: var(--tx); }
 .offline-tag { display: inline-flex; align-items: center; gap: 5px; padding: 4px 6px; border: 0; background: none; color: var(--mu); font-size: 11px; white-space: nowrap; }
 .app-set { color: var(--mu); }
+.wake-tag { color: var(--tx); border: 1px solid var(--line2); border-radius: 8px; padding: 4px 8px; }
+.wake-tag:disabled { opacity: .5; }
 .offline-tag .dot { width: 6px; height: 6px; border-radius: 50%; background: #c9853a; }
 .sync-tag { align-self: center; padding: 4px 6px; color: var(--mu); font-size: 11px; white-space: nowrap; opacity: .8; }
 

@@ -79,7 +79,8 @@ public final class Offline {
     static boolean start(Context c) {
         if (alive()) return true;
         Intent i = new Intent(c, PyService.class).putExtra("key", key(c)).putExtra("vault", vault(c))
-                .putExtra("user", p(c).getString("offline_user", ""));
+                .putExtra("user", p(c).getString("offline_user", ""))
+                .putExtra("wake", String.join(",", MainActivity.wakeList(c)));
         try { c.startService(i); } catch (Exception e) { return false; }
         long until = System.currentTimeMillis() + 90_000;
         while (System.currentTimeMillis() < until) {

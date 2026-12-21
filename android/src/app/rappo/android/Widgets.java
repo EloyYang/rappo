@@ -32,7 +32,10 @@ public final class Widgets {
     static final String ACT_REFRESH = "app.rappo.android.widget.REFRESH";
     static final String ACT_DONE = "app.rappo.android.widget.DONE";
     static final String ACT_MAC = "app.rappo.android.widget.MAC";
+    static final String ACT_CHECK = "app.rappo.android.widget.CHECK";       // 정리 위젯 오른쪽 위 ↻: 상태만 새로 (정리·깨우기는 안 함)
     static final String ACT_RETRY = "app.rappo.android.widget.RETRY";
+    static final String ACT_ARM = "app.rappo.android.widget.ARM";      // 잠자기를 한 번 누름: 5초 동안 한 번 더 누르면 '잠자기'로
+    static final String ACT_WAKE = "app.rappo.android.widget.WAKE";    // 잠든 메인 맥을 NAS 로 깨우기
     static final String WPREFS = "rappo-widgets";
 
     public static class Quick extends Base { String kind() { return "quick"; } }
@@ -44,6 +47,12 @@ public final class Widgets {
     static final Class<?>[] ALL = {Quick.class, Today.class, Mac.class, Home.class, Para.class};
 
     static SharedPreferences wp(Context c) { return c.getSharedPreferences(WPREFS, Context.MODE_PRIVATE); }
+
+    /** 이 폰에서 맥 잠금 풀기를 쓰는 중인지 → '맥 깨우기'가 지문 확인까지 이어진다. */
+    static boolean unlockReady(Context c) {
+        if (wp(c).getBoolean("unlockKnown", false)) return true;
+        try { return new JSONObject(wp(c).getString("cache_mac", "{}")).optBoolean("unlockReady"); } catch (Exception e) { return false; }
+    }
 
     /** 모든 위젯을 새로 (앱을 닫을 때 · 할 일을 체크한 뒤). */
     static void refreshAll(Context c) {
@@ -75,12 +84,47 @@ public final class Widgets {
             if (a == null) return;
             AppWidgetManager m = AppWidgetManager.getInstance(c);
             int[] ids = m.getAppWidgetIds(new ComponentName(c, getClass()));
-            if (ACT_REFRESH.equals(a)) {
+            if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)) {      // 앱을 새로 설치함: 예전 모양으로 남지 않게 모두 다시 그린다
+                refreshAll(c);
+            } else if (ACT_REFRESH.equals(a)) {
+                if (ids.length > 0) refresh(c, m, ids);
+            } else if (ACT_CHECK.equals(a)) {
+                long now = System.currentTimeMillis();
+                if (now - wp(c).getLong("macCheckAt", 0) < 8_000 && wp(c).getBoolean("macChecking", false)) return;    // 받는 중에 또 누름
+                wp(c).edit().putLong("macCheckAt", now).putBoolean("macChecking", true).remove("macMsg").apply();
+                if (wp(c).getBoolean("macLost", false)) Net.forget();          // 지난번에 닿지 않았으면 주소를 처음부터 다시 찾는다
+                showCached(c, m, ids, wp(c).getBoolean("macLost", false) ? "확인 중…" : null);
                 if (ids.length > 0) refresh(c, m, ids);
             } else if (ACT_RETRY.equals(a)) {          // 정리 위젯 '다시 연결': 바로 '확인 중…'으로 바꾸고, 주소를 처음부터 다시 찾는다
                 wp(c).edit().putLong("macRetryAt", System.currentTimeMillis()).apply();
                 Net.forget();
                 if (ids.length > 0) refresh(c, m, ids);
+            } else if (ACT_ARM.equals(a)) {          // 5초 안에 한 번 더 누르면 잠자기, 아니면 그대로
+                wp(c).edit().putLong("sleepArmAt", System.currentTimeMillis()).apply();
+                showCached(c, m, ids, null);
+                // goAsync 로 붙잡지 않는다 — 끝날 때까지 다음 누름('잠자기')이 줄을 서서 5초 늦게 닿는다
+                final Context app = c.getApplicationContext();
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                    if (System.currentTimeMillis() - wp(app).getLong("sleepArmAt", 0) >= 5000) showCached(app, m, ids, null);
+                }, 5200);
+            } else if (ACT_WAKE.equals(a)) {         // NAS 에 깨우기 신호 → 25초마다 다섯 번 다시 찾아본다
+                wp(c).edit().putLong("wakeAt", System.currentTimeMillis()).remove("macMsg").apply();
+                showCached(c, m, ids, "연결 안 됨");
+                PendingResult pr = goAsync();
+                new Thread(() -> {
+                    String fail = MainActivity.wakeNow(c);
+                    if (fail != null) wp(c).edit().remove("wakeAt").putString("macMsg", fail).putLong("macMsgAt", System.currentTimeMillis()).apply();
+                    else {
+                        android.app.AlarmManager am = (android.app.AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+                        for (int i = 1; i <= 5; i++) {
+                            PendingIntent pi = PendingIntent.getBroadcast(c, 9100 + i, new Intent(c, Mac.class).setAction(ACT_REFRESH)
+                                    .setData(Uri.parse("rappo://wake/" + i)), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                            if (am != null) am.set(android.app.AlarmManager.ELAPSED_REALTIME, android.os.SystemClock.elapsedRealtime() + i * 25_000L, pi);
+                        }
+                    }
+                    showCached(c, m, ids, "연결 안 됨");
+                    pr.finish();
+                }).start();
             } else if (ACT_DONE.equals(a)) {
                 String key = in.getStringExtra("key");
                 if (key == null) return;
@@ -94,19 +138,34 @@ public final class Widgets {
                     refreshAll(c);
                     pr.finish();
                 }).start();
-            } else if (ACT_MAC.equals(a)) {          // 정리 위젯 버튼: 지금 정리 · 녹취만 · 화면 끄기 · 잠 안 듦
+            } else if (ACT_MAC.equals(a)) {          // 정리 위젯 버튼: 지금 정리 · 녹취만 · 화면 끄기 · 잠 안 자기 · 잠자기
                 String op = in.getStringExtra("op");
                 if (op == null) return;
+                if (op.startsWith("awake")) {        // 누르자마자 색을 바꿔 둔다 — 맥의 답은 몇 초 걸리고, 안 됐으면 곧 새로 받아 되돌아간다
+                    try {
+                        JSONObject d = new JSONObject(wp(c).getString("cache_mac", "{}")).put("keepAwake", op.equals("awakeOn"));
+                        wp(c).edit().putString("cache_mac", d.toString()).remove("macMsg").apply();
+                    } catch (Exception ignored) { }
+                    showCached(c, m, ids, null);
+                }
+                if (op.equals("sleep")) {            // 잠자기는 한 번만: 누르자마자 버튼을 되돌리고, 15초 안에 다시 눌러도 보내지 않는다
+                    long now = System.currentTimeMillis();
+                    if (now - wp(c).getLong("sleepSentAt", 0) < 15_000) return;
+                    wp(c).edit().putLong("sleepSentAt", now).remove("sleepArmAt").putString("macMsg", "잠자기를 보내는 중…").putLong("macMsgAt", now).apply();
+                    showCached(c, m, ids, null);
+                }
                 PendingResult pr = goAsync();
                 new Thread(() -> {
                     String msg;
                     try {
                         String b = Net.base(c);
                         JSONObject body = new JSONObject();
+                        if (op.equals("sleep")) wp(c).edit().remove("sleepArmAt").apply();
                         if (op.startsWith("awake")) body.put("op", "keepAwake").put("on", op.equals("awakeOn"));
                         else body.put("op", op);
                         JSONObject r = Net.post(c, b, "/api/mac", body);
-                        msg = r.optString("msg", op.equals("displayOff") ? "화면을 껐어요" : op.startsWith("awake") ? (op.equals("awakeOn") ? "잠들지 않게 했어요" : "잠들 수 있게 했어요") : "보냈어요");
+                        if (op.equals("sleep")) wp(c).edit().putLong("sleptAt", System.currentTimeMillis()).remove("wakeAt").apply();
+                        msg = op.startsWith("awake") && r.optBoolean("ok") ? (op.equals("awakeOn") ? "잠 안 자기를 켰어요" : "잠 안 자기를 껐어요") : r.optString("msg", op.equals("displayOff") ? "화면을 껐어요" : op.startsWith("awake") ? (op.equals("awakeOn") ? "잠들지 않게 했어요" : "잠들 수 있게 했어요") : "보냈어요");
                     } catch (Net.Fail f) {
                         msg = f.code == 403 ? "관리자 계정만 할 수 있어요" : f.getMessage();
                     } catch (Exception e) {
@@ -114,7 +173,7 @@ public final class Widgets {
                     }
                     wp(c).edit().putString("macMsg", msg).putLong("macMsgAt", System.currentTimeMillis()).apply();
                     refreshOne(c, Mac.class);
-                    try { Thread.sleep(3500); } catch (InterruptedException ignored) { }   // 맥 앱이 상태를 다시 쓴 뒤 한 번 더
+                    try { Thread.sleep(op.equals("sleep") ? 6000 : 3500); } catch (InterruptedException ignored) { }   // 맥 앱이 상태를 다시 쓴 뒤(잠자기는 잠든 뒤) 한 번 더
                     refreshOne(c, Mac.class);
                     pr.finish();
                 }).start();
@@ -170,11 +229,27 @@ public final class Widgets {
             }, "rappo-widget-wait").start();
         }
 
+        /** 서버에 묻지 않고 마지막 내용으로 바로 다시 그린다 (정리 위젯 버튼을 누른 즉시). */
+        void showCached(Context c, AppWidgetManager m, int[] ids, String err) {
+            JSONObject d;
+            try { d = new JSONObject(wp(c).getString("cache_mac", "{}")); } catch (Exception e) { d = new JSONObject(); }
+            for (int id : ids) {
+                try { m.updateAppWidget(id, Render.build(c, "mac", id, d, err)); } catch (Exception ignored) { }
+            }
+        }
+
         void show(Context c, AppWidgetManager m, int[] ids, String k, JSONObject data, String err) {
             if (data == null) {
                 try { data = new JSONObject(wp(c).getString("cache_" + k, "{}")); } catch (Exception e) { data = new JSONObject(); }
             }
-            if (k.equals("mac")) wp(c).edit().remove("macRetryAt").apply();
+            if (k.equals("mac")) {
+                SharedPreferences.Editor e = wp(c).edit().remove("macRetryAt").putBoolean("macLost", err != null);
+                if (wp(c).getBoolean("macChecking", false)) {                    // ↻ 를 눌러 받은 것: 확인한 시각을 1분 동안
+                    e.remove("macChecking");
+                    if (err == null) e.putString("macMsg", Render.hm(System.currentTimeMillis() / 1000.0) + " 상태 확인함").putLong("macMsgAt", System.currentTimeMillis());
+                }
+                e.apply();
+            }
             for (int id : ids) {
                 try { m.updateAppWidget(id, Render.build(c, k, id, data, err)); } catch (Exception ignored) { }
             }
@@ -301,12 +376,15 @@ public final class Widgets {
                 out.put("name", w == null ? "" : w.optString("mac"));
                 try {
                     JSONObject s = Net.get(c, b, "/api/mac");
+                    Net.learn(c, s);
                     out.put("admin", true);
                     for (String k : new String[]{"state", "lastRun", "busyReason", "failReason"}) out.put(k, s.optString(k));
                     for (String k : new String[]{"lastRunAt", "nextAt", "failSince", "lastOK", "runStartedAt"}) out.put(k, s.optDouble(k, 0));
                     out.put("failCount", s.optInt("failCount"));
                     out.put("keepAwake", s.optBoolean("keepAwake"));
                     out.put("displayAsleep", s.optBoolean("displayAsleep"));
+                    out.put("locked", s.optBoolean("locked"));
+                    out.put("unlockReady", s.optBoolean("unlockReady"));
                     out.put("stale", s.optBoolean("stale") || !s.optBoolean("ok", true));   // 앱 상태를 못 받았으면 꺼진 것으로
                     JSONObject ld = s.optJSONObject("load");
                     if (ld != null) out.put("load", ld);
@@ -421,6 +499,11 @@ public final class Widgets {
             if (due.equals(today)) return "오늘";
             if (due.compareTo(today) < 0) return "지남";
             return due.length() >= 10 ? Integer.parseInt(due.substring(5, 7)) + "/" + Integer.parseInt(due.substring(8, 10)) : due;
+        }
+
+        static PendingIntent unlockPage(Context c, int req) {
+            return PendingIntent.getActivity(c, req, new Intent(c, UnlockActivity.class).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK),
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         }
 
         static PendingIntent macOp(Context c, String op, int req) {
@@ -603,10 +686,24 @@ public final class Widgets {
             String state, big, sub, sub2 = "";
             int sc;
             boolean showLoad = admin && err == null && !stale && !failed && d.has("load"), acts = admin && err == null && !stale;
-            long nowS = System.currentTimeMillis() / 1000;
+            long nowS = System.currentTimeMillis() / 1000, nowMs = System.currentTimeMillis();
+            SharedPreferences wpp = wp(c);
+            long sleptAt = wpp.getLong("sleptAt", 0), wakeAt = wpp.getLong("wakeAt", 0);
+            if (err == null && (sleptAt > 0 || wakeAt > 0) && nowMs - Math.max(sleptAt, wakeAt) > 20_000)   // 다시 닿음: 잠·깨우기 표시를 지운다
+                { wpp.edit().remove("sleptAt").remove("wakeAt").apply(); sleptAt = wakeAt = 0; }
+            boolean canWake = err != null && !"확인 중…".equals(err) && !MainActivity.wakeList(c).isEmpty();
+            boolean asleep = err != null && !MainActivity.wakeList(c).isEmpty();      // 닿지 않고 깨울 NAS 가 있음: 버튼 자리는 그대로, 맨 끝이 '깨우기'
+            boolean waking = canWake && nowMs - wakeAt < 130_000;
+            boolean armed = acts && nowMs - wpp.getLong("sleepArmAt", 0) < 5000;
             if ("확인 중…".equals(err)) {
                 state = "● 확인 중"; sc = col(light, 0xFFB0B0BA, 0xFF7A7A86);
                 big = "메인 맥을 찾는 중…"; sub = "";
+            } else if (waking) {
+                state = "● 깨우는 중"; sc = col(light, ACC_L, ACC_D);
+                big = "맥을 깨우는 중…"; sub = "30초쯤 걸려요 · 켜지면 저절로 바뀌어요";
+            } else if (canWake && sleptAt > 0) {
+                state = "● 잠자는 중"; sc = col(light, 0xFFB0B0BA, 0xFF7A7A86);
+                big = "메인 맥이 자고 있어요"; sub = hm(sleptAt / 1000.0) + "부터 · " + (unlockReady(c) ? "깨우면 지문으로 잠금까지 풀어요" : "NAS 가 깨워 줘요");
             } else if (err != null) {
                 state = "● 연결 안 됨"; sc = col(light, RED_L, RED_D);
                 big = "메인 맥에 닿지 않아요"; sub = stLine(c, "mac", err).replace("⚠ ", "");
@@ -643,6 +740,17 @@ public final class Widgets {
             }
             String msg = wp(c).getString("macMsg", "");
             if (System.currentTimeMillis() - wp(c).getLong("macMsgAt", 0) < 60_000 && !msg.isEmpty()) sub = msg;
+            boolean refreshing = wpp.getBoolean("macChecking", false) && nowMs - wpp.getLong("macCheckAt", 0) < 12_000;
+            if (refreshing && !armed) {
+                state = "● 확인 중"; sc = col(light, 0xFFB0B0BA, 0xFF7A7A86);
+                sub = "맥 상태를 새로 받는 중…"; sub2 = "";
+            }
+            v.setInt(R.id.b_refi, "setImageAlpha", refreshing ? 90 : 255);
+            v.setOnClickPendingIntent(R.id.b_ref, bc(c, Mac.class, ACT_CHECK, null, req + 10));
+            if (armed) {
+                state = "● 확인"; sc = col(light, ORANGE, OR_D);
+                big = "한 번 더 누르면 잠자기"; sub = "5초 지나면 그대로 깨어 있어요"; sub2 = "";
+            }
             v.setTextViewText(R.id.state, state);
             v.setTextColor(R.id.state, sc);
             v.setTextViewText(R.id.big, big);
@@ -653,19 +761,23 @@ public final class Widgets {
             v.setViewVisibility(R.id.sub2, sub2.isEmpty() ? View.GONE : View.VISIBLE);
             v.setViewVisibility(R.id.alert, failed ? View.VISIBLE : View.GONE);
             JSONObject ld = d.optJSONObject("load");
-            v.setViewVisibility(R.id.load, showLoad && ld != null ? View.VISIBLE : View.GONE);
+            // 맥이 잠겨 있고 잠금 풀기를 켜 두었으면: 부하 대신 '잠금 풀기' (누르면 지문 확인)
+            boolean unlock = acts && d.optBoolean("locked") && d.optBoolean("unlockReady");
+            v.setViewVisibility(R.id.b_unlock, unlock ? View.VISIBLE : View.GONE);
+            v.setOnClickPendingIntent(R.id.b_unlock, unlockPage(c, req + 8));
+            v.setViewVisibility(R.id.load, showLoad && ld != null && !unlock ? View.VISIBLE : View.GONE);
             if (ld != null) {
                 loadBar(v, R.id.cput, R.id.cpug, R.id.cpuo, "CPU", ld.optDouble("cpu", -1), ld.optDouble("cpuMax", 50));
                 loadBar(v, R.id.gput, R.id.gpug, R.id.gpuo, "GPU", ld.optDouble("gpu", -1), ld.optDouble("gpuMax", 40));
             }
-            v.setViewVisibility(R.id.acts, acts ? View.VISIBLE : View.GONE);
-            // 메인 맥에 닿지 않거나 라포 앱이 꺼져 있으면 '다시 연결'
+            v.setViewVisibility(R.id.acts, acts || asleep ? View.VISIBLE : View.GONE);
+            // 라포 앱이 꺼져 있거나 깨울 NAS 를 모르면 '다시 연결' (맥이 잘 때는 위젯 빈 곳을 누르면 다시 찾는다)
             boolean retry = err != null || stale;
             boolean checking = System.currentTimeMillis() - wp(c).getLong("macRetryAt", 0) < 30_000;
-            v.setViewVisibility(R.id.b_retry, retry ? View.VISIBLE : View.GONE);
+            v.setViewVisibility(R.id.b_retry, retry && !asleep ? View.VISIBLE : View.GONE);
             v.setTextViewText(R.id.b_retryt, checking ? "확인 중…" : "다시 연결");
             v.setOnClickPendingIntent(R.id.b_retry, bc(c, Mac.class, ACT_RETRY, null, req + 6));
-            // 버튼: 지금 정리(실패면 '다시 정리', 정리 중이면 흐리게) · 녹취만(실패면 '로그 보기') · 화면 끄기 · 잠 안 듦
+            // 버튼: 지금 정리(실패면 '다시 정리', 정리 중이면 흐리게) · 녹취만(실패면 '로그 보기') · 화면 끄기 · 잠 안 자기 · 잠자기/깨우기
             v.setTextViewText(R.id.b_runt, running ? "정리 중" : failed ? "다시 정리" : "지금 정리");
             v.setTextColor(R.id.b_runt, running ? col(light, MUTED_L, MUTED_D) : col(light, ACC_L, ACC_D));
             v.setImageViewResource(R.id.b_runi, running ? (light ? R.drawable.wi_refresh_l : R.drawable.wi_refresh_d) : (light ? R.drawable.wi_refresh_a_l : R.drawable.wi_refresh_a_d));
@@ -673,19 +785,38 @@ public final class Widgets {
             v.setTextViewText(R.id.b_rect, failed ? "로그 보기" : "녹취만");
             v.setImageViewResource(R.id.b_reci, failed ? (light ? R.drawable.wi_logs_l : R.drawable.wi_logs_d) : (light ? R.drawable.wi_mic_l : R.drawable.wi_mic_d));
             v.setOnClickPendingIntent(R.id.b_rec, failed ? openApp(c, "#view=mac", req + 2) : macOp(c, "runRecord", req + 2));
-            // 메인 맥 화면이 실제로 꺼져 있으면 보라색 '화면 꺼짐' (잠 안 듦 켜짐과 같은 색)
+            // 메인 맥 화면이 실제로 꺼져 있으면 보라색 '화면 꺼짐' (잠 안 자기 켜짐과 같은 색)
             boolean dz = d.optBoolean("displayAsleep");
             v.setInt(R.id.b_off, "setBackgroundResource", dz ? (light ? R.drawable.wi_btn_on_l : R.drawable.wi_btn_on_d) : (light ? R.drawable.wi_btn_l : R.drawable.wi_btn_d));
             v.setImageViewResource(R.id.b_offi, dz ? (light ? R.drawable.wi_screenoff_on_l : R.drawable.wi_screenoff_on_d) : (light ? R.drawable.wi_screenoff_l : R.drawable.wi_screenoff_d));
             v.setTextViewText(R.id.b_offt, dz ? "화면 꺼짐" : "화면 끄기");
             v.setTextColor(R.id.b_offt, dz ? col(light, PON_L, PON_D) : col(light, MUTED_L, MUTED_D));
             v.setOnClickPendingIntent(R.id.b_off, macOp(c, "displayOff", req + 3));
+            // 잠 안 자기: 누를 때마다 켜짐(보라) ↔ 꺼짐(회색)
             boolean aw = d.optBoolean("keepAwake");
-            v.setInt(R.id.b_awake, "setBackgroundResource", aw ? (light ? R.drawable.wi_btn_on_l : R.drawable.wi_btn_on_d) : (light ? R.drawable.wi_btn_l : R.drawable.wi_btn_d));
-            v.setImageViewResource(R.id.b_awakei, aw ? (light ? R.drawable.wi_coffee_on_l : R.drawable.wi_coffee_on_d) : (light ? R.drawable.wi_coffee_l : R.drawable.wi_coffee_d));
+            v.setInt(R.id.b_awake, "setBackgroundResource", aw && !asleep ? (light ? R.drawable.wi_btn_on_l : R.drawable.wi_btn_on_d) : (light ? R.drawable.wi_btn_l : R.drawable.wi_btn_d));
+            v.setImageViewResource(R.id.b_awakei, aw && !asleep ? (light ? R.drawable.wi_coffee_on_l : R.drawable.wi_coffee_on_d) : (light ? R.drawable.wi_coffee_l : R.drawable.wi_coffee_d));
             v.setTextColor(R.id.b_awaket, aw ? col(light, PON_L, PON_D) : col(light, MUTED_L, MUTED_D));
             v.setOnClickPendingIntent(R.id.b_awake, macOp(c, aw ? "awakeOff" : "awakeOn", req + 4));
-            v.setOnClickPendingIntent(R.id.root, admin ? openApp(c, "#view=mac", req + 5) : bc(c, Mac.class, ACT_REFRESH, null, req + 5));
+            // 잠자기 · 깨우기 한 자리: 켜져 있으면 잠자기(5초 안에 두 번), 자고 있으면 깨우기(등록한 폰은 지문으로 잠금까지)
+            v.setInt(R.id.b_sleep, "setBackgroundResource", asleep ? (light ? R.drawable.wi_btn_on_l : R.drawable.wi_btn_on_d) : (light ? R.drawable.wi_btn_l : R.drawable.wi_btn_d));
+            v.setImageViewResource(R.id.b_sleepi, asleep ? (light ? R.drawable.wi_alarm_l : R.drawable.wi_alarm_d) : armed ? (light ? R.drawable.wi_moon_l : R.drawable.wi_moon_d)
+                    : (light ? R.drawable.wi_moon_m_l : R.drawable.wi_moon_m_d));
+            v.setTextViewText(R.id.b_sleept, asleep ? (waking ? "깨우는 중" : "깨우기") : armed ? "한 번 더" : "잠자기");
+            v.setTextColor(R.id.b_sleept, asleep ? col(light, PON_L, PON_D) : armed ? col(light, ORANGE, OR_D) : col(light, MUTED_L, MUTED_D));
+            v.setOnClickPendingIntent(R.id.b_sleep, asleep ? (unlockReady(c) ? unlockPage(c, req + 9) : bc(c, Mac.class, ACT_WAKE, null, req + 7))
+                    : armed ? macOp(c, "sleep", req + 7) : bc(c, Mac.class, ACT_ARM, null, req + 7));
+            // 맥이 잘 때 나머지 버튼은 흐리게 — 누르면 명령 대신 맥을 다시 찾는다
+            int[][] rest = {{R.id.b_run, R.id.b_runi, R.id.b_runt}, {R.id.b_rec, R.id.b_reci, R.id.b_rect}, {R.id.b_off, R.id.b_offi, R.id.b_offt}, {R.id.b_awake, R.id.b_awakei, R.id.b_awaket}};
+            for (int[] x : rest) {
+                v.setInt(x[1], "setImageAlpha", asleep ? 80 : 255);
+                if (!asleep) continue;
+                v.setTextColor(x[2], col(light, 0x55C9C9D2, 0x665C5C68));
+                v.setInt(x[0], "setBackgroundResource", light ? R.drawable.wi_btn_l : R.drawable.wi_btn_d);
+                v.setOnClickPendingIntent(x[0], bc(c, Mac.class, ACT_RETRY, null, req + 6));
+            }
+            v.setOnClickPendingIntent(R.id.root, err != null ? bc(c, Mac.class, ACT_RETRY, null, req + 6)
+                    : admin ? openApp(c, "#view=mac", req + 5) : bc(c, Mac.class, ACT_REFRESH, null, req + 5));
         }
 
         static void loadBar(RemoteViews v, int text, int g, int o, String label, double val, double max) {

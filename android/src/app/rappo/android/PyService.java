@@ -30,7 +30,7 @@ public class PyService extends Service {
     public int onStartCommand(Intent in, int flags, int id) {
         if (in == null || started) return START_NOT_STICKY;      // 시스템이 내렸으면 다시 띄우지 않는다
         started = true;
-        final String key = in.getStringExtra("key"), vault = in.getStringExtra("vault"), user = in.getStringExtra("user");
+        final String key = in.getStringExtra("key"), vault = in.getStringExtra("vault"), user = in.getStringExtra("user"), wake = in.getStringExtra("wake");
         new Thread(() -> {
             try {
                 File base = new File(getFilesDir(), "py");
@@ -46,6 +46,7 @@ public class PyService extends Service {
                 Os.setenv("RAPPO_OFFLINE", "1", true);
                 Os.setenv("RAPPO_OFFLINE_KEY", key, true);
                 Os.setenv("RAPPO_OFFLINE_USER", user == null ? "" : user, true);
+                Os.setenv("RAPPO_WAKE_NAS", wake == null ? "" : wake, true);   // 오프라인에서 '맥 깨우기'
                 Os.setenv("RAPPO_WARM_SEC", "600", true);          // 미리 읽기는 10분에 한 번만 (배터리)
                 Os.setenv("RAPPO_MAC_NAME", "폰", true);
                 Os.setenv("HOME", getFilesDir().getPath(), true);

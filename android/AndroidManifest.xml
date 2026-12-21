@@ -2,11 +2,13 @@
 <!-- Rappo 안드로이드 앱: 메인 맥의 라포 웹(server.py)을 앱처럼 여는 껍데기. 오프라인(설정, 기본 꺼짐)을 켜면 메인 맥에 닿지 않을 때 폰의 볼트 폴더로 앱 안 Python 서버(127.0.0.1)를 띄움 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.rappo.android"
-    android:versionCode="13"
-    android:versionName="0.13">
+    android:versionCode="21"
+    android:versionName="0.21">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 맥 잠금 풀기: 누를 때마다 지문 확인 -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- 오프라인 (설정, 기본 꺼짐): NAS 동기화 앱이 맞춰 두는 볼트 폴더를 읽고 쓰기 위해. 켤 때 사용자가 직접 허용한다 -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <!-- 빠른 추가의 🎤 : 폰의 음성 입력 앱을 찾기 위해 (안드로이드 11+) -->
@@ -50,6 +52,14 @@
             android:taskAffinity=""
             android:windowSoftInputMode="stateVisible|adjustResize" />
         <activity
+            android:name=".UnlockActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode"
+            android:theme="@style/QuickTheme"
+            android:excludeFromRecents="true"
+            android:taskAffinity="" />
+        <activity
             android:name=".WidgetConfigActivity"
             android:exported="true"
             android:theme="@style/ConfigTheme"
@@ -66,6 +76,9 @@
         <receiver android:name=".Widgets$Quick" android:label="빠른 추가" android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_quick_info" />
         </receiver>

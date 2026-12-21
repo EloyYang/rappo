@@ -238,6 +238,15 @@ extension AppDelegate {
         if role == .main, let f = UserDefaults.standard.string(forKey: "autoFrom") {
             j["autoFrom"] = f
             j["giveBack"] = AppDelegate.pref("autoGiveBack")
+        } else if role == .main, let o = Failover.standIn(macs: knownMacs(), me: ThisMac.id) {
+            // 이 맥이 꺼진 사이 대신 맡았던 맥이 아직 메인으로 적혀 있음 (그 맥은 꺼져 있음) — 그 맥이 다시 켜지면
+            // '내가 대신 맡았다'고 보고 접속으로 내려가게 적어 둔다. 돌려주지 않음 (이 맥이 원래 메인)
+            j["autoFrom"] = o
+            j["giveBack"] = false
+        }
+        if role == .main, let t = sleptOnPurposeAt {
+            j["asleep"] = true                     // 일부러 재움: 다른 맥이 '꺼졌다'고 대신 맡지 않게 (Failover)
+            j["sleptAt"] = t.timeIntervalSince1970
         }
         try? FileManager.default.createDirectory(atPath: macsDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         if let d = try? JSONSerialization.data(withJSONObject: j, options: [.prettyPrinted]) {
@@ -289,6 +298,9 @@ extension AppDelegate {
     // 역할을 바꾸고 앱을 다시 연다 (시작할 때 역할에 맞게 켠다 — 반쯤 바뀐 상태가 남지 않게)
     func switchRole(_ r: Role, autoFrom: [String: String]? = nil) {
         UserDefaults.standard.set(r.rawValue, forKey: "rappoRole")
+        for k in ["mainAwayEnd", "standInExpired"] { UserDefaults.standard.removeObject(forKey: k) }
+        if r == .main { UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "mainAliveAt") }
+        else { UserDefaults.standard.removeObject(forKey: "mainAliveAt") }
         // 자동으로 맡을 때만 '누구 대신'을 남긴다. 손으로 바꾸거나 접속으로 가면 지운다
         if let f = autoFrom, r == .main {
             UserDefaults.standard.set(f["id"], forKey: "autoFrom")
@@ -316,7 +328,9 @@ extension AppDelegate {
     func relaunch() {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        p.arguments = ["-c", "sleep 1.5; /usr/bin/open \"$0\"", Bundle.main.bundlePath]
+        // 완전히 꺼진 뒤에 연다 (서버를 내리느라 몇 초 걸림 — 꺼지는 중에 열면 다시 켜지지 않는다). 30초까지 기다리고, 안 열리면 세 번까지
+        p.arguments = ["-c", "n=0; while /bin/kill -0 $1 2>/dev/null && [ $n -lt 60 ]; do sleep 0.5; n=$((n+1)); done; for i in 1 2 3; do sleep 1; /usr/bin/open \"$0\" && exit 0; done",
+                       Bundle.main.bundlePath, "\(ProcessInfo.processInfo.processIdentifier)"]
         try? p.run()
         NSApp.terminate(nil)
     }
@@ -644,14 +658,31 @@ extension AppDelegate {
     /** 다른 맥이 '이 맥 대신' 메인으로 돌고 있으면 그 맥 정보 (신호가 5분 안). */
     func replacedBy() -> [String: Any]? {
         Failover.replacedBy(macs: knownMacs(), me: ThisMac.id, now: Date().timeIntervalSince1970,
-                            chosenAt: UserDefaults.standard.double(forKey: "mainChosenAt"))
+                            chosenAt: UserDefaults.standard.double(forKey: "mainChosenAt"),
+                            awayEnd: UserDefaults.standard.double(forKey: "mainAwayEnd"),
+                            myAutoFrom: UserDefaults.standard.string(forKey: "autoFrom"))
     }
 
     /** 메인 맥: 꺼진 사이 다른 맥이 대신 맡았으면 접속으로 (시작할 때·1분마다). true 면 접속으로 바꿈. */
     @discardableResult
     func stepDownIfReplaced(atLaunch: Bool) -> Bool {
-        guard !isClient, let o = replacedBy() else { return false }
+        guard !isClient else { return false }
+        let ud = UserDefaults.standard, now = Date().timeIntervalSince1970
+        if Failover.wasAway(lastAlive: ud.double(forKey: "mainAliveAt"), now: now) {
+            ud.set(now, forKey: "mainAwayEnd")
+            if ud.string(forKey: "autoFrom") != nil { ud.set(true, forKey: "standInExpired") }
+        }
+        ud.set(now, forKey: "mainAliveAt")
         if !atLaunch && (running != nil || yieldingTo != nil) { return false }     // 정리 중이면 끝난 뒤에
+        // 이 맥이 '대신 맡은 메인'인데 10분 넘게 자거나 꺼져 있었음: 그 사이 원래 메인이 돌아왔을 수 있으니 접속으로.
+        // 원래 메인이 정말 없으면 10분 뒤 다시 맡는다 (옛 기록으로 원래 메인을 밀어내지 않게)
+        if ud.bool(forKey: "standInExpired") {
+            for k in ["standInExpired", "autoFrom", "autoFromName", "mainAwayEnd"] { ud.removeObject(forKey: k) }
+            if atLaunch { ud.set(Role.client.rawValue, forKey: "rappoRole"); return true }
+            switchRole(.client)
+            return true
+        }
+        guard let o = replacedBy() else { return false }
         let name = o["name"] as? String ?? "다른 맥"
         UserDefaults.standard.set(o["id"] as? String, forKey: "reclaimFrom")
         notify("접속 모드로 시작해요", "이 맥이 꺼져 있는 동안 \(name)이 메인을 맡았어요." + ((o["giveBack"] as? Bool) == true ? " 그 맥이 정리를 마치면 메인을 다시 넘겨받아요." : ""), header: "Rappo 역할")
@@ -666,8 +697,29 @@ extension AppDelegate {
         let now = Date().timeIntervalSince1970
         // 1) 돌려받기: 내가 꺼진 사이 대신 맡았던 맥에 붙었고, 그 맥이 돌려주기를 켜 두었으면
         if let r = UserDefaults.standard.string(forKey: "reclaimFrom") {
-            guard c.connected, let b = c.base else { return }
             let sub = knownMacs().first { ($0["id"] as? String) == r }
+            // 대신 맡았던 맥도 이미 메인을 내려놓음 (둘 다 접속이 되어 메인이 없음): 2분 기다렸다가 이 맥이 원래대로
+            if !c.connected, let role = sub?["role"] as? String, role != "main", otherMain() == nil,
+               now - c.lastSeen.timeIntervalSince1970 > 120 {
+                UserDefaults.standard.removeObject(forKey: "reclaimFrom")
+                takingOver = true
+                notify("메인을 다시 맡았어요", "메인을 맡은 맥이 없어서 이 맥이 원래대로 메인이 돼요.", header: "Rappo 역할")
+                switchRole(.main)
+                return
+            }
+            // 대신 맡았던 맥이 꺼져 버림 (신호가 10분 넘게 없음): 기다리지 말고 이 맥이 원래대로 메인을 맡는다
+            if !c.connected, now - ((sub?["at"] as? Double) ?? 0) > Failover.wait,
+               now - c.lastSeen.timeIntervalSince1970 > Failover.wait {
+                UserDefaults.standard.removeObject(forKey: "reclaimFrom")
+                takingOver = true
+                let name = sub?["name"] as? String ?? "대신 맡았던 맥"
+                if let d = FileManager.default.contents(atPath: mainSettingsPath),     // 그 맥이 메인일 때 바꾼 정리 설정
+                   let h = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { importSettings(h) }
+                notify("메인을 다시 맡았어요", "\(name)이 꺼져 있어서 이 맥이 원래대로 메인이 돼요. 그 맥이 켜지면 접속 모드로 붙어요.", header: "Rappo 역할")
+                switchRole(.main)
+                return
+            }
+            guard c.connected, let b = c.base else { return }
             if c.mainId != r || sub == nil || (sub?["autoFrom"] as? String) != ThisMac.id {
                 UserDefaults.standard.removeObject(forKey: "reclaimFrom"); return          // 이미 다른 사정으로 바뀜
             }

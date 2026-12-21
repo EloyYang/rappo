@@ -6,10 +6,17 @@
 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical" android:minHeight="20dp">
   <TextView android:id="@+id/name"  android:layout_height="wrap_content" android:text="정리" android:textSize="11sp" style="@style/W.SD" android:maxLines="1" android:ellipsize="end" android:layout_width="0dp" android:layout_weight="1"/>
   <TextView android:id="@+id/state" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="" android:textSize="11sp" style="@style/W.SD" android:maxLines="1" android:ellipsize="end" android:paddingStart="6dp"/>
+  <FrameLayout android:id="@+id/b_ref" android:layout_width="34dp" android:layout_height="28dp" android:layout_marginStart="6dp" android:background="@drawable/wi_btn_d" android:contentDescription="상태 새로고침">
+    <ImageView android:id="@+id/b_refi" android:layout_width="16dp" android:layout_height="16dp" android:layout_gravity="center" android:src="@drawable/wi_refresh_a_d" android:importantForAccessibility="no"/>
+  </FrameLayout>
 </LinearLayout>
 <TextView android:id="@+id/big" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="" android:textSize="16sp" style="@style/W.MD" android:maxLines="1" android:ellipsize="end" android:paddingTop="4dp" android:textStyle="bold"/>
 <TextView android:id="@+id/sub" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="" android:textSize="11sp" style="@style/W.SD" android:maxLines="1" android:ellipsize="end" android:paddingTop="1dp"/>
 <TextView android:id="@+id/sub2" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="" android:textSize="11sp" style="@style/W.SD" android:maxLines="1" android:ellipsize="end" android:paddingTop="1dp" android:visibility="gone"/>
+<LinearLayout android:id="@+id/b_unlock" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center" android:background="@drawable/wi_btn_on_d" android:paddingTop="6dp" android:paddingBottom="6dp" android:layout_marginTop="6dp" android:visibility="gone">
+  <ImageView android:layout_width="15dp" android:layout_height="15dp" android:src="@drawable/wi_lock_d" android:importantForAccessibility="no" android:layout_marginEnd="6dp"/>
+  <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="잠금 풀기" android:textSize="12sp" android:textColor="#4A32B0" android:maxLines="1"/>
+</LinearLayout>
 <LinearLayout android:id="@+id/load" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:paddingTop="6dp">
   <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical">
   <TextView android:id="@+id/cput" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="" android:textSize="10sp" style="@style/W.SD" android:maxLines="1" android:ellipsize="end" />
@@ -25,21 +32,25 @@
 </LinearLayout>
 <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"/>
 <LinearLayout android:id="@+id/acts" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:paddingTop="6dp">
-  <LinearLayout android:id="@+id/b_run" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center_horizontal" android:background="@drawable/wi_btn_d" android:paddingTop="5dp" android:paddingBottom="4dp" android:layout_marginEnd="6dp">
+  <LinearLayout android:id="@+id/b_run" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:orientation="vertical" android:gravity="center_horizontal" android:background="@drawable/wi_btn_d" android:paddingTop="5dp" android:paddingBottom="4dp" android:layout_marginEnd="4dp">
   <ImageView android:id="@+id/b_runi" android:layout_width="17dp" android:layout_height="17dp" android:src="@drawable/wi_refresh_a_d" android:importantForAccessibility="no" />
-  <TextView android:id="@+id/b_runt" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="지금 정리" android:textSize="10sp" style="@style/W.SD" android:maxLines="1" android:ellipsize="end" android:paddingTop="1dp"/>
+  <TextView android:id="@+id/b_runt" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="지금 정리" android:textSize="10sp" style="@style/W.SD" android:maxLines="2" android:gravity="center" android:lineSpacingMultiplier="0.9" android:paddingTop="1dp"/>
 </LinearLayout>
-  <LinearLayout android:id="@+id/b_rec" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center_horizontal" android:background="@drawable/wi_btn_d" android:paddingTop="5dp" android:paddingBottom="4dp" android:layout_marginEnd="6dp">
+  <LinearLayout android:id="@+id/b_rec" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:orientation="vertical" android:gravity="center_horizontal" android:background="@drawable/wi_btn_d" android:paddingTop="5dp" android:paddingBottom="4dp" android:layout_marginEnd="4dp">
   <ImageView android:id="@+id/b_reci" android:layout_width="17dp" android:layout_height="17dp" android:src="@drawable/wi_mic_d" android:importantForAccessibility="no" />
-  <TextView android:id="@+id/b_rect" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="녹취만" android:textSize="10sp" style="@style/W.SD" android:maxLines="1" android:ellipsize="end" android:paddingTop="1dp"/>
+  <TextView android:id="@+id/b_rect" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="녹취만" android:textSize="10sp" style="@style/W.SD" android:maxLines="2" android:gravity="center" android:lineSpacingMultiplier="0.9" android:paddingTop="1dp"/>
 </LinearLayout>
-  <LinearLayout android:id="@+id/b_off" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center_horizontal" android:background="@drawable/wi_btn_d" android:paddingTop="5dp" android:paddingBottom="4dp" android:layout_marginEnd="6dp">
+  <LinearLayout android:id="@+id/b_off" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:orientation="vertical" android:gravity="center_horizontal" android:background="@drawable/wi_btn_d" android:paddingTop="5dp" android:paddingBottom="4dp" android:layout_marginEnd="4dp">
   <ImageView android:id="@+id/b_offi" android:layout_width="17dp" android:layout_height="17dp" android:src="@drawable/wi_screenoff_d" android:importantForAccessibility="no" />
-  <TextView android:id="@+id/b_offt" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="화면 끄기" android:textSize="10sp" style="@style/W.SD" android:maxLines="1" android:ellipsize="end" android:paddingTop="1dp"/>
+  <TextView android:id="@+id/b_offt" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="화면 끄기" android:textSize="10sp" style="@style/W.SD" android:maxLines="2" android:gravity="center" android:lineSpacingMultiplier="0.9" android:paddingTop="1dp"/>
 </LinearLayout>
-  <LinearLayout android:id="@+id/b_awake" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center_horizontal" android:background="@drawable/wi_btn_d" android:paddingTop="5dp" android:paddingBottom="4dp" >
+  <LinearLayout android:id="@+id/b_awake" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:orientation="vertical" android:gravity="center_horizontal" android:background="@drawable/wi_btn_d" android:paddingTop="5dp" android:paddingBottom="4dp" android:layout_marginEnd="4dp">
   <ImageView android:id="@+id/b_awakei" android:layout_width="17dp" android:layout_height="17dp" android:src="@drawable/wi_coffee_d" android:importantForAccessibility="no" />
-  <TextView android:id="@+id/b_awaket" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="잠 안 듦" android:textSize="10sp" style="@style/W.SD" android:maxLines="1" android:ellipsize="end" android:paddingTop="1dp"/>
+  <TextView android:id="@+id/b_awaket" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="잠 안 자기" android:textSize="10sp" style="@style/W.SD" android:maxLines="2" android:gravity="center" android:lineSpacingMultiplier="0.9" android:paddingTop="1dp"/>
+</LinearLayout>
+  <LinearLayout android:id="@+id/b_sleep" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:orientation="vertical" android:gravity="center_horizontal" android:background="@drawable/wi_btn_d" android:paddingTop="5dp" android:paddingBottom="4dp" >
+  <ImageView android:id="@+id/b_sleepi" android:layout_width="17dp" android:layout_height="17dp" android:src="@drawable/wi_moon_m_d" android:importantForAccessibility="no" />
+  <TextView android:id="@+id/b_sleept" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="잠자기" android:textSize="10sp" style="@style/W.SD" android:maxLines="2" android:gravity="center" android:lineSpacingMultiplier="0.9" android:paddingTop="1dp"/>
 </LinearLayout>
 </LinearLayout>
 <LinearLayout android:id="@+id/b_retry" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center" android:background="@drawable/wi_btn_d" android:paddingTop="7dp" android:paddingBottom="7dp" android:layout_marginTop="6dp" android:visibility="gone">

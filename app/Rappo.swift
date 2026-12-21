@@ -299,6 +299,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let serverAccItem = NSMenuItem(title: "계정…", action: #selector(openAccounts), keyEquivalent: "")
     let awakeItem = NSMenuItem(title: "잠자기 막기", action: #selector(toggleAwake), keyEquivalent: "")
     let displayOffItem = NSMenuItem(title: "화면 끄기", action: #selector(displayOff), keyEquivalent: "")
+    var wakeTimer: DispatchSourceTimer?, wakeSocket: DispatchSourceRead?
+    var lastWakeTime = 0, lastFullWake = Date.distantPast, wakeActivity: IOPMAssertionID = 0, holdActivity: IOPMAssertionID = 0, holdTimer: DispatchSourceTimer?
+    // 잠자기: 기다리는 잠자기(폰 명령 3초) · 일부러 재운 때 (화면이 다시 켜지면 지움)
+    var sleepPendingAt: Date?, sleptOnPurposeAt: Date?
+    /// 일부러 재워서 아직 잠들어 있거나 잠드는 중 (1분 안이거나 화면이 꺼져 있음)
+    var asleepOnPurpose: Bool {
+        guard let t = sleptOnPurposeAt else { return false }
+        return Date().timeIntervalSince(t) < 60 || displaysAsleep()
+    }
+    let sleepItem = NSMenuItem(title: "잠자기…", action: #selector(confirmSleep), keyEquivalent: "")
+    let shutdownItem = NSMenuItem(title: "맥 끄기…", action: #selector(confirmShutdown), keyEquivalent: "")
     var awakeID: IOPMAssertionID = 0
     var bridgeTimer: Timer?
     var statusTimer: Timer?
@@ -406,6 +417,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 화면이 꺼지고 켜질 때 바로 상태를 남긴다 (폰 위젯의 '화면 꺼짐' 표시)
         for nm in [NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification] {
             NSWorkspace.shared.notificationCenter.addObserver(forName: nm, object: nil, queue: .main) { [weak self] _ in
+                if nm == NSWorkspace.screensDidWakeNotification, let self = self, self.sleptOnPurposeAt != nil, !self.displaysAsleep() {
+                    self.sleptOnPurposeAt = nil
+                    if !self.isClient, !self.stepDownIfReplaced(atLaunch: false) { self.publishMac() }       // 깼다 — '일부러 재움' 표시를 지운다
+                }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.writeStatus() }
             }
         }
@@ -538,6 +553,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         displayOffItem.target = self
         displayOffItem.image = AppDelegate.symbol("moon")
         menu.addItem(displayOffItem)
+        sleepItem.target = self
+        sleepItem.image = AppDelegate.symbol("zzz")
+        sleepItem.toolTip = "3초 뒤 맥이 잠들어요. 폰 라포의 '맥 깨우기'로 다시 깨워요"
+        menu.addItem(sleepItem)
+        shutdownItem.target = self
+        shutdownItem.image = AppDelegate.symbol("power")
+        shutdownItem.toolTip = "맥을 완전히 꺼요. 폰으로는 다시 켤 수 없어요"
+        menu.addItem(shutdownItem)
         if desk == nil { desk = DeskWidgets(app: self) }
         menu.addItem(desk!.menuItem())
         menu.addItem(.separator())
@@ -1419,50 +1442,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         (mods & controlKey != 0 ? "⌃" : "") + (mods & optionKey != 0 ? "⌥" : "") + (mods & shiftKey != 0 ? "⇧" : "") + (mods & cmdKey != 0 ? "⌘" : "")
     }
     var hotkeyText: String { let k = hotkey; return AppDelegate.modSymbols(k.mods) + k.name }
-    func unregisterHotkey() { if let r = hotKeyRef { UnregisterEventHotKey(r); hotKeyRef = nil } }
+    // 잠자기 단축키 (기본 ⌃⌥S): sleepKeyOn · sleepKeyCode · sleepKeyMods · sleepKeyName. 누르면 3초 안내 뒤 잠든다.
+    static let defaultSleepKey = (code: kVK_ANSI_S, mods: controlKey | optionKey, name: "S")
+    var sleepKeyRef: EventHotKeyRef?
+    var sleepKeyError: String?
+    let sleepNotice = SleepNotice()
+    var sleepKeyOn: Bool { UserDefaults.standard.object(forKey: "sleepKeyOn") as? Bool ?? true }
+    var sleepKey: (code: Int, mods: Int, name: String) {
+        let ud = UserDefaults.standard
+        guard ud.object(forKey: "sleepKeyCode") != nil, let name = ud.string(forKey: "sleepKeyName") else { return AppDelegate.defaultSleepKey }
+        return (ud.integer(forKey: "sleepKeyCode"), ud.integer(forKey: "sleepKeyMods"), name)
+    }
+    var sleepKeyText: String { let k = sleepKey; return AppDelegate.modSymbols(k.mods) + k.name }
+    func unregisterHotkey() {
+        if let r = hotKeyRef { UnregisterEventHotKey(r); hotKeyRef = nil }
+        if let r = sleepKeyRef { UnregisterEventHotKey(r); sleepKeyRef = nil }
+    }
     func registerHotkey() {
         unregisterHotkey()
-        hotkeyError = nil
-        let k = hotkey
         defer { updateHotkeyMenu() }
-        guard hotkeyOn else { NSLog("Rappo 단축키: 꺼짐"); return }
         if hotKeyHandler == nil {
             var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-            InstallEventHandler(GetApplicationEventTarget(), { _, _, user in
+            InstallEventHandler(GetApplicationEventTarget(), { _, event, user in
                 guard let user = user else { return noErr }
-                let me = Unmanaged<AppDelegate>.fromOpaque(user).takeUnretainedValue()
-                DispatchQueue.main.async { me.hotkeyPressed() }
+                var id = EventHotKeyID()
+                guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
+                                        MemoryLayout<EventHotKeyID>.size, nil, &id) == noErr else { return noErr }
+                let me = Unmanaged<AppDelegate>.fromOpaque(user).takeUnretainedValue(), which = id.id
+                DispatchQueue.main.async {
+                    if which == 1 { me.hotkeyPressed() } else if which == 2 { me.sleepKeyPressed() }
+                }
                 return noErr
             }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &hotKeyHandler)
         }
-        let id = EventHotKeyID(signature: OSType(0x5241_5050), id: 1)   // 'RAPP'
+        (hotKeyRef, hotkeyError) = registerKey(1, "화면 끄기", hotkeyOn, hotkey, hotkeyText)
+        (sleepKeyRef, sleepKeyError) = registerKey(2, "잠자기", sleepKeyOn, sleepKey, sleepKeyText)
+    }
+    private func registerKey(_ n: UInt32, _ what: String, _ on: Bool, _ k: (code: Int, mods: Int, name: String), _ text: String) -> (EventHotKeyRef?, String?) {
+        guard on else { NSLog("Rappo 단축키: \(what) 꺼짐"); return (nil, nil) }
+        let id = EventHotKeyID(signature: OSType(0x5241_5050), id: n)   // 'RAPP'
         var ref: EventHotKeyRef?
         let st = RegisterEventHotKey(UInt32(k.code), UInt32(k.mods), id, GetApplicationEventTarget(), 0, &ref)
-        if st == noErr, ref != nil {
-            hotKeyRef = ref
-            NSLog("Rappo 단축키: 화면 끄기 \(hotkeyText) 등록됨")
-        } else {
-            hotkeyError = st == eventHotKeyExistsErr
-                ? "\(hotkeyText)는 다른 앱이 이미 쓰고 있어요. 다른 단축키로 바꿔 주세요."
-                : "\(hotkeyText) 단축키를 등록하지 못했어요 (오류 \(st)). 다른 단축키로 바꿔 주세요."
-            NSLog("Rappo 단축키: 등록 실패 \(hotkeyText) (\(st))")
-        }
+        if st == noErr, ref != nil { NSLog("Rappo 단축키: \(what) \(text) 등록됨"); return (ref, nil) }
+        NSLog("Rappo 단축키: \(what) 등록 실패 \(text) (\(st))")
+        return (nil, st == eventHotKeyExistsErr
+            ? "\(what) \(text): 이미 쓰고 있는 키예요. 다른 단축키로 바꿔 주세요."
+            : "\(what) \(text): 단축키를 등록하지 못했어요 (오류 \(st)). 다른 단축키로 바꿔 주세요.")
     }
     func updateHotkeyMenu() {
-        let k = hotkey
+        showKey(displayOffItem, "화면 끄기", hotKeyRef != nil, hotkey, hotkeyText)
+        showKey(sleepItem, "잠자기…", sleepKeyRef != nil, sleepKey, sleepKeyText)
+    }
+    private func showKey(_ item: NSMenuItem, _ title: String, _ on: Bool, _ k: (code: Int, mods: Int, name: String), _ text: String) {
         let letter = k.name.count == 1 ? k.name.lowercased() : ""
-        if hotKeyRef != nil && !letter.isEmpty {
-            displayOffItem.keyEquivalent = letter
+        if on && !letter.isEmpty {
+            item.keyEquivalent = letter
             var m: NSEvent.ModifierFlags = []
             if k.mods & controlKey != 0 { m.insert(.control) }
             if k.mods & optionKey != 0 { m.insert(.option) }
             if k.mods & shiftKey != 0 { m.insert(.shift) }
             if k.mods & cmdKey != 0 { m.insert(.command) }
-            displayOffItem.keyEquivalentModifierMask = m
-            displayOffItem.title = "화면 끄기"
+            item.keyEquivalentModifierMask = m
+            item.title = title
         } else {
-            displayOffItem.keyEquivalent = ""
-            displayOffItem.title = hotKeyRef != nil ? "화면 끄기 (\(hotkeyText))" : "화면 끄기"
+            item.keyEquivalent = ""
+            item.title = on ? "\(title) (\(text))" : title
         }
     }
     func hotkeyPressed() {
@@ -1472,6 +1516,186 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Thread.sleep(forTimeInterval: 0.4)
             _ = self?.displaySleep()
         }
+    }
+    func sleepKeyPressed() {
+        if sleepNotice.counting { NSLog("Rappo 단축키: 잠자기 취소"); sleepNotice.cancel(); return }
+        NSLog("Rappo 단축키: \(sleepKeyText) → 3초 뒤 잠자기")
+        sleepNotice.start(keyText: sleepKeyText) { [weak self] in self?.systemSleep() }
+    }
+    // 폰에서 깨울 NAS 주소 (state/wake.json — 서버의 wake_list 와 같은 파일)
+    func wakeNAS() -> [String] {
+        guard let d = try? Data(contentsOf: URL(fileURLWithPath: stateDir + "/wake.json")),
+              let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let l = j["nas"] as? [String] else { return [] }
+        return l.filter { $0.range(of: "^http://[0-9.]{7,15}:[0-9]{2,5}$", options: .regularExpression) != nil }.prefix(4).map { $0 }
+    }
+    /// NAS 깨우기 서비스(/ping)에 닿는 곳 수 → (닿음, 전체)
+    func checkWake(_ done: @escaping (Int, Int) -> Void) {
+        let list = wakeNAS()
+        if list.isEmpty { done(0, 0); return }
+        let g = DispatchGroup(); var ok = 0; let lock = NSLock()
+        for u in list {
+            guard let url = URL(string: u + "/ping") else { continue }
+            var r = URLRequest(url: url); r.timeoutInterval = 3
+            g.enter()
+            URLSession.shared.dataTask(with: r) { data, resp, _ in
+                if (resp as? HTTPURLResponse)?.statusCode == 200, let d = data, String(decoding: d, as: UTF8.self).contains("rappo-wake") {
+                    lock.lock(); ok += 1; lock.unlock()
+                }
+                g.leave()
+            }.resume()
+        }
+        g.notify(queue: .main) { done(ok, list.count) }
+    }
+    @objc func confirmSleep() {
+        let a = NSAlert()
+        a.messageText = "맥을 잠재울까요?"
+        a.informativeText = "3초 뒤 잠들어요. 자는 동안 정리·접속 서버가 멈춰요.\n" +
+            (wakeNAS().isEmpty ? "폰에서 깨울 NAS 가 준비되지 않았어요 — 키보드나 마우스로 깨워야 해요."
+                               : "폰 라포 앱·위젯의 '맥 깨우기'로 다시 깨울 수 있어요.")
+        a.addButton(withTitle: "잠자기"); a.addButton(withTitle: "취소")
+        NSApp.activate(ignoringOtherApps: true)
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.systemSleep() }
+    }
+    @objc func confirmShutdown() {
+        let a = NSAlert()
+        a.alertStyle = .critical
+        a.messageText = "맥을 완전히 끌까요?"
+        a.informativeText = "끈 맥은 폰·NAS 로 다시 켤 수 없어요. 맥의 전원 단추로 켜야 해요.\n밖에서 다시 쓰려면 '잠자기'를 쓰세요. 저장하지 않은 작업이 있는 앱은 저장할지 물어봐요."
+        a.addButton(withTitle: "맥 끄기"); a.addButton(withTitle: "취소")
+        NSApp.activate(ignoringOtherApps: true)
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        systemShutdown()
+    }
+    // 일반 '시스템 종료'와 같이 앱들에 끝내라고 알린 뒤 꺼요 (관리자 암호 없이)
+    func systemShutdown() {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        p.arguments = ["-e", "tell application \"loginwindow\" to «event aevtrsdn»"]
+        try? p.run()
+    }
+    func systemSleep() {
+        releaseScreen()
+        sleepPendingAt = nil
+        sleptOnPurposeAt = Date()
+        if !isClient { publishMac() }          // 다른 맥이 '꺼졌다'고 대신 맡지 않게 — 일부러 재웠다고 적어 둔다
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        p.arguments = ["sleepnow"]
+        try? p.run()
+    }
+    // MARK: - 깨우기 신호(매직 패킷)로 깼을 때 완전히 깨우기
+    // macOS 는 매직 패킷에는 화면을 끈 채 45초만 깨었다가 다시 잔다(DarkWake).
+    // ① 깬 까닭(kern.wakereason)이 매직 패킷이거나 ② 이미 살짝 깨어 있을 때 신호(UDP 9)가 오면, 사용자가 온 것으로 알려 완전히 깨운다.
+    static func sysctlText(_ name: String) -> String {
+        var n = 0
+        guard sysctlbyname(name, nil, &n, nil, 0) == 0, n > 0 else { return "" }
+        var b = [CChar](repeating: 0, count: n + 1)
+        guard sysctlbyname(name, &b, &n, nil, 0) == 0 else { return "" }
+        return String(cString: b)
+    }
+    static func wakeTime() -> Int {
+        var t = timeval(); var n = MemoryLayout<timeval>.size
+        return sysctlbyname("kern.waketime", &t, &n, nil, 0) == 0 ? Int(t.tv_sec) : 0
+    }
+    func startWakeWatch() {
+        guard wakeTimer == nil else { return }
+        lastWakeTime = AppDelegate.wakeTime()
+        let t = DispatchSource.makeTimerSource(flags: .strict, queue: .main)      // 앱이 뒤에 있어도 늦춰지지 않게
+        t.schedule(deadline: .now() + 2, repeating: 2, leeway: .milliseconds(200))
+        t.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            let w = AppDelegate.wakeTime()
+            guard w != self.lastWakeTime else { return }
+            self.lastWakeTime = w
+            if AppDelegate.sysctlText("kern.wakereason").contains("MagicPacket") { self.fullWake("신호로 깸") }
+        }
+        t.resume(); wakeTimer = t
+        let fd = socket(AF_INET, SOCK_DGRAM, 0)
+        guard fd >= 0 else { return }
+        var a = sockaddr_in()
+        a.sin_len = UInt8(MemoryLayout<sockaddr_in>.size); a.sin_family = sa_family_t(AF_INET); a.sin_port = UInt16(9).bigEndian
+        let ok = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        guard ok == 0 else { close(fd); return }                  // 다른 앱이 쓰는 중이면 ① 만으로
+        _ = fcntl(fd, F_SETFL, O_NONBLOCK)
+        let macs = AppDelegate.hardwareAddresses()
+        let r = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
+        r.setEventHandler { [weak self] in
+            var b = [UInt8](repeating: 0, count: 256)
+            while true {
+                let n = recv(fd, &b, b.count, 0)
+                if n <= 0 { break }
+                guard n >= 102, b[0..<6].allSatisfy({ $0 == 0xff }) else { continue }
+                let m = Array(b[6..<12])
+                if macs.contains(m), (0..<16).allSatisfy({ Array(b[(6 + $0 * 6)..<(12 + $0 * 6)]) == m }) { self?.fullWake("깨어 있을 때 신호") }
+            }
+        }
+        r.resume(); wakeSocket = r
+    }
+    static func hardwareAddresses() -> [[UInt8]] {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0 else { return [] }
+        defer { freeifaddrs(head) }
+        var out: [[UInt8]] = []
+        var p = head
+        while let i = p {
+            if let sa = i.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_LINK) {
+                let raw = UnsafeRawPointer(sa)
+                let nlen = Int(raw.load(fromByteOffset: 5, as: UInt8.self)), alen = Int(raw.load(fromByteOffset: 6, as: UInt8.self))
+                if alen == 6 { out.append((0..<6).map { raw.load(fromByteOffset: 8 + nlen + $0, as: UInt8.self) }) }
+            }
+            p = i.pointee.ifa_next
+        }
+        return out
+    }
+    func fullWake(_ why: String) {
+        // 깨우는 중에는 기다리던 잠자기를 취소한다 (단축키 안내 창 포함)
+        sleepPendingAt = nil
+        if sleepNotice.counting { sleepNotice.cancel() }
+        guard Date().timeIntervalSince(lastFullWake) > 5 else { return }
+        lastFullWake = Date()
+        let r = IOPMAssertionDeclareUserActivity("Rappo: wake from phone" as CFString, kIOPMUserActiveLocal, &wakeActivity)
+        NSLog("Rappo 깨우기: %@ (%d)", why, r)
+        holdScreen()
+    }
+    /// 폰이 깨운 맥이 잠금 화면에서 30초 만에 화면을 끄고 다시 잠들지 않게 — 풀릴 때까지, 최대 3분.
+    func holdScreen() {
+        releaseScreen()
+        let until = Date().addingTimeInterval(180), from = Date()
+        IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleSystemSleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), "Rappo: waiting for unlock" as CFString, &holdActivity)
+        let t = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
+        t.schedule(deadline: .now() + 10, repeating: 10, leeway: .milliseconds(500))
+        t.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            if Date() > until || (!Unlock.locked() && Date().timeIntervalSince(from) > 9) { self.releaseScreen(); return }
+            IOPMAssertionDeclareUserActivity("Rappo: wake from phone" as CFString, kIOPMUserActiveLocal, &self.wakeActivity)
+        }
+        t.resume(); holdTimer = t
+    }
+    func releaseScreen() {
+        holdTimer?.cancel(); holdTimer = nil
+        if holdActivity != 0 { IOPMAssertionRelease(holdActivity); holdActivity = 0 }
+    }
+    /// 이 맥의 사설망 IPv4 주소들 (유선 · Wi-Fi · Tailscale). 폰이 한 길이 막혀도 다른 길로 찾게 알려 준다.
+    static func privateAddresses() -> [String] {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0 else { return [] }
+        defer { freeifaddrs(head) }
+        var out: [String] = []
+        var p = head
+        while let i = p {
+            p = i.pointee.ifa_next
+            guard let sa = i.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET), i.pointee.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
+            let v = UInt32(bigEndian: UnsafeRawPointer(sa).loadUnaligned(as: sockaddr_in.self).sin_addr.s_addr)
+            let b = [v >> 24, v >> 16 & 255, v >> 8 & 255, v & 255]
+            let tail = b[0] == 100 && (64...127).contains(b[1])                                   // Tailscale
+            let home = b[0] == 10 || (b[0] == 192 && b[1] == 168) || (b[0] == 172 && (16...31).contains(b[1]))
+            let tunnel = i.pointee.ifa_flags & UInt32(IFF_POINTOPOINT) != 0                        // 다른 VPN 의 주소는 빼고
+            let a = b.map(String.init).joined(separator: ".")
+            if tail || (home && !tunnel), !out.contains(a) { out.append(a) }
+        }
+        return out
     }
     func displaySleep() -> Bool {
         let p = Process()
@@ -1486,6 +1710,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // 동기화 폴더(시놀로지) 밖 — 10초마다 바뀌는 상태 파일이 나스로 올라가지 않게. 서버에는 RAPPO_BRIDGE 로 알려 줌
     var bridgeDir: String { NSHomeDirectory() + "/Library/Application Support/Rappo/bridge" }
     func startBridge() {
+        startWakeWatch()
+        if Unlock.shared.app == nil { Unlock.shared.start(self) }
         let cmdDir = bridgeDir + "/app-cmd"
         try? FileManager.default.createDirectory(atPath: cmdDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         chmod(bridgeDir, 0o700)
@@ -1512,7 +1738,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             switch op {
             case "run": runNow(); msg = running != nil ? "정리를 시작했어요" : "정리를 예약했어요"
             case "runRecord": request([], manual: true); msg = running != nil ? "녹취 정리를 시작했어요" : "녹취 정리를 예약했어요"
-            case "displayOff": ok = displaySleep(); msg = ok ? "화면을 껐어요" : "화면을 끄지 못했어요"
+            case "displayOff": releaseScreen(); ok = displaySleep(); msg = ok ? "화면을 껐어요" : "화면을 끄지 못했어요"
+            case "sleep":                     // 폰에서 '잠자기' — 결과를 먼저 알린 뒤 3초 뒤에 (NAS 가 매직 패킷으로 다시 깨움)
+                // 여러 번 눌러도 한 번만. 이미 잠들었거나 잠드는 중이면 더 받지 않는다 (늦게 읽힌 명령이 깬 맥을 다시 재우지 않게)
+                if sleepPendingAt != nil || asleepOnPurpose { msg = "이미 잠자기로 들어가는 중이에요"; break }
+                msg = "3초 뒤에 잠자기로 들어가요"
+                let at = Date(); sleepPendingAt = at
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                    guard let self = self, self.sleepPendingAt == at else { return }      // 깨우기·잠금 풀기가 와서 취소됨
+                    self.sleepPendingAt = nil
+                    guard Date().timeIntervalSince(at) < 10 else { NSLog("Rappo 잠자기: 늦은 명령이라 버림"); return }   // 그 사이 잠들었다 깸
+                    self.systemSleep()
+                }
+            case "unlockEnroll": (ok, msg) = Unlock.shared.enroll(pub: j["pub"] as? String ?? "", name: j["name"] as? String ?? "")
+            case "unlockBegin": (ok, msg) = Unlock.shared.begin(key: j["key"] as? String ?? "")
+            case "unlock": (ok, msg) = Unlock.shared.finish(key: j["key"] as? String ?? "", sig: j["sig"] as? String ?? "")
             case "snapWidgets": msg = "위젯 \(desk?.snapshot(bridgeDir + "/widgets") ?? 0)개"
             case "editWidgets": desk?.setEditing(j["on"] as? Bool ?? true); msg = "위젯 편집 \(desk?.model.editing == true ? "켬" : "끔")"
             case "yield": msg = handleYield(j["to"] as? [String: Any] ?? [:]); ok = role == .main
@@ -1566,6 +1806,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "failCount": failCount, "failSince": failSince, "failReason": failReason, "lastOK": lastOK, "lastRunAt": lastRunAt, "runStartedAt": running != nil ? runStartedAt : 0,
             "nextAt": timer?.isValid == true ? (timer?.fireDate.timeIntervalSince1970 ?? 0) : 0,
             "load": ["cpu": load.cpuAvg as Any, "gpu": load.gpuAvg as Any, "pressure": load.pressure, "cpuMax": LoadMonitor.cpuMax, "gpuMax": LoadMonitor.gpuMax],
+            "addrs": AppDelegate.privateAddresses(), "locked": Unlock.locked(), "unlockOn": Unlock.shared.on, "unlockReady": Unlock.shared.ready, "unlockBusy": Unlock.shared.busy, "unlockMsg": Unlock.shared.lastMsg,
             "keepAwake": awakeID != 0, "displayAsleep": displaysAsleep(), "fullDiskAccess": hasFullDiskAccess, "server": server?.isRunning == true,
             "settings": settings, "logTail": tail, "acks": acks,
             "handover": handover ?? [:], "yielding": yieldingTo != nil, "offer": offerTo ?? [:]]
@@ -1902,12 +2143,19 @@ final class SettingsWindow: NSWindowController {
     let busyCpuPopup = NSPopUpButton()
     let busyGpuPopup = NSPopUpButton()
     let awakeCheck = NSSwitch()
+    let wakeState = NSTextField(labelWithString: "")
+    var wakeCheckedAt = Date.distantPast
+    let unlockCheck = NSSwitch(), unlockState = NSTextField(labelWithString: ""), phoneState = NSTextField(labelWithString: "")
+    var unlockFix = NSButton(), phoneAllow = NSButton(), phoneDeny = NSButton()
     let serverCheck = NSSwitch()
     let hotkeyCheck = NSSwitch()
     let notchCheck = NSSwitch()
     let hotkeyBtn = NSButton(title: "⌥L", target: nil, action: nil)
     let hotkeyState = SettingsWindow.note("")
     var hotkeyMonitor: Any?
+    let sleepKeyCheck = NSSwitch()
+    let sleepKeyBtn = NSButton(title: "⌃⌥S", target: nil, action: nil)
+    var recordingSleep = false       // 지금 새 키를 받는 줄: 잠자기(true) · 화면 끄기(false)
     let homeAddr = SettingsWindow.mono(), remoteAddr = SettingsWindow.mono()
     var homeRow = NSView(), remoteRow = NSView()
     var remoteCopy = NSButton(), remoteSetup = NSButton()
@@ -2136,7 +2384,7 @@ final class SettingsWindow: NSWindowController {
 
     func build() {
         for c in [skipOldCheck, summaryCheck, loginCheck, kakaoCheck, calCheck, busyCheck] { c.target = self; c.action = #selector(changed) }
-        for c in [skipOldCheck, summaryCheck, loginCheck, kakaoCheck, calCheck, busyCheck, awakeCheck, serverCheck, hotkeyCheck, notchCheck] { c.controlSize = .small }
+        for c in [skipOldCheck, summaryCheck, loginCheck, kakaoCheck, calCheck, busyCheck, awakeCheck, serverCheck, hotkeyCheck, sleepKeyCheck, notchCheck] { c.controlSize = .small }
         runSeg.target = self; runSeg.action = #selector(changed)
         for p in [startPopup, endPopup] { p.addItems(withTitles: (0..<24).map { "\($0)시" }) }
         for p in [startPopup, endPopup] { p.target = self; p.action = #selector(changed) }
@@ -2167,9 +2415,19 @@ final class SettingsWindow: NSWindowController {
         hotkeyBtn.target = self; hotkeyBtn.action = #selector(recordHotkey); hotkeyBtn.bezelStyle = .rounded
         hotkeyBtn.toolTip = "누르고 새 키 조합을 누르세요"
         hotkeyBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 70).isActive = true
+        sleepKeyCheck.target = self; sleepKeyCheck.action = #selector(toggleSleepKey)
+        sleepKeyBtn.target = self; sleepKeyBtn.action = #selector(recordSleepKey); sleepKeyBtn.bezelStyle = .rounded
+        sleepKeyBtn.toolTip = "누르고 새 키 조합을 누르세요"
+        sleepKeyBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 70).isActive = true
         serverCheck.target = self; serverCheck.action = #selector(toggleServer)
         let label = { (t: String) in NSTextField(labelWithString: t) }
         fdaBtn = button("열기", #selector(openPrivacy))
+        unlockFix = button("비밀번호…", #selector(fixUnlock))
+        phoneAllow = button("허용", #selector(allowPhone))
+        phoneDeny = button("거절", #selector(denyPhone))
+        unlockCheck.controlSize = .small
+        unlockCheck.target = self; unlockCheck.action = #selector(toggleUnlock)
+        unlockState.font = .systemFont(ofSize: 12); phoneState.font = .systemFont(ofSize: 12)
         obsBtn = button("설치", #selector(installObsidian))
         calAllowBtn = button("접근 허용", #selector(allowCalendar))
         smsBtn = button("열기", #selector(openSms))
@@ -2190,9 +2448,22 @@ final class SettingsWindow: NSWindowController {
                      [fdaState, fdaBtn]),
                 line(SettingsWindow.tile("cup.and.saucer.fill", .systemBrown), "잠자기 막기",
                      info: "정리·접속 서버가 밤새 돌도록 맥은 깨어 두고, 화면만 꺼져요.", [awakeCheck]),
+                line(SettingsWindow.tile("zzz", .systemIndigo), "잠자기 · 끄기",
+                     info: "잠자기: 3초 뒤 맥이 잠들어요. 자는 동안 정리·접속 서버가 멈추고, 잠자기 막기가 켜져 있어도 잠들어요.\n맥 끄기: 완전히 꺼요. 끈 맥은 폰·NAS 로 다시 켤 수 없어요.",
+                     [button("지금 잠자기", #selector(sleepNow)), button("맥 끄기…", #selector(shutdownNow))]),
+                line(nil, "폰에서 깨우기", info: "폰 라포 앱·위젯의 '맥 깨우기'를 누르면 NAS 가 이 맥을 깨워요. 잠든 맥만 깨울 수 있고, 완전히 끈 맥은 못 깨워요.",
+                     indent: true, [wakeState, button("확인", #selector(recheckWake))]),
+                line(SettingsWindow.tile("lock.open.fill", .systemTeal), "폰에서 잠금 풀기",
+                     info: "폰 지문을 확인한 뒤 이 맥의 잠금 화면을 풀어요. 로그인 비밀번호는 이 맥의 키체인에만 저장하고, 끄면 등록한 폰과 함께 지워요.\n맥을 껐다 켠 직후에는 직접 입력해야 해요. 정리·접속 서버는 잠겨 있어도 돌아가요.",
+                     [unlockState, unlockFix, unlockCheck]),
+                line(nil, "등록한 폰", info: "폰 라포 앱 › 맥 관리 › 잠금 풀기를 누르면 여기에 코드가 떠요. 폰과 코드가 같은지 보고 허용해 주세요.",
+                     indent: true, [phoneState, phoneAllow, phoneDeny]),
                 line(SettingsWindow.tile("moon.fill", .systemIndigo), "화면 끄기 단축키",
                      info: "어느 앱에서든 누르면 화면이 꺼져요. 키 단추를 누르고 새 조합(⌘·⌥·⌃ + 키)을 누르면 바뀌어요. ⌥ 조합이면 그 키로 치던 특수문자는 입력되지 않아요.",
                      [hotkeyBtn, iconButton("arrow.counterclockwise", "기본값 (⌥L)", #selector(resetHotkey)), hotkeyCheck]),
+                line(SettingsWindow.tile("zzz", .systemIndigo), "잠자기 단축키",
+                     info: "어느 앱에서든 누르면 3초 뒤 맥이 잠들어요. 그 사이 같은 키를 다시 누르거나 '취소'를 누르면 멈춰요. 자는 동안 정리·접속 서버가 멈추고, 잠자기 막기가 켜져 있어도 잠들어요.",
+                     [sleepKeyBtn, iconButton("arrow.counterclockwise", "기본값 (⌃⌥S)", #selector(resetSleepKey)), sleepKeyCheck]),
                 line(SettingsWindow.tile("rectangle.topthird.inset.filled", .black), "노치 패널",
                      info: "화면 위쪽 가운데에 마우스를 잠깐 올리면 내 폴더와 새 노트·회의·할 일·일정 추가가 펼쳐져요. 노치가 없는 모니터는 같은 자리예요.",
                      [notchCheck]),
@@ -2388,6 +2659,19 @@ final class SettingsWindow: NSWindowController {
         obsBtn.title = hasDash ? "업데이트" : "설치"
         recordPopup.toolTip = "지금: " + app.recordLine.title.replacingOccurrences(of: "녹취: ", with: "")
         awakeCheck.state = app.awakeID != 0 ? .on : .off
+        if Date().timeIntervalSince(wakeCheckedAt) > 60 { recheckWake() }
+        let u = Unlock.shared, trusted = AXIsProcessTrusted()
+        unlockCheck.state = u.on ? .on : .off
+        unlockFix.isHidden = !u.on
+        unlockFix.title = trusted ? "비밀번호…" : "권한 열기"
+        setState(unlockState, !u.on ? "꺼짐" : !trusted ? "⚠️ 손쉬운 사용 필요" : u.paused ? "⚠️ 멈춤 · 다시 저장" : "✓ 켜짐")
+        if let p = u.pendingPhone {
+            setState(phoneState, "⚠️ \(p.name) · \(Unlock.code(p.pub))")
+            phoneAllow.isHidden = false; phoneDeny.isHidden = false; phoneDeny.title = "거절"
+        } else {
+            setState(phoneState, u.phones.isEmpty ? "없음" : "✓ " + u.phones.map(\.name).joined(separator: ", "))
+            phoneAllow.isHidden = true; phoneDeny.isHidden = u.phones.isEmpty; phoneDeny.title = "지우기"
+        }
         loadHotkey()
         notchCheck.state = NotchController.enabled ? .on : .off
         if let d = smsDir {
@@ -2608,6 +2892,53 @@ final class SettingsWindow: NSWindowController {
     @objc func openLog() { app?.openLog() }
     @objc func enroll() { app?.enrollVoice() }
     @objc func toggleAwake() { app?.toggleAwake(); refreshStatus() }
+    @objc func sleepNow() { app?.confirmSleep() }
+    // 폰에서 잠금 풀기: 켤 때 비밀번호를 직접 넣는다. 끄면 모두 지운다
+    @objc func toggleUnlock() {
+        if unlockCheck.state == .on { askUnlockPassword() } else { Unlock.shared.turnOff() }
+        app?.writeStatus(); refreshStatus()
+    }
+    @objc func fixUnlock() {
+        if !AXIsProcessTrusted() { askAccessibility() } else { askUnlockPassword() }
+        app?.writeStatus(); refreshStatus()
+    }
+    func askAccessibility() { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) }
+    func askUnlockPassword() {
+        let a = NSAlert()
+        a.messageText = "이 맥의 로그인 비밀번호"
+        a.informativeText = "폰 지문을 확인한 뒤 잠금 화면에 대신 넣어요. 이 맥의 키체인에만 저장하고 폰·NAS 로 보내지 않아요.\n등록한 폰과 지문을 쓸 수 있는 사람은 이 맥을 열 수 있게 돼요."
+        let f = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        a.accessoryView = f
+        a.addButton(withTitle: "저장"); a.addButton(withTitle: "취소")
+        a.window.initialFirstResponder = f
+        NSApp.activate(ignoringOtherApps: true)
+        let r = a.runModal(), pw = f.stringValue
+        f.stringValue = ""
+        guard r == .alertFirstButtonReturn else { return }
+        if let e = Unlock.shared.setPassword(pw) { app?.alert("저장하지 않았어요", e); return }
+        if !AXIsProcessTrusted() { askAccessibility() }
+    }
+    @objc func allowPhone() {
+        if !Unlock.shared.allowPending() { app?.alert("등록하지 못했어요", "폰에서 다시 눌러 주세요") }
+        app?.writeStatus(); refreshStatus()
+    }
+    @objc func denyPhone() {
+        if Unlock.shared.pendingPhone != nil { Unlock.shared.denyPending() } else { Unlock.shared.forgetPhones() }
+        app?.writeStatus(); refreshStatus()
+    }
+    @objc func shutdownNow() { app?.confirmShutdown() }
+    @objc func recheckWake() {
+        guard let app = app else { return }
+        wakeCheckedAt = Date()
+        wakeState.font = .systemFont(ofSize: 12)
+        setState(wakeState, "확인 중…")
+        app.checkWake { [weak self] ok, all in
+            guard let self = self else { return }
+            if all == 0 { self.setState(self.wakeState, "⚠️ NAS 설정 안 됨", tip: "state/wake.json 에 NAS 깨우기 주소가 없어요") }
+            else if ok == 0 { self.setState(self.wakeState, "⚠️ NAS 에 닿지 않아요", tip: "NAS 의 'Rappo wake' 작업이 돌고 있는지 봐 주세요") }
+            else { self.setState(self.wakeState, "✓ NAS \(ok)곳 준비됨", tip: ok < all ? "\(all)곳 중 \(ok)곳이 답했어요" : nil) }
+        }
+    }
     // 화면 끄기 단축키
     // 키 코드 → 이름 (미국 자판 기준 자리). 입력 소스(한글·영어)와 무관하게 같은 키는 같은 이름
     static let keyNames: [Int: String] = {
@@ -2626,34 +2957,47 @@ final class SettingsWindow: NSWindowController {
     func loadHotkey() {
         guard let app = app else { return }
         hotkeyCheck.state = app.hotkeyOn ? .on : .off
-        if hotkeyMonitor == nil { hotkeyBtn.title = app.hotkeyText }
+        sleepKeyCheck.state = app.sleepKeyOn ? .on : .off
         hotkeyBtn.isEnabled = app.hotkeyOn
+        sleepKeyBtn.isEnabled = app.sleepKeyOn
+        if hotkeyMonitor == nil || recordingSleep { hotkeyBtn.title = app.hotkeyText }
+        if hotkeyMonitor == nil || !recordingSleep { sleepKeyBtn.title = app.sleepKeyText }
         hotkeyState.textColor = .systemOrange
-        hotkeyState.stringValue = app.hotkeyError.map { "⚠️ " + $0 } ?? ""
+        hotkeyState.stringValue = [app.hotkeyError, app.sleepKeyError].compactMap { $0 }.map { "⚠️ " + $0 }.joined(separator: "\n")
         hotkeyState.isHidden = hotkeyState.stringValue.isEmpty
     }
     @objc func toggleNotch() {
         UserDefaults.standard.set(notchCheck.state == .on, forKey: "notchOn")
         app?.notch?.apply()
     }
-    @objc func toggleHotkey() {
-        UserDefaults.standard.set(hotkeyCheck.state == .on, forKey: "hotkeyOn")
+    @objc func toggleHotkey() { setKeyOn("hotkey", hotkeyCheck.state == .on) }
+    @objc func toggleSleepKey() { setKeyOn("sleepKey", sleepKeyCheck.state == .on) }
+    @objc func resetHotkey() { resetKey("hotkey") }
+    @objc func resetSleepKey() { resetKey("sleepKey") }
+    func setKeyOn(_ prefix: String, _ on: Bool) {
+        stopRecording()
+        UserDefaults.standard.set(on, forKey: prefix + "On")
         app?.registerHotkey(); app?.writeStatus(); loadHotkey()
     }
-    @objc func resetHotkey() {
-        stopRecording()
-        for k in ["hotkeyCode", "hotkeyMods", "hotkeyName"] { UserDefaults.standard.removeObject(forKey: k) }
-        UserDefaults.standard.set(true, forKey: "hotkeyOn")
-        app?.registerHotkey(); app?.writeStatus(); loadHotkey()
+    func resetKey(_ prefix: String) {
+        for k in ["Code", "Mods", "Name"] { UserDefaults.standard.removeObject(forKey: prefix + k) }
+        setKeyOn(prefix, true)
     }
     func stopRecording() {
         if let m = hotkeyMonitor { NSEvent.removeMonitor(m); hotkeyMonitor = nil }
     }
-    @objc func recordHotkey() {
+    @objc func recordHotkey() { record(sleep: false) }
+    @objc func recordSleepKey() { record(sleep: true) }
+    func record(sleep: Bool) {
         guard let app = app else { return }
-        if hotkeyMonitor != nil { stopRecording(); app.registerHotkey(); loadHotkey(); return }
+        if hotkeyMonitor != nil {
+            stopRecording(); app.registerHotkey(); loadHotkey()
+            if recordingSleep == sleep { return }       // 같은 단추를 다시 누르면 그만두기
+        }
+        recordingSleep = sleep
+        let prefix = sleep ? "sleepKey" : "hotkey"
         app.unregisterHotkey()      // 지금 단축키도 새로 고를 수 있게 잠깐 풀어 둔다
-        hotkeyBtn.title = "키 누르기…"
+        (sleep ? sleepKeyBtn : hotkeyBtn).title = "키 누르기…"
         hotkeyState.textColor = .secondaryLabelColor
         hotkeyState.stringValue = "⌘·⌥·⌃ + 키 (F1~F12 는 혼자도) · esc 취소"
         hotkeyState.isHidden = false
@@ -2677,8 +3021,15 @@ final class SettingsWindow: NSWindowController {
                 }
                 name = n
             }
+            let other = sleep ? app.hotkey : app.sleepKey
+            if other.code == code && other.mods == mods {
+                NSSound.beep()
+                self.hotkeyState.textColor = .systemOrange
+                self.hotkeyState.stringValue = "⚠️ \(sleep ? "화면 끄기" : "잠자기") 단축키와 같아요. 다른 조합을 눌러 주세요 · esc 취소"
+                return nil
+            }
             let ud = UserDefaults.standard
-            ud.set(code, forKey: "hotkeyCode"); ud.set(mods, forKey: "hotkeyMods"); ud.set(name, forKey: "hotkeyName"); ud.set(true, forKey: "hotkeyOn")
+            ud.set(code, forKey: prefix + "Code"); ud.set(mods, forKey: prefix + "Mods"); ud.set(name, forKey: prefix + "Name"); ud.set(true, forKey: prefix + "On")
             self.stopRecording()
             app.registerHotkey(); app.writeStatus(); self.loadHotkey()
             return nil

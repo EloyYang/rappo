@@ -237,6 +237,11 @@ function appSettings() {
   const m = navigator.userAgent.match(/RappoAndroid\/(\d+)\.(\d+)/);
   return !!m && (+m[1] > 0 || +m[2] >= 9);
 }
+/** 폰 앱(0.15+): 지문으로 메인 맥 잠금 풀기 */
+function canUnlock(min = 15) {
+  const m = navigator.userAgent.match(/RappoAndroid\/(\d+)\.(\d+)/);
+  return !!m && (+m[1] > 0 || +m[2] >= min);
+}
 function shell(content) {
   const side = sideNav();
   const top = h('div', { cls: 'topbar' }, h('button', { cls: 'cmdk', onclick: () => palette() },
@@ -245,6 +250,11 @@ function shell(content) {
     me.offline ? h('button', { cls: 'offline-tag', title: '오프라인 · 이 기기의 동기화 폴더로 열었어요',
       onclick: () => toast('오프라인 · 이 기기의 동기화 폴더로 열었어요. 고친 내용은 NAS 가 메인 맥에 맞춰 줘요. 정리·AI 는 메인 맥이 켜지면 돼요') },
       h('span', { cls: 'dot' }), '오프라인') : null,
+    me.offline && me.wake ? h('button', { cls: 'offline-tag wake-tag', title: '잠든 메인 맥을 NAS 가 깨워요',
+      onclick: async (e) => { if (canUnlock(19)) { location.href = 'rappo://wake'; return; }      // 폰 앱 0.19+: 지문 창을 바로 띄우고 앱이 깨운다
+        const b = e.currentTarget; b.disabled = true;
+        try { const r = await api('/api/wake', { method: 'POST', body: {} }); toast(r.msg || (r.ok ? '깨우는 중이에요' : '못 깨웠어요')); if (r.ok && appSettings()) location.href = 'rappo://woke'; }
+        catch (x) { toast(x.message); } finally { setTimeout(() => { b.disabled = false; }, 10000); } } }, '⏰ 맥 깨우기') : null,
     snapFirst ? h('span', { cls: 'sync-tag', title: '마지막에 본 내용이에요 · 새 내용을 받는 중' }, '최신화 중') : null,
     appSettings() ? h('button', { cls: 'icon-btn app-set', title: '앱 설정 (주소 · 오프라인)', 'aria-label': '앱 설정', onclick: () => { location.href = 'rappo://settings'; } }, icon('gear', 17)) : null);
   return h('div', { cls: 'shell' + (aiOpen ? ' ai-open' : '') }, side, h('main', { cls: 'main' }, top, ...content), aiPanel());
@@ -1595,7 +1605,7 @@ async function spendPage() {
     h('div', { cls: 'grid g12 mt' }, h('div', { cls: 'stack' }, byPay, shops, year), list)];
 }
 
-// ---------- 🖥 맥 관리 (관리자만): Mac mini 의 Rappo 앱 — 상태 · 정리하기 · 설정 · 화면 끄기 · 잠자기 막기 ----------
+// ---------- 🖥 맥 관리 (관리자만): Mac mini 의 Rappo 앱 — 상태 · 정리하기 · 설정 · 화면 끄기 · 잠 안 자기 ----------
 // 서버는 명령을 파일로 앱에 넘기고, 앱이 확인한 뒤 한다 (설정은 앱이 저장). 이 화면에 있는 동안 5초마다 새로.
 let macTimer = null;
 const MAC_SEL = {
@@ -1647,8 +1657,10 @@ async function macPage() {
   const btn = (label, ic, body, pri) => { const b = h('button', { cls: 'btn' + (pri ? ' pri' : ''), onclick: () => macCmd(body, b) }, icon(ic, 14), label); return b; };
   const awake = h('input', { type: 'checkbox', checked: !!st.keepAwake, onchange: (e) => macCmd({ op: 'keepAwake', on: e.target.checked }) });
   const actCard = card('지금 하기', null, null,
-    h('div', { cls: 'mac-acts' }, btn('지금 정리하기', 'spark', { op: 'run' }, true), btn('녹취만 정리', 'mic', { op: 'runRecord' }), btn('화면 끄기', 'pause', { op: 'displayOff' })),
-    h('label', { cls: 'mac-toggle' }, awake, h('span', {}, h('b', {}, '잠자기 막기'), h('span', { cls: 'm' }, '컴퓨터는 깨어 있고(정리 · 서버 계속) 화면만 꺼질 수 있어요'))));
+    h('div', { cls: 'mac-acts' }, btn('지금 정리하기', 'spark', { op: 'run' }, true), btn('녹취만 정리', 'mic', { op: 'runRecord' }), btn('화면 끄기', 'pause', { op: 'displayOff' }),
+      h('button', { cls: 'btn', onclick: (e) => { if (window.confirm('메인 맥을 잠재울까요?\n자는 동안 카톡·녹취 정리와 라포 서버가 멈춰요. 폰 라포 앱의 ⏰ 맥 깨우기로 다시 켤 수 있어요.')) macCmd({ op: 'sleep' }, e.currentTarget); } }, icon('clock', 14), '잠자기'),
+      canUnlock() ? h('button', { cls: 'btn', onclick: () => { location.href = 'rappo://unlock'; } }, icon('check', 14), '잠금 풀기') : null),
+    h('label', { cls: 'mac-toggle' }, awake, h('span', {}, h('b', {}, '잠 안 자기'), h('span', { cls: 'm' }, '컴퓨터는 깨어 있고(정리 · 서버 계속) 화면만 꺼질 수 있어요'))));
   const sel = (key) => h('select', { onchange: (e) => macCmd({ op: 'set', key, value: Number(e.target.value) }) },
     MAC_SEL[key].map(([v, t]) => h('option', { value: v, selected: Number(S[key]) === v }, t)).concat(MAC_SEL[key].some(([v]) => v === Number(S[key])) ? [] : [h('option', { value: S[key], selected: true }, String(S[key]))]));
   const tgl = (key) => h('input', { type: 'checkbox', checked: !!S[key], onchange: (e) => macCmd({ op: 'set', key, value: e.target.checked }) });

@@ -36,6 +36,27 @@ final class Net {
 
     static List<String> candidates(Context c) { return MainActivity.candidates(c); }
 
+    /** 넣어 둔 주소 + 맥이 알려 준 다른 주소(Wi-Fi · Tailscale). 잠에서 깬 직후엔 유선 주소가 1~2분 안 닿을 때가 있어
+     *  위젯·잠금 풀기는 다른 길로도 함께 찾는다. (앱 화면은 주소마다 로그인이 따로라 candidates 만 쓴다) */
+    static List<String> routes(Context c) {
+        List<String> l = new ArrayList<>(candidates(c));
+        for (String u : prefs(c).getString("alts", "").split(","))
+            if (PRIVATE.matcher(u).matches() && !l.contains(u)) l.add(u);
+        return l;
+    }
+    private static final java.util.regex.Pattern PRIVATE = java.util.regex.Pattern.compile(
+            "http://(10\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.|100\\.(6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.)[0-9.]{3,7}:[0-9]{2,5}");
+
+    /** 맥 상태(/api/mac)에 실려 온 맥의 주소들을 기억한다. */
+    static void learn(Context c, JSONObject mac) {
+        org.json.JSONArray a = mac.optJSONArray("addrs");
+        int port = mac.optInt("port", MainActivity.DEFAULT_PORT);
+        if (a == null || a.length() == 0) return;
+        StringBuilder s = new StringBuilder();
+        for (int i = 0; i < a.length() && i < 6; i++) s.append(i > 0 ? "," : "").append("http://").append(a.optString(i)).append(":").append(port);
+        prefs(c).edit().putString("alts", s.toString()).apply();
+    }
+
     // 마지막으로 닿은 주소를 1분 동안 다시 쓴다 — 위젯 다섯 개가 한꺼번에 새로 고칠 때 주소마다 매번 묻지 않게
     private static String lastBase;
     private static long lastAt;
@@ -44,12 +65,12 @@ final class Net {
 
     /** 지금 닿는 메인 맥 주소. 없으면 Fail. */
     static synchronized String base(Context c) throws Fail {
-        if (lastBase != null && System.currentTimeMillis() - lastAt < 60_000 && candidates(c).contains(lastBase)) return lastBase;
-        List<String> list = candidates(c);
+        if (lastBase != null && System.currentTimeMillis() - lastAt < 60_000 && routes(c).contains(lastBase)) return lastBase;
+        List<String> list = routes(c);
         if (list.isEmpty()) throw new Fail("라포 앱에서 먼저 메인 맥에 연결해 주세요", 0);
         String[] w = MainActivity.probeAny(c, list);           // 넣어 둔 주소들에 한꺼번에 물어보고 먼저 답한 것
         if (w != null) {
-            if (!w[1].isEmpty()) prefs(c).edit().putString(MainActivity.KEY_HOME, w[1]).apply();
+            if (!w[1].isEmpty() && candidates(c).contains(w[0])) prefs(c).edit().putString(MainActivity.KEY_HOME, w[1]).apply();
             lastBase = w[0];
             lastAt = System.currentTimeMillis();
             return w[0];

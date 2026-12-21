@@ -56,6 +56,8 @@ APP_KEY = os.environ.get("RAPPO_APP_KEY", "")
 OFFLINE_KEY = os.environ.get("RAPPO_OFFLINE_KEY", "")     # 폰 오프라인: 앱이 띄울 때마다 새로 만든 열쇠 (같은 폰의 다른 앱이 127.0.0.1 로 못 들어오게)
 WARM_SEC = max(30, int(os.environ.get("RAPPO_WARM_SEC", "120") or 120))
 OFFLINE_MSG = "오프라인이에요 — 메인 맥이 켜지면 할 수 있어요"
+# 맥 깨우기: NAS 의 nas/wake.py 주소들. 메인 맥은 state/wake.json {"nas": [...]} 에, 폰 오프라인은 앱이 RAPPO_WAKE_NAS 로 넘김
+WAKE_NAS = [x.strip() for x in os.environ.get("RAPPO_WAKE_NAS", "").split(",") if x.strip()]
 OFFLINE_BLOCK = {"/api/mac", "/api/ai", "/api/convsum", "/api/mailsum", "/api/handover", "/api/setup", "/api/password"}
 STATE = Path(os.environ.get("RAPPO_STATE", str(HERE / "state")))
 # 메뉴바 앱과 주고받는 곳 (앱이 RAPPO_BRIDGE 로 알려 줌). 명령은 app-cmd/*.json, 상태는 app-status.json
@@ -889,14 +891,51 @@ def mac_status() -> dict:
     st["stale"] = age > 40                      # 앱은 10초마다 씀 — 40초 넘게 그대로면 앱이 멈췄거나 꺼짐
     st["age"] = int(age)
     st.pop("pid", None)
+    st["port"] = PORT
     return st
+
+
+def wake_list() -> list[str]:
+    """맥을 깨워 줄 NAS 주소들 (http://IP:포트). 사설망·Tailscale 주소만."""
+    raw = WAKE_NAS or (_rw("wake.json").get("nas") or [])
+    out = []
+    for u in raw if isinstance(raw, list) else []:
+        m = re.fullmatch(r"(?:http://)?([0-9.]+):(\d{2,5})/?", str(u).strip())
+        if m and allowed_ip(m.group(1)) and not m.group(1).startswith("127."):
+            out.append(f"http://{m.group(1)}:{m.group(2)}")
+    return out[:4]
+
+
+def wake_mac() -> dict:
+    """폰 오프라인 라포에서 '맥 깨우기': NAS 에 부탁해 매직 패킷을 보낸다 (먼저 답한 곳 하나)."""
+    import urllib.request
+    errs = []
+    for u in wake_list():
+        try:
+            req = urllib.request.Request(u + "/wake", data=b"{}", method="POST", headers={"X-Rappo": "1", "Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=4) as r:
+                j = json.loads(r.read(4096) or b"{}")
+            if j.get("ok"):
+                return {"ok": True, "msg": "맥을 깨우는 중이에요 — 30초쯤 뒤 다시 연결돼요"}
+            errs.append(str(j.get("error") or j.get("msg") or "거절"))
+        except Exception as e:
+            errs.append(type(e).__name__)
+    if not wake_list():
+        return {"ok": False, "msg": "깨워 줄 NAS 를 아직 몰라요 — 메인 맥이 켜져 있을 때 앱을 한 번 열어 주세요"}
+    return {"ok": False, "msg": "NAS 에 닿지 않았어요 — 폰의 Tailscale 이 켜져 있는지 봐 주세요"}
 
 
 def mac_command(d: dict) -> dict:
     op = str(d.get("op") or "")
     cmd = {"op": op, "id": secrets.token_hex(8)}
-    if op in ("run", "runRecord", "displayOff", "cancelYield"):
+    if op in ("run", "runRecord", "displayOff", "cancelYield", "sleep"):
         pass
+    elif op == "unlockEnroll":             # 폰에서 잠금 풀기: 서버는 나르기만, 서명 확인은 맥 앱이 (app/Unlock.swift)
+        cmd["pub"] = re.sub(r"[^A-Za-z0-9+/=]", "", str(d.get("pub") or ""))[:400]
+        cmd["name"] = re.sub(r"[^\w .\-가-힣]", "", str(d.get("name") or ""))[:40]
+    elif op in ("unlockBegin", "unlock"):
+        cmd["key"] = re.sub(r"[^a-f0-9]", "", str(d.get("key") or ""))[:64]
+        cmd["sig"] = re.sub(r"[^A-Za-z0-9+/=]", "", str(d.get("sig") or ""))[:200]
     elif op == "release":                  # 넘겨주기 끝: 이 맥은 접속 모드로 (새 메인에 붙을 로그인 토큰을 함께 받음)
         cmd["token"] = re.sub(r"[^A-Za-z0-9_\-]", "", str(d.get("token") or ""))[:100]
     elif op == "yield":                    # 다른 맥이 메인이 되려 함: 정리를 끝내고 넘겨줄 준비
@@ -2486,7 +2525,8 @@ class H(BaseHTTPRequestHandler):
             # 앱을 열 때마다: 유지하는 로그인이면 서버 만료와 쿠키를 다시 1년으로 (자동 로그인)
             if uid and not self.headers.get("Authorization", "").startswith("Bearer ") and renew_session(self.sid()):
                 extra = {"Set-Cookie": f"{COOKIE}={self.sid()}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_DAYS * 86400}"}
-            out = {"ok": bool(uid), "user": uid, "setup": not users(), "local": self.local(), "admin": is_admin(uid) if uid else False, "offline": OFFLINE}
+            out = {"ok": bool(uid), "user": uid, "setup": not users(), "local": self.local(), "admin": is_admin(uid) if uid else False, "offline": OFFLINE,
+                   "wake": bool(OFFLINE and uid and wake_list())}
             mid = self.headers.get("X-Rappo-Mac-Id", "")
             if uid and mid:                # 접속 맥 앱: 붙어 있다고 적어 두고, 새 메인으로 골랐으면 알려 줌
                 note_client(mid, unquote(self.headers.get("X-Rappo-Mac-Name", "")), self.client_address[0], uid)
@@ -2505,6 +2545,10 @@ class H(BaseHTTPRequestHandler):
                 if not is_admin(self.user()):
                     return self.json({"error": "관리자만 볼 수 있어요"}, 403)
                 return self.json(mac_status())
+            if u.path == "/api/wake":      # 폰 앱이 기억해 둘 '맥 깨우기' NAS 주소 (관리자만)
+                if not is_admin(self.user()):
+                    return self.json({"error": "관리자만 볼 수 있어요"}, 403)
+                return self.json({"nas": wake_list()})
             if u.path == "/api/stamp":
                 return self.json({"v": data_stamp(wait=False) or data_stamp()})
             if u.path == "/api/tasks":
@@ -2618,6 +2662,10 @@ class H(BaseHTTPRequestHandler):
                     return self.json(mac_command(self.body()))
                 except RuntimeError as e:
                     return self.json({"error": str(e)}, 503)
+            if u.path == "/api/wake":
+                if not OFFLINE:
+                    return self.json({"ok": True, "msg": "메인 맥은 이미 켜져 있어요"})
+                return self.json(wake_mac())
             if u.path == "/api/tasks":
                 return self.json(add_task(self.body()), 201)
             if u.path == "/api/base":
