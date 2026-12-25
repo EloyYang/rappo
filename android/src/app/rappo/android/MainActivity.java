@@ -103,6 +103,7 @@ public class MainActivity extends Activity {
             return WindowInsets.CONSUMED;
         });
         setContentView(root);
+        Update.changed = updDraw;
         List<String> urls = savedUrls(this);
         server = urls.isEmpty() ? null : urls.get(0);
         if (server == null) showSetup(null);
@@ -275,6 +276,7 @@ public class MainActivity extends Activity {
         bp.topMargin = dp(18);
         box.addView(go, bp);
         box.addView(note);
+        updateSection(box);
         offlineSection(box);
         sv.addView(box);
         setupView = sv;
@@ -619,11 +621,118 @@ public class MainActivity extends Activity {
             root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
         if (web.getParent() == null) root.addView(web, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        drawUpdate();
         String h = pendingHash;
         pendingHash = null;
         if (h != null) { web.loadUrl(server + "/" + h); return; }
         if (saved != null && web.restoreState(saved) != null) return;
         web.loadUrl(server + "/");
+    }
+
+    // ---------- 새 버전 알림 (Update) ----------
+    View updCard;             // 라포 화면 위의 카드
+    Runnable updSettings;     // 설정 화면의 '앱 버전' 다시 쓰기
+    final Runnable updDraw = () -> { if (!isFinishing()) { drawUpdate(); if (updSettings != null && setupView != null) updSettings.run(); } };
+
+    Button smallButton(String s, boolean main, View.OnClickListener f) {
+        Button b = new Button(this);
+        b.setText(s);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        b.setTextColor(main ? Color.WHITE : FG);
+        b.setBackground(round(main ? ACCENT : FIELD, main ? ACCENT : LINE, 10));
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setPadding(dp(16), 0, dp(16), 0);
+        b.setStateListAnimator(null);
+        b.setOnClickListener(f);
+        return b;
+    }
+
+    /** 카드는 라포 화면을 가리지 않게 맨 위에 두고, 웹을 그만큼 아래로 내린다. */
+    void drawUpdate() {
+        if (updCard != null) { root.removeView(updCard); updCard = null; }
+        if (web == null || web.getParent() != root) return;
+        Update.Info i = Update.found(this);
+        if (i == null || !Update.showCard(this)) { pushWeb(0); return; }
+        boolean down = Update.state == Update.State.DOWNLOADING, inst = Update.state == Update.State.INSTALLING, ready = Update.state == Update.State.READY;
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(16), dp(12), dp(16), dp(12));
+        card.setBackground(round(FIELD, LINE, 12));
+        card.addView(text(down ? "내려받는 중 " + Update.percent + "%" : inst ? "설치 화면을 여는 중…" : ready ? "새 버전 " + Update.josa(i.name, false) + " 받았어요" : "새 버전 " + Update.josa(i.name, true) + " 있어요", 15, FG, true));
+        if (down) {
+            android.widget.ProgressBar bar = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+            bar.setProgress(Update.percent);
+            card.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(20)));
+        } else if (!inst && !ready) {
+            card.addView(text("지금 " + Update.mine(this).versionName + (i.size > 0 ? String.format(Locale.ROOT, " · %.1fMB", i.size / 1048576.0) : ""), 12, MUTED, false));
+        }
+        String m = down ? "다 받으면 라포가 맞는지 확인하고 설치 화면을 열어요." : !Update.message.isEmpty() ? Update.message : ready || inst ? "" : i.note;
+        if (!m.isEmpty()) { TextView t = text(m, 13, down ? MUTED : FG, false); t.setPadding(0, dp(4), 0, 0); card.addView(t); }
+        if (!inst) {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.END);
+            row.setPadding(0, dp(10), 0, 0);
+            row.addView(down ? smallButton("취소", false, v -> Update.stop()) : smallButton("나중에", false, v -> Update.later(this)), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
+            if (!down) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
+                lp.leftMargin = dp(8);
+                row.addView(smallButton(ready ? "설치" : "업데이트", true, v -> Update.start(this)), lp);
+            }
+            card.addView(row);
+        }
+        FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
+        cp.setMargins(dp(12), dp(8), dp(12), 0);
+        updCard = card;
+        root.addView(card, root.indexOfChild(web) + 1, cp);
+        card.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> { if (v == updCard) v.post(() -> { if (v == updCard) pushWeb(v.getHeight() + dp(16)); }); });
+    }
+
+    void pushWeb(int top) {
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) web.getLayoutParams();
+        if (lp.topMargin == top) return;
+        lp.topMargin = top;
+        web.setLayoutParams(lp);
+    }
+
+    /** 설정 화면: 지금 버전 · 확인 · 알림 켜고 끄기 */
+    void updateSection(LinearLayout box) {
+        TextView h = text("앱 버전", 13, MUTED, true);
+        h.setPadding(0, dp(32), 0, dp(6));
+        box.addView(h);
+        box.addView(text("지금 버전 " + Update.mine(this).versionName, 15, FG, false));
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(6), 0, dp(2));
+        TextView st = text("", 13, MUTED, false);
+        row.addView(st, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        Button b = smallButton("확인", false, v -> {
+            if (Update.state == Update.State.DOWNLOADING) Update.stop();
+            else if (Update.found(this) != null) Update.start(this);
+            else Update.check(this, true);
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42));
+        lp.leftMargin = dp(10);
+        row.addView(b, lp);
+        box.addView(row);
+        Switch sw = new Switch(this);
+        sw.setText("새 버전 알림");
+        sw.setTextColor(FG);
+        sw.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        sw.setChecked(Update.on(this));
+        sw.setOnCheckedChangeListener((x, on) -> Update.setOn(this, on));
+        box.addView(sw, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+        updSettings = () -> {
+            Update.Info i = Update.found(this);
+            Update.State s = Update.state;
+            boolean busy = s == Update.State.CHECKING || s == Update.State.INSTALLING;
+            st.setText(s == Update.State.CHECKING ? "확인하는 중…" : s == Update.State.DOWNLOADING ? "내려받는 중 " + Update.percent + "%" : s == Update.State.INSTALLING ? "설치 화면을 여는 중…"
+                    : !Update.message.isEmpty() ? Update.message : i != null ? "새 버전 " + Update.josa(i.name, true) + " 있어요" : "하루에 한 번, 앱을 열 때 확인해요");
+            b.setText(s == Update.State.DOWNLOADING ? "취소" : s == Update.State.READY ? "설치" : i != null ? "업데이트" : "확인");
+            b.setEnabled(!busy);
+        };
+        updSettings.run();
     }
 
     // 위젯이 넘겨준 화면 이름 — 라포 웹 안의 화면(#view=…)과 노트(#note=…)만 받는다
@@ -818,6 +927,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        Update.auto(this);
         if (web != null) { web.onResume(); web.resumeTimers(); }
         if (offSave != null && setupView != null) offSave.run();     // 권한 화면에서 돌아오면 상태를 다시
         if (offline) { ui.removeCallbacks(checkMain); ui.postDelayed(checkMain, 5_000); }
@@ -839,6 +949,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (Update.changed == updDraw) Update.changed = null;
         ui.removeCallbacksAndMessages(null);
         if (offline) Offline.stop(this);
     }
