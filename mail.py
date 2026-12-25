@@ -4,6 +4,7 @@
   전체 디스크 접근 권한이 필요하다 (카톡을 읽을 때와 같은 권한).
 - 카톡과 같은 기준: 이미 본 메일은 다시 뽑지 않고, 새로 온 메일 중 '내가 쓴 메일'이 있는 대화만 AI 에 물어본다.
   (내가 답장해서 수락·약속한 것만 할 일이 된다 — 받기만 한 요청·광고·뉴스레터는 건너뜀)
+- 자동 발송 메일 중 GitHub 의 문제 메일(되풀이되는 실행 실패 · 보안 경고 · 예약 실행 중지)은 예외로 챙긴다.
 - 할 일이 나온 대화만 <저장 폴더>/메일/메일 YYYY-MM.md 에 짧게 남기고, 할 일의 🔗 가 그 노트를 가리킨다.
   노트에는 메일 앱에서 바로 여는 링크(message://)가 함께 있다.
 """
@@ -409,6 +410,105 @@ def _judge(m: dict) -> dict | None:
     return None
 
 
+# ---------- GitHub 문제 메일 ----------
+# 자동 발송 메일은 AI 에 묻지 않고 거르지만, GitHub 이 보낸 '문제' 메일만은 제목으로 알아보고 챙긴다 (광고·성공 알림은 그대로 거름).
+GH_REPO = r"[\w.-]+/([\w.-]+)"
+GH_RUN = re.compile(rf"^\[{GH_REPO}\] (?:PR )?run failed: (.+?)(?: - .*)?$", re.I)
+GH_STOP = re.compile(r"workflows? .*\b(?:will be|has been|have been|was|were) (?:automatically )?disabled|scheduled workflows? .*disabled", re.I)
+GH_SEC = re.compile(r"vulnerabilit|dependabot alert|secret scanning|secrets? (?:detected|found|exposed|leaked)|token.*(?:found|exposed|leaked)|security alert", re.I)
+GH_TALK = re.compile(r"\((?:PR|Issue|Discussion) #\d+\)\s*$|^(?:re|fwd?)\s*:", re.I)   # 이슈·PR 대화는 문제 알림이 아니다
+GH_TWICE = timedelta(days=3)     # 실행 실패는 이 안에 2번 이상일 때만 할 일로
+
+
+def gh_problem(m: dict) -> dict | None:
+    """GitHub 문제 메일이면 {key: 같은 문제끼리 묶는 열쇠, repo, what, task, again, need: 할 일로 만들 횟수}"""
+    if not re.search(r"@(?:[\w-]+\.)*github\.com$", m["from"]):
+        return None
+    s = re.sub(r"\s+", " ", m["subject"]).strip()
+    if GH_TALK.search(s):
+        return None
+    a = GH_RUN.match(s)
+    if a:
+        repo, wf = a.group(1), a.group(2).strip()[:40]
+        return {"key": f"run|{repo}|{wf}", "repo": repo, "what": f"{wf} 실행 실패", "need": 2,
+                "task": f"{repo} '{wf}' 실패 고치기", "again": f"{repo} '{wf}' 다시 실패 고치기"}
+    b = re.search(rf"\[{GH_REPO}\]", s) or re.search(rf"\bin {GH_REPO}", s)
+    repo = b.group(1).rstrip(".") if b else ""
+    kind = ("stop", "예약 실행 중지") if GH_STOP.search(s) else ("sec", "보안 경고") if GH_SEC.search(s) else None
+    if not kind:
+        return None
+    name = repo or "GitHub"
+    return {"key": f"{kind[0]}|{repo}", "repo": repo, "what": kind[1], "need": 1,
+            "task": f"{name} {kind[1]} 확인하기", "again": f"{name} {kind[1]} 다시 확인하기"}
+
+
+def _todo_state(root: Path, task: str, tid: str) -> str:
+    """할 일.md 에서 이 할 일의 지금 상태: open · done(끝냈거나 줄이 없음) · dropped(지움 — 다시 만들지 않기)"""
+    p = tasks.note_path(root)
+    for line in (p.read_text(encoding="utf-8").splitlines() if p.exists() else []):
+        a = re.match(r"^\s*-\s+\[(.)\]\s+(.+)$", line)
+        if not a:
+            continue
+        body = re.split(r"\s(?:⏫|🔼|🔽|📅|⏰|👤|💬|🔗|📝|🆔)", " " + a.group(2))[0]
+        if f"🆔 {tid}" in line or tasks._norm(body) == tasks._norm(task):
+            return {"x": "done", "X": "done", "-": "dropped"}.get(a.group(1), "open")
+    return "done"
+
+
+def github_issues(root: Path, db: Path, rows: list[dict], st: dict) -> list[dict]:
+    """GitHub 문제 메일을 같은 문제끼리 묶어 → 확인할 메일 줄. 되풀이되면 할 일을 하나만 만든다.
+    끝낸 뒤 다시 되풀이되면 새로 만들고, 지운 할 일은 다시 만들지 않는다."""
+    log: dict = st.setdefault("ghtodo", {})       # {열쇠: {task, tid, seen: 열려 있는 것을 마지막으로 본 때, closed: 이 뒤 메일만 센다}}
+    groups: dict = {}
+    for m in rows:
+        g = None if m["me"] else gh_problem(m)
+        if g:
+            groups.setdefault(g["key"], (g, []))[1].append(m)
+    now = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
+    for v in log.values():
+        if v.get("closed") or v.get("dropped"):
+            continue
+        s = _todo_state(root, v["task"], v["tid"])
+        if s == "open":
+            v["seen"] = now
+        elif s == "dropped":
+            v["dropped"] = True
+        else:
+            v["closed"] = v["seen"]
+    items = []
+    files = _emlx_index(db, {max(ms, key=lambda m: m["when"])["id"] for _, ms in groups.values()}) if groups else {}
+    for key, (g, ms) in groups.items():
+        ms.sort(key=lambda m: m["when"])
+        last, info = ms[-1], {}
+        if last["id"] in files:
+            try:
+                info = read_emlx(files[last["id"]])
+            except Exception:
+                info = {}
+        mid = info.get("mid", "")
+        who = f"GitHub · {g['repo']}" if g["repo"] else "GitHub"
+        many = f"최근 {MAIL_DAYS}일 {len(ms)}번 · " if len(ms) > 1 else ""
+        why = f"{g['what']} · {many}마지막 {last['when'].month}/{last['when'].day} {last['when']:%H:%M}"
+        if not last["read"]:
+            items.append({"id": last["key"], "when": f"{last['when']:%Y-%m-%d %H:%M}", "from": who, "subject": last["subject"],
+                          "why": why, "task": g["task"], "due": "", "link": f"message://{quote(mid, safe='')}" if mid else ""})
+        old = log.get(key)
+        if old and not old.get("closed"):          # 아직 열려 있거나, 지워서 더 만들지 않는 것
+            continue
+        fresh = [m for m in ms if not old or f"{m['when']:%Y-%m-%d %H:%M:%S}" > old["closed"]]
+        if sum(last["when"] - m["when"] <= GH_TWICE for m in fresh) < g["need"]:
+            continue
+        task = f"{g['again']} ({last['when'].month}/{last['when'].day})" if old else g["task"]
+        one = {**last, "name": "GitHub", "mid": mid, "to": [], "text": clean_body(info.get("body") or last["summary"])}
+        note, head = _save_note(root, [one], [one])
+        link = f"{note}#{head}"
+        n = tasks.add(root, [{"task": task, "kind": "할일", "due": "", "time": "", "prio": "높음", "context": why}],
+                      "GitHub", link, f"메일 {last['when'].month}/{last['when'].day}")
+        log[key] = {"task": task, "tid": hashlib.sha1(f"{link}|{task}".encode()).hexdigest()[:6], "seen": now}
+        print(f"  할 일 · GitHub 문제 메일 {len(ms)}통: {'+' + str(n) if n else '없음 (이미 있음)'}", flush=True)
+    return items
+
+
 def inbox(root: Path, db: Path, rows: list[dict], st: dict, limit: int = JUDGE_MAX) -> int:
     """안 읽은 받은 메일 중 로컬 AI 가 '확인해야 한다'고 본 것만 라포 홈에 보여 줄 목록으로.
     한 번 판단한 메일은 다시 묻지 않고, 메일 앱에서 읽으면 목록에서 빠진다."""
@@ -455,13 +555,18 @@ def inbox(root: Path, db: Path, rows: list[dict], st: dict, limit: int = JUDGE_M
                 n = tasks.add(root, [item], _who(m), f"{note}#{head}", f"메일 {m['when'].month}/{m['when'].day}")
                 judged[m["key"]]["added"] = bool(n)
                 print(f"  할 일 · 받은 메일 '{m['subject'][:30]}': {'+' + str(n) if n else '없음 (이미 있음)'}", flush=True)
-    items = []
+    try:
+        items = github_issues(root, db, rows, st)
+    except Exception as e:
+        items = []
+        print(f"  ! GitHub 메일 보기 실패: {e}", file=sys.stderr)
     for m in sorted(unread, key=lambda m: m["when"], reverse=True):
         j = judged.get(m["key"])
         if j and j["need"]:
             mid = j.get("mid") or ""
             items.append({"id": m["key"], "when": f"{m['when']:%Y-%m-%d %H:%M}", "from": _who(m), "subject": m["subject"],
                           "why": j["why"], "task": j.get("task", ""), "due": j.get("due", ""), "link": f"message://{quote(mid, safe='')}" if mid else ""})
+    items.sort(key=lambda x: x["when"], reverse=True)
     # 최근 받은 메일 (확인할 메일이 없어도 카드에서 보고 골라 할 일로 만들 수 있게) — 제목·보낸 사람·앞부분만
     recent = []
     got = sorted([m for m in rows if not m["me"]], key=lambda m: m["when"], reverse=True)[:RECENT_MAX]
