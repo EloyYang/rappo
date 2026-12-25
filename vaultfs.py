@@ -62,3 +62,50 @@ def ensure_dir(p: Path) -> Path:
         alt = p.with_name(p.name + " 방")
         alt.mkdir(parents=True, exist_ok=True)
         return alt
+
+
+def read_if_exists(p: Path) -> str | None:
+    """내용. 파일이 없을 때만 None — 못 읽는 것(연결 문제)을 '없음'으로 보고 새로 덮어쓰지 않게 오류는 그대로 낸다."""
+    try:
+        with open(p, encoding="utf-8", newline="") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def save_text(p: Path, text: str) -> bool:
+    """바뀐 것만 저장한다 (썼으면 True). 같은 폴더에 새 파일로 다 쓴 뒤 바꿔 끼운다.
+    맥이 자다 깨어 NAS 에 다시 이어지면, 전에 열었던 파일이 고장 난 연결에 묶여 그 파일만 EBADF 로 안 써질 때가 있다.
+    새 파일은 그 연결을 거치지 않고, 쓰다가 끊겨도 원래 노트가 남는다. 끝까지 안 되면 OSError."""
+    p = real(Path(p))
+    data = text.encode("utf-8")
+    try:
+        if p.read_bytes() == data:
+            return False
+    except OSError:                       # 없거나 못 읽음 → 새로 쓴다
+        pass
+    tmp = p.with_name(f".rappo-{os.getpid()}-{time.time_ns()}.tmp")     # 점으로 시작: 옵시디언에 안 보임
+    err: OSError | None = None
+    for i in range(2):
+        made = False
+        try:
+            with open(tmp, "wb") as f:
+                made = True
+                f.write(data)
+            os.replace(tmp, p)
+            return True
+        except OSError as e:
+            err = e
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            if not made:                  # 이 폴더에 새 파일을 못 만들면 (이름 형식 차이) 예전처럼 바로 쓴다
+                try:
+                    p.write_bytes(data)
+                    return True
+                except OSError as e2:
+                    err = e2
+            if i == 0:
+                time.sleep(0.5)
+    raise err

@@ -21,6 +21,7 @@ import csv
 import io
 import json
 import re
+import sys
 import unicodedata
 import zipfile
 from collections import Counter
@@ -28,6 +29,7 @@ from datetime import datetime
 from pathlib import Path
 
 from rappo import ensure_dir, q, read_fm, real, safe
+from vaultfs import read_if_exists, save_text
 
 WEEK = "월화수목금토일"
 
@@ -127,7 +129,9 @@ def load_export(path: Path) -> list[tuple[str, list]]:
 
 # ---------- 저장소 (중복 제거 병합) ----------
 def merge(store: Path, room: str, msgs: list, meta: dict | None = None) -> list:
-    old = json.loads(store.read_text(encoding="utf-8")) if store.exists() else {"messages": []}
+    store = real(store)
+    t = read_if_exists(store)
+    old = json.loads(t) if t is not None else {"messages": []}
     oc = Counter(tuple(m) for m in old["messages"])
     nc = Counter(tuple(m) for m in msgs)
     keep = oc | nc  # 같은 메시지는 두 쪽 중 많은 횟수만큼
@@ -137,7 +141,7 @@ def merge(store: Path, room: str, msgs: list, meta: dict | None = None) -> list:
     merged = sorted((list(k) for k, c in keep.items() for _ in range(c)), key=lambda m: (m[0], order[tuple(m)]))
     store = ensure_dir(store.parent) / store.name
     meta = meta or old.get("meta") or {}
-    store.write_text(json.dumps({"room": room, "messages": merged, "meta": meta}, ensure_ascii=False), encoding="utf-8")
+    save_text(store, json.dumps({"room": room, "messages": merged, "meta": meta}, ensure_ascii=False))
     return merged
 
 
@@ -179,6 +183,20 @@ def detect_me(rooms: dict[str, list], given: list[str]) -> set[str]:
 
 
 # ---------- 노트 ----------
+_FAILED: list[str] = []      # 이번 정리에서 저장하지 못한 것
+
+
+def attempt(what: str, fn, *a, **k):
+    """하나가 안 돼도 나머지는 계속 정리한다. 못 한 것은 기록에 남기고, 다음 정리 때 저절로 다시 해 본다."""
+    try:
+        return fn(*a, **k)
+    except (OSError, ValueError) as e:
+        _FAILED.append(what)
+        why = e.strerror if isinstance(e, OSError) and e.strerror else type(e).__name__
+        print(f"  ! 카카오톡: {what} 저장 못 함 ({why}) — 다음 정리 때 다시", file=sys.stderr)
+        return None
+
+
 def link(name: str, names: dict[str, Path], table: bool = False) -> str:
     p = names.get(name)
     if not p:
@@ -242,7 +260,7 @@ def render_room(kdir: Path, room: str, msgs: list, me: set[str], names: dict[str
             who_s = "나" if who in me else link(who, names)
             text = text.replace("\n", "<br>")
             body.append(f"`{ts[11:16]}` **{who_s}**: {text}\n")
-        real(mdir / f"{title} {ym}.md").write_text(
+        attempt(f"{title} {ym}", save_text, mdir / f"{title} {ym}.md",
             "---\n"
             f"room: {q(room)}\n"
             + (f"chat_key: {q(key)}\n" if key else "")
@@ -254,14 +272,13 @@ def render_room(kdir: Path, room: str, msgs: list, me: set[str], names: dict[str
             "---\n"
             f"# {room} · {ym}\n\n"
             f"[[{title}|← {room}]]\n" + "".join(body),
-            encoding="utf-8",
         )
 
     month_links = "\n".join(
         f"| [[{title} {ym}\\|{ym}]] | {len(months[ym])} |" for ym in sorted(months, reverse=True)
     )
     first, last = (msgs[0][0][:10], msgs[-1][0][:10]) if msgs else ("", "")
-    real(kdir / f"{title}.md").write_text(
+    attempt(title, save_text, kdir / f"{title}.md",
         "---\n"
         f"room: {q(room)}\n"
         + (f"chat_key: {q(key)}\n" if key else "")
@@ -276,7 +293,6 @@ def render_room(kdir: Path, room: str, msgs: list, me: set[str], names: dict[str
         "## 참여자\n"
         + "\n".join(f"- {link(o, names)}" for o in others)
         + "\n\n## 월별 대화\n\n| 월 | 메시지 |\n|---|---|\n" + month_links + "\n",
-        encoding="utf-8",
     )
     return {"room": room, "title": title, "kind": kind, "others": others,
             "first": first, "last": last, "count": len(msgs)}
@@ -303,10 +319,11 @@ def refresh_contact_kakao(contact: Path, rooms: list[dict], names: dict[str, Pat
         t = re.sub(r"^last_kakao:.*$", f"last_kakao: {last}", t, count=1, flags=re.M)
     else:
         t = t.replace("tags: [연락처]", f"tags: [연락처]\nlast_kakao: {last}", 1)
-    contact.write_text(t, encoding="utf-8")
+    save_text(contact, t)
 
 
 def run(src: Path, root: Path, me_names: list[str], from_db: bool = False, min_msgs: int = 1):
+    _FAILED.clear()
     # 디스크에 있는 이름으로 — 아니면 목록은 나와도 파일이 안 열림 (NAS 한글 NFC/NFD)
     cdir, kdir, store = real(root / "연락처"), real(root / "카톡"), real(root / ".kakao")
     if not src.exists():
@@ -322,24 +339,24 @@ def run(src: Path, root: Path, me_names: list[str], from_db: bool = False, min_m
             if len({m[1] for m in msgs}) > 2:  # 단체방 헤더는 "방이름 N 님과..." → 인원수 제거
                 room = re.sub(r" \d+$", "", room)
             if msgs:
-                merge(store / f"{safe(room)}.json", room, msgs)
+                attempt(room, merge, store / f"{safe(room)}.json", room, msgs)
                 print(f"카카오톡: {f.name} → {room} ({len(msgs)}개)")
 
     if from_db:
         import kakao_db
         db_rooms, db_meta = kakao_db.extract(person_only=True)  # 브랜드·알림톡(채널) 제외
         for room, msgs in db_rooms.items():
-            merge(store / f"{safe(room)}.json", room, msgs, meta=db_meta.get(room))
+            attempt(room, merge, store / f"{safe(room)}.json", room, msgs, meta=db_meta.get(room))
         print(f"카카오톡 DB: 사람·단체방 {len(db_rooms)}개 읽음 (브랜드·알림톡 제외)")
         if kakao_db.CARD_MSGS:
             import spend
-            spend.from_kakao_card(root, kakao_db.CARD_MSGS)
+            attempt("현대카드 소비", spend.from_kakao_card, root, kakao_db.CARD_MSGS)
         if kakao_db.SHINHAN_MSGS:
             import spend
-            spend.from_shinhan(root, kakao_db.SHINHAN_MSGS)
+            attempt("신한카드 소비", spend.from_shinhan, root, kakao_db.SHINHAN_MSGS)
         if kakao_db.PAY_MSGS:
             import spend
-            spend.from_kakao_pay(root, kakao_db.PAY_MSGS)
+            attempt("카카오페이 소비", spend.from_kakao_pay, root, kakao_db.PAY_MSGS)
 
     names = name_index(cdir)
     phones = phone_index(cdir)
@@ -347,7 +364,9 @@ def run(src: Path, root: Path, me_names: list[str], from_db: bool = False, min_m
     # 저장소의 모든 방 + 메타 로드
     all_rooms, meta = {}, {}
     for s in sorted(store.glob("*.json")):
-        d = json.loads(s.read_text(encoding="utf-8"))
+        d = attempt(s.stem, lambda: json.loads(s.read_text(encoding="utf-8")))
+        if d is None:
+            continue
         all_rooms[d["room"]] = d["messages"]
         meta[d["room"]] = d.get("meta") or {}
 
@@ -375,15 +394,17 @@ def run(src: Path, root: Path, me_names: list[str], from_db: bool = False, min_m
             t = auto_title(v, me, taken) or r
             taken |= {t, safe(t)}
             titles[r] = t
-    drop_stale(kdir, titles, root.parent.parent / ".trash")
-    infos = [render_room(kdir, titles.get(room, room), msgs, me, names, key=room if room in titles else "")
+    attempt("이름이 바뀐 방 정리", drop_stale, kdir, titles, root.parent.parent / ".trash")
+    infos = [attempt(titles.get(room, room), render_room, kdir, titles.get(room, room), msgs, me, names, key=room if room in titles else "")
              for room, msgs in rooms.items()]
+    infos = [i for i in infos if i]
     per_contact: dict[Path, list] = {}
     for info in infos:
         for o in info["others"]:
             if o in names:
                 per_contact.setdefault(names[o], []).append(info)
     for c, rs in per_contact.items():
-        refresh_contact_kakao(c, rs, names)
+        attempt(f"연락처 {c.stem}", refresh_contact_kakao, c, rs, names)
     linked = sorted({names[o].stem for i in infos for o in i["others"] if o in names})
-    print(f"카카오톡: 저장 {len(infos)}개 방 / 후보 {len(all_rooms)}개 · 연락처 연동 {len(linked)}명")
+    print(f"카카오톡: 저장 {len(infos)}개 방 / 후보 {len(all_rooms)}개 · 연락처 연동 {len(linked)}명"
+          + (f" · 저장 못 한 것 {len(_FAILED)}개" if _FAILED else ""))

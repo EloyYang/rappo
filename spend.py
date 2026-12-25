@@ -12,7 +12,7 @@ import re
 import sys
 from datetime import datetime
 from pathlib import Path
-from vaultfs import ensure_dir, real
+from vaultfs import ensure_dir, read_if_exists, real, save_text
 
 # 분류: 생활 · 의료 · 사치 · 여가 · 사교 (모르면 기타). 옵시디언 소비 화면에서 건별·가게별로 바꿀 수 있다.
 CATS = [
@@ -98,13 +98,15 @@ def save(root: Path, pays: list[dict]) -> int:
         by_month.setdefault(f"{p['dt']:%Y-%m}", []).append(p)
     added = 0
     for month, ps in by_month.items():
-        f = d / f"{month}.md"
-        text = f.read_text(encoding="utf-8") if f.exists() else HEAD.format(month=month)
+        f = real(d / f"{month}.md")
+        text = read_if_exists(f)
+        if text is None:
+            text = HEAD.format(month=month)
         have = set(re.findall(r"\^[pc]([0-9a-fk]+)", text))
         new = [p for p in sorted(ps, key=lambda x: x["dt"]) if p["id"] not in have]
         if not new:
             continue
-        f.write_text(text.rstrip("\n") + "\n" + "\n".join(_line(p) for p in new) + "\n", encoding="utf-8")
+        save_text(f, text.rstrip("\n") + "\n" + "\n".join(_line(p) for p in new) + "\n")
         added += len(new)
     dash = real(d / "소비 대시보드.md")
     if not dash.exists():
