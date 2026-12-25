@@ -379,9 +379,9 @@ async function homePage() {
   const cats = sp.byCat || [...(sp.recent || []).reduce((m, r) => m.set(r.cat, (m.get(r.cat) || 0) + r.amount), new Map())].filter(([, v]) => v > 0).sort((x, y) => y[1] - x[1]);   // 예전 서버: 최근 결제로
   const pickCat = (c) => { spendCat = c; spendMonth = ''; page = 'spend'; render(); };
   const csum = cats.reduce((a, x) => a + x[1], 0) || 1;
-  const spendCard = card('이번 달 소비 · 분류별', sp.count, go('spend'), cats.length ? h('div', { cls: 'donut-wrap home-donut' }, donut(cats, sp.total, pickCat),
+  const spendCard = card('이번 달 소비 · 분류별', sp.count, go('spend'), cats.length ? h('div', { cls: 'donut-wrap home-donut' }, linkDonut(donut(cats, sp.total, pickCat),
     h('div', { cls: 'list donut-legend' }, cats.map(([c, v]) => h('div', { cls: 'sp-cat', onclick: () => pickCat(c) },
-      h('div', { cls: 'sp-cat-top' }, h('span', { cls: 'dot', style: `background:${CAT_COL[c] || '#8a8a93'}` }), h('span', { cls: 't' }, CAT_NAME[c] || c), h('b', {}, won(v)), h('span', { cls: 'm' }, `${Math.round(v / csum * 100)}%`))))))
+      h('div', { cls: 'sp-cat-top' }, h('span', { cls: 'dot', style: `background:${CAT_COL[c] || '#8a8a93'}` }), h('span', { cls: 't' }, CAT_NAME[c] || c), h('b', {}, won(v)), h('span', { cls: 'm' }, `${Math.round(v / csum * 100)}%`)))))))
     : empty('이번 달 결제가 없어요'));
   const now = new Date();
   return [head(hello, `${now.getMonth() + 1}월 ${now.getDate()}일 ${WEEK[now.getDay()]}요일 · 연락 · 할 일 · 메일 · 소비`,
@@ -1524,24 +1524,59 @@ async function calendarPage() {
   return [head('캘린더', '맥 캘린더 · 구글 캘린더 — 메인 맥의 Rappo 가 가져오고, 여기서 고치면 다시 넣어요'), await calendarCard(true)];
 }
 
-// 도넛 차트 (분류별) — 누르면 그 분류만
+// 막대에 마우스를 올리면(폰은 누르면) 바로 위에 금액 말풍선. tips[i] = [이름, 금액, 건수(모르면 undefined)]
+function barTips(box, cols, bar, tips) {
+  const tip = document.createElement('div'); tip.className = 'sp-tip';
+  const off = () => { tip.classList.remove('show'); cols.forEach((c) => c.classList.remove('hot')); };
+  cols.forEach((col, i) => col.addEventListener('mouseenter', () => {
+    const [name, v, n] = tips[i];
+    off(); col.classList.add('hot');
+    tip.textContent = '';
+    for (const [tag, txt] of [['span', name], ['b', won(v)], ['span', n ? `${n}건` : v || n === undefined ? '' : '결제 없음']]) if (txt) { const e = document.createElement(tag); e.textContent = txt; tip.append(e); }
+    let top = 0;                                   // 화면 배율(zoom)에 흔들리지 않게 offset 으로 잰다
+    for (let e = col.querySelector(bar); e && e !== box; e = e.offsetParent) top += e.offsetTop;
+    const w = tip.offsetWidth / 2;
+    tip.style.left = Math.max(w, Math.min(box.clientWidth - w, col.offsetLeft + col.offsetWidth / 2)) + 'px';
+    tip.style.top = top - 6 + 'px';
+    tip.classList.add('show');
+  }));
+  box.addEventListener('mouseleave', off);
+  box.append(tip);
+  return box;
+}
+// 도넛 옆 분류 목록에 올려도 같은 조각이 가운데에 보이게
+function linkDonut(svg, legend) {
+  [...legend.children].forEach((el, i) => { el.addEventListener('mouseenter', () => svg.hot(i)); el.addEventListener('mouseleave', () => svg.hot(-1)); });
+  return [svg, legend];
+}
+
+// 도넛 차트 (분류별) — 누르면 그 분류만, 마우스를 올리면 가운데에 그 분류의 금액·비율·건수. cats = [분류, 금액, 건수?]
 function donut(cats, total, onPick) {
   const NS = 'http://www.w3.org/2000/svg', R = 54, C = 2 * Math.PI * R, sum = cats.reduce((a, x) => a + x[1], 0) || 1;
   const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('viewBox', '0 0 140 140'); svg.setAttribute('class', 'donut');
   const bg = document.createElementNS(NS, 'circle'); bg.setAttribute('cx', 70); bg.setAttribute('cy', 70); bg.setAttribute('r', R); bg.setAttribute('class', 'donut-bg'); svg.append(bg);
   let off = 0;
+  const segs = [];
   for (const [c, v] of cats) {
-    const len = v / sum * C, seg = document.createElementNS(NS, 'circle');
+    const i = segs.length, len = v / sum * C, seg = document.createElementNS(NS, 'circle');
     seg.setAttribute('cx', 70); seg.setAttribute('cy', 70); seg.setAttribute('r', R);
     seg.setAttribute('stroke', CAT_COL[c] || '#8a8a93'); seg.setAttribute('class', 'donut-seg' + (spendCat && spendCat !== c ? ' dim' : ''));
     seg.setAttribute('stroke-dasharray', `${Math.max(0, len - 1.5)} ${C}`); seg.setAttribute('stroke-dashoffset', String(-off));
-    const t = document.createElementNS(NS, 'title'); t.textContent = `${c} ${won(v)} (${Math.round(v / sum * 100)}%)`; seg.append(t);
+    seg.setAttribute('aria-label', `${c} ${won(v)} (${Math.round(v / sum * 100)}%)`);
+    seg.addEventListener('mouseenter', () => svg.hot(i)); seg.addEventListener('mouseleave', () => svg.hot(-1)); segs.push(seg);
     seg.addEventListener('click', () => { if (onPick) return onPick(c); spendCat = spendCat === c ? '' : c; render(); });
     svg.append(seg); off += len;
   }
   const tx = (y, txt, cls) => { const e = document.createElementNS(NS, 'text'); e.setAttribute('x', 70); e.setAttribute('y', y); e.setAttribute('class', cls); e.textContent = txt; svg.append(e); };
   const sel = spendCat && cats.find((x) => x[0] === spendCat);
-  tx(64, sel ? spendCat : '이번 달', 'donut-l'); tx(84, won(sel ? sel[1] : total), 'donut-v');
+  svg.hot = (i) => {
+    svg.querySelectorAll('text').forEach((e) => e.remove());
+    segs.forEach((e, k) => { e.classList.toggle('hot', k === i); e.classList.toggle('fade', i >= 0 && k !== i); });
+    if (i < 0) { tx(64, sel ? spendCat : '이번 달', 'donut-l'); tx(84, won(sel ? sel[1] : total), 'donut-v'); return; }
+    const [c, v, n] = cats[i];
+    tx(56, CAT_NAME[c] || c, 'donut-l'); tx(75, won(v), 'donut-v'); tx(91, `${Math.round(v / sum * 100)}%${n ? ` · ${n}건` : ''}`, 'donut-l');
+  };
+  svg.hot(-1);
   return svg;
 }
 // ---------- 💳 소비 대시보드 (현대카드 승인 문자·이용내역 — Rappo 가 소비/YYYY-MM.md 로) ----------
@@ -1563,17 +1598,20 @@ async function spendPage() {
     kpi('clock', '지난달 같은 날까지', won(d.lastSame), diff === null ? '지난달 기록 없음' : `${diff >= 0 ? diff + '% 더' : -diff + '% 덜'} 썼어요`, diff > 0 ? 'amber' : 'blue', null),
     kpi('calendar', '하루 평균', won(d.count ? d.total / Math.max(1, d.isNow ? d.dayN : d.days) : 0), d.isNow ? `${d.dayN}일 기준` : `${d.days}일 기준`, 'blue', null));
   // 날짜별 막대
-  const vals = Object.values(d.perDay), max = Math.max(1, ...vals);
+  const perDay = {}, dayN = {}, catN = {};         // 금액·건수: 취소된 결제와 취소는 빼고 (옵시디언과 같게)
+  for (const p of d.list) if (p.amount > 0 && !p.canceledBy) { const k = Number(p.date.slice(8)); perDay[k] = (perDay[k] || 0) + p.amount; dayN[k] = (dayN[k] || 0) + 1; catN[p.cat] = (catN[p.cat] || 0) + 1; }
+  const vals = Object.values(perDay), max = Math.max(1, ...vals);
   const chart = h('div', { cls: 'sp-chart' }, ...Array.from({ length: d.days }, (_, i) => {
-    const day = i + 1, v = d.perDay[day] || 0;
-    return h('div', { cls: 'sp-col' + (d.isNow && day === d.dayN ? ' today' : '') + (d.isNow && day > d.dayN ? ' future' : ''), title: `${m}/${day} ${won(v)}` },
+    const day = i + 1, v = perDay[day] || 0;
+    return h('div', { cls: 'sp-col' + (d.isNow && day === d.dayN ? ' today' : '') + (d.isNow && day > d.dayN ? ' future' : ''), 'aria-label': `${m}/${day} ${won(v)}` },
       h('div', { cls: 'sp-bar' }, h('i', { style: `height:${v > 0 ? Math.max(3, v / max * 100) : 0}%` })), h('div', { cls: 'sp-lab' }, day === 1 || day % 5 === 0 ? String(day) : ''));
   }));
+  barTips(chart, [...chart.children], '.sp-bar > i', Array.from({ length: d.days }, (_, i) => [`${m}월 ${i + 1}일 (${WEEK[new Date(y, m - 1, i + 1).getDay()]})`, perDay[i + 1] || 0, dayN[i + 1] || 0]));
   const byDay = card('날짜별', null, null, chart);
   const cmax = Math.max(1, ...d.cats.map((c) => c[1]));
-  const byCat = card('분류별', d.cats.length, null, d.cats.length ? h('div', { cls: 'donut-wrap' }, donut(d.cats, d.total),
+  const byCat = card('분류별', d.cats.length, null, d.cats.length ? h('div', { cls: 'donut-wrap' }, linkDonut(donut(d.cats.map(([c, v]) => [c, v, catN[c]]), d.total),
     h('div', { cls: 'list donut-legend' }, d.cats.map(([c, v]) => h('div', { cls: 'sp-cat' + (spendCat === c ? ' on' : ''), onclick: () => { spendCat = spendCat === c ? '' : c; render(); } },
-      h('div', { cls: 'sp-cat-top' }, h('span', { cls: 'dot', style: `background:${CAT_COL[c] || '#8a8a93'}` }), h('span', { cls: 't' }, CAT_NAME[c] || c), h('b', {}, won(v)), h('span', { cls: 'm' }, `${Math.round(v / Math.max(1, d.cats.reduce((a, x) => a + x[1], 0)) * 100)}%`)))))) : empty('이 달 결제가 없어요'));
+      h('div', { cls: 'sp-cat-top' }, h('span', { cls: 'dot', style: `background:${CAT_COL[c] || '#8a8a93'}` }), h('span', { cls: 't' }, CAT_NAME[c] || c), h('b', {}, won(v)), h('span', { cls: 'm' }, `${Math.round(v / Math.max(1, d.cats.reduce((a, x) => a + x[1], 0)) * 100)}%`))))))) : empty('이 달 결제가 없어요'));
   const shops = card('많이 쓴 곳', d.shops.length, null, d.shops.length ? h('div', { cls: 'list' }, d.shops.map(([nm, v, n], i) => h('div', { cls: 'row' },
     h('span', { cls: 'rank' }, String(i + 1)), h('span', { cls: 't' }, nm), h('span', { cls: 'm' }, `${n}건`), h('b', {}, won(v))))) : empty('이 달 결제가 없어요'));
   // 무엇으로 냈는지: 현대카드 · 신한카드 · 카카오페이 페이머니 따로
@@ -1593,8 +1631,9 @@ async function spendPage() {
       p.canceledBy ? h('span', { cls: 'pill' }, '취소됨') : p.cancels ? h('span', { cls: 'pill green' }, '결제 취소') : null,
       h('b', { cls: p.amount < 0 ? 'neg' : '' }, won(p.amount)))) : [empty('결제가 없어요')]));
   const ymax = Math.max(1, ...d.year.map((x) => x[1]));
-  const year = card(`${y}년 달마다`, null, null, h('div', { cls: 'sp-year' }, d.year.map(([k, v]) => h('div', { cls: 'sp-ycol' + (k === d.month ? ' on' : ''), title: `${k} ${won(v)}`, onclick: nav(k) },
-    h('div', { cls: 'sp-yv' }, v ? `${Math.round(v / 10000)}만` : ''), h('div', { cls: 'sp-bar' }, h('i', { style: `height:${v > 0 ? Math.max(3, v / ymax * 100) : 0}%` })), h('div', { cls: 'sp-lab' }, `${Number(k.slice(5))}월`)))));
+  const ybars = h('div', { cls: 'sp-year' }, d.year.map(([k, v]) => h('div', { cls: 'sp-ycol' + (k === d.month ? ' on' : ''), 'aria-label': `${k} ${won(v)}`, onclick: nav(k) },
+    h('div', { cls: 'sp-yv' }, v ? `${Math.round(v / 10000)}만` : ''), h('div', { cls: 'sp-bar' }, h('i', { style: `height:${v > 0 ? Math.max(3, v / ymax * 100) : 0}%` })), h('div', { cls: 'sp-lab' }, `${Number(k.slice(5))}월`))));
+  const year = card(`${y}년 달마다`, null, null, barTips(ybars, [...ybars.children], '.sp-bar > i', d.year.map(([k, v, n]) => [`${Number(k.slice(5))}월`, v, n])));
   return [head('소비 대시보드', '현대카드 승인 문자·이용내역, 신한카드 카톡 알림, 카카오페이 페이머니 결제에서 모았어요',
       h('button', { cls: 'btn', onclick: nav(d.prev), 'aria-label': '이전 달' }, icon('back', 14)),
       h('span', { cls: 'sp-month' }, `${y}년 ${m}월`),

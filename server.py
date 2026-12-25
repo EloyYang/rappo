@@ -1942,6 +1942,10 @@ def spend_month(ym: str) -> dict:
     for p in allp:
         if p["date"][:4] == str(y):
             months[p["date"][:7]] = months.get(p["date"][:7], 0) + p["amount"]
+    mcnt = {}
+    for p in pair_cancels([dict(p) for p in allp if p["date"][:4] == str(y)]):
+        if p["amount"] > 0 and not p.get("canceledBy"):
+            mcnt[p["date"][:7]] = mcnt.get(p["date"][:7], 0) + 1
     budget = float(read_json(plugin_dir() / "data.json", {}).get("budget") or 0)
     return {"month": ym, "prev": pm, "next": f"{y + 1}-01" if mo == 12 else f"{y}-{mo + 1:02d}", "isNow": is_now, "dayN": day_n,
             "days": _cal.monthrange(y, mo)[1], "total": total, "count": sum(1 for p in cur if p["amount"] > 0 and not p.get("canceledBy")),
@@ -1949,7 +1953,7 @@ def spend_month(ym: str) -> dict:
             "cats": sorted(([k, v] for k, v in cats.items() if v > 0), key=lambda x: -x[1]),
             "shops": sorted(([k, e["v"], e["n"]] for k, e in shops.items() if e["v"] > 0), key=lambda x: -x[1])[:8],
             "list": sorted(cur, key=lambda p: p["date"] + p["time"], reverse=True),
-            "year": [[f"{y}-{m:02d}", months.get(f"{y}-{m:02d}", 0)] for m in range(1, 13)],
+            "year": [[f"{y}-{m:02d}", months.get(f"{y}-{m:02d}", 0), mcnt.get(f"{y}-{m:02d}", 0)] for m in range(1, 13)],
             "allCats": SPEND_CATS + sorted({p["cat"] for p in allp} - set(SPEND_CATS)),
             "hasAny": bool(allp)}
 

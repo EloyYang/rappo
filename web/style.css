@@ -422,6 +422,13 @@ b.neg { color: var(--green); }
 .sp-year { display: flex; align-items: flex-end; gap: 6px; height: 150px; padding: 4px 6px 0; }
 .sp-ycol { flex: 1; display: flex; flex-direction: column; align-items: center; height: 100%; cursor: pointer; border-radius: 6px; min-width: 0; }
 .sp-ycol:hover { background: var(--hover); }
+.sp-chart, .sp-year { position: relative; }
+.sp-chart .sp-col { border-radius: 4px; }
+.sp-chart .sp-col.hot { background: var(--hover); }
+.sp-col.hot .sp-bar > i { opacity: 1; }
+.sp-tip { position: absolute; transform: translate(-50%, -100%); z-index: 5; display: flex; flex-direction: column; align-items: center; padding: 5px 11px; border-radius: 9px; font-size: 11px; line-height: 1.45; white-space: nowrap; pointer-events: none; visibility: hidden; color: var(--mu); background: var(--bg2); border: 1px solid var(--line2); box-shadow: 0 6px 20px rgba(0, 0, 0, .3); }
+.sp-tip b { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--tx); }
+.sp-tip.show { visibility: visible; }
 .sp-ycol.on .sp-bar > i { background: linear-gradient(#4cd387, #1fa35c); }
 .sp-yv { font-size: 9px; color: var(--mu); height: 14px; white-space: nowrap; }
 .tchips { display: inline-flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; max-width: 45%; }
@@ -620,7 +627,9 @@ table.db tr.click:hover td { background: var(--hover); }
 .donut { width: 170px; height: 170px; flex: none; transform: rotate(-90deg); }
 .donut-bg { fill: none; stroke: var(--soft); stroke-width: 16; }
 .donut-seg { fill: none; stroke-width: 16; cursor: pointer; transition: opacity .15s, stroke-width .15s; }
-.donut-seg:hover { stroke-width: 19; }
+.donut-seg:hover, .donut-seg.hot { stroke-width: 19; }
+.donut-seg.hot { opacity: 1; }
+.donut-seg.fade { opacity: .3; }
 .donut-seg.dim { opacity: .25; }
 .donut text { transform: rotate(90deg); transform-origin: 70px 70px; text-anchor: middle; fill: var(--tx); }
 .donut-l { font-size: 9px; fill: var(--mu) !important; }

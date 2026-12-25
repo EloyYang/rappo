@@ -2634,8 +2634,30 @@ function askMemos(plugin, merchant, p, onSaved, focus) {
 }
 const won = (n) => `${n < 0 ? '-' : ''}${Math.abs(Math.round(n)).toLocaleString()}원`;
 
+// 막대에 마우스를 올리면(폰은 누르면) 바로 위에 금액 말풍선. tips[i] = [이름, 금액, 건수(모르면 undefined)]
+function barTips(box, cols, bar, tips) {
+  const tip = document.createElement('div'); tip.className = 'sp-tip';
+  const off = () => { tip.classList.remove('show'); cols.forEach((c) => c.classList.remove('hot')); };
+  cols.forEach((col, i) => col.addEventListener('mouseenter', () => {
+    const [name, v, n] = tips[i];
+    off(); col.classList.add('hot');
+    tip.textContent = '';
+    for (const [tag, txt] of [['span', name], ['b', won(v)], ['span', n ? `${n}건` : v || n === undefined ? '' : '결제 없음']]) if (txt) { const e = document.createElement(tag); e.textContent = txt; tip.append(e); }
+    let top = 0;                                   // 화면 배율(zoom)에 흔들리지 않게 offset 으로 잰다
+    for (let e = col.querySelector(bar); e && e !== box; e = e.offsetParent) top += e.offsetTop;
+    const w = tip.offsetWidth / 2;
+    tip.style.left = Math.max(w, Math.min(box.clientWidth - w, col.offsetLeft + col.offsetWidth / 2)) + 'px';
+    tip.style.top = top - 6 + 'px';
+    tip.classList.add('show');
+  }));
+  box.addEventListener('mouseleave', off);
+  box.append(tip);
+  return box;
+}
+
 // 분류별 도넛 (라포 앱과 같은 색) — 조각·분류를 누르면 onPick(분류), sel 이면 그 분류만 진하게·가운데에 그 금액
 const CAT_COL = { 생활: '#5ea2ff', 의료: '#4cd387', 사치: '#b78cff', 여가: '#ffb340', 사교: '#ff7eb6', 기타: '#8a8a93', 업무: '#3fd1c7' };
+// 마우스를 올리면 가운데에 그 분류의 금액·비율·건수 (byc = [분류, 금액, 건수?])
 function catDonut(box, byc, total, { label = '이번 달', sel = '', onPick } = {}) {
   const wrap = box.createDiv({ cls: 'rd-donut-wrap' });
   const NS = 'http://www.w3.org/2000/svg', R = 54, C = 2 * Math.PI * R, sum = byc.reduce((a, x) => a + x[1], 0) || 1;
@@ -2644,20 +2666,29 @@ function catDonut(box, byc, total, { label = '이번 달', sel = '', onPick } = 
   const circ = (cls, color, dash, off) => { const c = document.createElementNS(NS, 'circle'); c.setAttribute('cx', 70); c.setAttribute('cy', 70); c.setAttribute('r', R); c.setAttribute('class', cls); if (color) c.setAttribute('stroke', color); if (dash) { c.setAttribute('stroke-dasharray', dash); c.setAttribute('stroke-dashoffset', off); } svg.append(c); return c; };
   circ('rd-donut-bg');
   let off = 0;
+  const segs = [];
   for (const [c, v] of byc) {
-    const len = v / sum * C, seg = circ('rd-donut-seg' + (sel && sel !== c ? ' is-dim' : ''), col(c), `${Math.max(0, len - 1.5)} ${C}`, String(-off));
-    const t = document.createElementNS(NS, 'title'); t.textContent = `${catLabel(c)} ${won(v)} (${Math.round(v / sum * 100)}%)`; seg.append(t);
+    const i = segs.length, len = v / sum * C, seg = circ('rd-donut-seg' + (sel && sel !== c ? ' is-dim' : ''), col(c), `${Math.max(0, len - 1.5)} ${C}`, String(-off));
+    seg.addEventListener('mouseenter', () => hot(i)); seg.addEventListener('mouseleave', () => hot(-1)); segs.push(seg);
     if (onPick) seg.addEventListener('click', () => onPick(c));
     off += len;
   }
   const hit = sel && byc.find(([c]) => c === sel);
   const tx = (y, txt, cls) => { const e = document.createElementNS(NS, 'text'); e.setAttribute('x', 70); e.setAttribute('y', y); e.setAttribute('class', cls); e.textContent = txt; svg.append(e); };
-  tx(64, hit ? catLabel(sel) : label, 'rd-donut-l'); tx(84, won(hit ? hit[1] : total), 'rd-donut-v');
+  const hot = (i) => {
+    svg.querySelectorAll('text').forEach((e) => e.remove());
+    segs.forEach((e, k) => { e.classList.toggle('hot', k === i); e.classList.toggle('fade', i >= 0 && k !== i); });
+    if (i < 0) { tx(64, hit ? catLabel(sel) : label, 'rd-donut-l'); tx(84, won(hit ? hit[1] : total), 'rd-donut-v'); return; }
+    const [c, v, n] = byc[i];
+    tx(56, catLabel(c), 'rd-donut-l'); tx(75, won(v), 'rd-donut-v'); tx(91, `${Math.round(v / sum * 100)}%${n ? ` · ${n}건` : ''}`, 'rd-donut-l');
+  };
+  hot(-1);
   wrap.appendChild(svg);
   const leg = wrap.createDiv({ cls: 'rd-donut-legend' });
   for (const [c, v] of byc) {
     const x = leg.createDiv({ cls: 'sp-cat rd-donut-row' + (sel === c ? ' is-on' : '') });
     if (onPick) x.onclick = () => onPick(c);
+    { const i = leg.children.length - 1; x.addEventListener('mouseenter', () => hot(i)); x.addEventListener('mouseleave', () => hot(-1)); }
     x.createSpan({ cls: 'rd-dot' }).style.background = col(c);
     x.createSpan({ cls: 'rd-text', text: catLabel(c) });
     x.createSpan({ cls: 'sp-amt', text: won(v) });
@@ -2824,20 +2855,22 @@ class SpendView {
     const row1 = r.createDiv({ cls: 'rd-row' });
     // 날짜별 막대
     const db = section(row1.createDiv({ cls: 'rd-col' }), '📊 날짜별');
-    const days = new Date(y, m, 0).getDate(), per = new Array(days + 1).fill(0);
-    for (const p of cur) if (p.amount > 0 && !p.canceledBy) per[Number(p.date.slice(8))] += p.amount;
+    const days = new Date(y, m, 0).getDate(), per = new Array(days + 1).fill(0), perN = new Array(days + 1).fill(0);
+    for (const p of cur) if (p.amount > 0 && !p.canceledBy) { per[Number(p.date.slice(8))] += p.amount; perN[Number(p.date.slice(8))]++; }
     const max = Math.max(1, ...per);
     const chart = db.createDiv({ cls: 'sp-chart' });
     for (let d = 1; d <= days; d++) {
-      const col = chart.createDiv({ cls: 'sp-col' + (isNow && d === dayN ? ' is-today' : '') + (isNow && d > dayN ? ' is-future' : ''), attr: { 'aria-label': `${m}/${d} ${won(per[d])}` } });
+      const col = chart.createDiv({ cls: 'sp-col' + (isNow && d === dayN ? ' is-today' : '') + (isNow && d > dayN ? ' is-future' : '') });
       col.createDiv({ cls: 'sp-colbar' }).style.height = (per[d] ? Math.max(3, per[d] / max * 100) : 0) + '%';
       if (d === 1 || d % 5 === 0) col.createDiv({ cls: 'sp-lab', text: String(d) });
     }
+    barTips(chart, [...chart.children], '.sp-colbar', Array.from({ length: days }, (_, i) => [`${m}월 ${i + 1}일 (${'일월화수목금토'[new Date(y, m - 1, i + 1).getDay()]})`, per[i + 1], perN[i + 1]]));
     // 분류별
     const cb = section(row1.createDiv({ cls: 'rd-col' }), '🗂 분류별');
     const bycat = new Map();
     for (const p of cur) bycat.set(p.cat, (bycat.get(p.cat) || 0) + p.amount);
-    const cats = [...bycat].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+    const catN = (c) => cur.filter((p) => p.cat === c && p.amount > 0 && !p.canceledBy).length;
+    const cats = [...bycat].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([c, v]) => [c, v, catN(c)]);
     if (!cats.length) cb.createDiv({ cls: 'rd-empty', text: '이 달 결제가 없어요' });
     else catDonut(cb, cats, cats.reduce((a, x) => a + x[1], 0), { label: isNow ? '이번 달' : `${m}월`, sel: this.cat, onPick: (c) => { this.cat = this.cat === c ? '' : c; this.shown = 15; this.render(); } });
 
@@ -2953,17 +2986,19 @@ class SpendView {
     const max = Math.max(1, ...byM.slice(1));
     const chart = mb.createDiv({ cls: 'sp-chart sp-chart-y' });
     for (let mm = 1; mm <= 12; mm++) {
-      const col = chart.createDiv({ cls: 'sp-col' + (isNow && mm === months ? ' is-today' : '') + (isNow && mm > months ? ' is-future' : ''), attr: { 'aria-label': `${mm}월 ${won(byM[mm])} · ${cnt[mm]}건` } });
+      const col = chart.createDiv({ cls: 'sp-col' + (isNow && mm === months ? ' is-today' : '') + (isNow && mm > months ? ' is-future' : '') });
       col.onclick = () => toMonth(mm);
       if (byM[mm] > 0) col.createDiv({ cls: 'sp-val', text: man(byM[mm]) });
       col.createDiv({ cls: 'sp-colbar' }).style.height = (byM[mm] > 0 ? Math.max(3, byM[mm] / max * 100) : 0) + '%';
       col.createDiv({ cls: 'sp-lab', text: `${mm}` });
     }
+    barTips(chart, [...chart.children], '.sp-val, .sp-colbar', Array.from({ length: 12 }, (_, i) => [`${i + 1}월`, byM[i + 1], cnt[i + 1]]));
     // 분류별 (한 해) — 누르면 그 분류만 진하게
     const cb = section(row1.createDiv({ cls: 'rd-col' }), '🗂 분류별');
     const bycat = new Map();
     for (const p of cur) bycat.set(p.cat, (bycat.get(p.cat) || 0) + p.amount);
-    const cats = [...bycat].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+    const catN = (c) => cur.filter((p) => p.cat === c && p.amount > 0 && !p.canceledBy).length;
+    const cats = [...bycat].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([c, v]) => [c, v, catN(c)]);
     catDonut(cb, cats, cats.reduce((a, x) => a + x[1], 0), { label: `${y}년`, sel: this.ycat, onPick: (c) => { this.ycat = this.ycat === c ? '' : c; this.render(); } });
     const row2 = r.createDiv({ cls: 'rd-row' });
     // 많이 쓴 곳 (한 해)
