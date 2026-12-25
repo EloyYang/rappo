@@ -334,6 +334,9 @@ def run(src: Path, root: Path, me_names: list[str], from_db: bool = False, min_m
         if kakao_db.CARD_MSGS:
             import spend
             spend.from_kakao_card(root, kakao_db.CARD_MSGS)
+        if kakao_db.SHINHAN_MSGS:
+            import spend
+            spend.from_shinhan(root, kakao_db.SHINHAN_MSGS)
         if kakao_db.PAY_MSGS:
             import spend
             spend.from_kakao_pay(root, kakao_db.PAY_MSGS)

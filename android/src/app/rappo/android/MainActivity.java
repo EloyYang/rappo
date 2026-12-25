@@ -412,6 +412,14 @@ public class MainActivity extends Activity {
      *  (주소마다 로그인이 따로라, 아무거나 고르면 로그인 화면이 다시 뜰 수 있다) */
     static String[] probeAny(Context ctx, List<String> list) {
         if (list.isEmpty()) return null;
+        String[] w = probeOnce(ctx, list);
+        if (w != null) return w;
+        // 한동안 조용하던 Tailscale 은 첫 연결을 새로 맺느라 늦을 수 있다: 3초 뒤 한 번 더 묻고 나서야 '닿지 않음'
+        try { Thread.sleep(3000); } catch (InterruptedException e) { return null; }
+        return probeOnce(ctx, list);
+    }
+
+    private static String[] probeOnce(Context ctx, List<String> list) {
         String[] got = new String[list.size()];
         CountDownLatch done = new CountDownLatch(list.size());
         CountDownLatch first = new CountDownLatch(1);
@@ -424,7 +432,7 @@ public class MainActivity extends Activity {
             }).start();
         }
         try {
-            long until = System.currentTimeMillis() + 6000;
+            long until = System.currentTimeMillis() + 11000;
             while (first.getCount() > 0 && done.getCount() > 0 && System.currentTimeMillis() < until) first.await(100, TimeUnit.MILLISECONDS);
             if (first.getCount() == 0) done.await(400, TimeUnit.MILLISECONDS);
         } catch (InterruptedException ignored) { }
@@ -443,13 +451,13 @@ public class MainActivity extends Activity {
         return c.isEmpty() ? String.valueOf(server) : String.join("\n", c);
     }
 
-    /** 이 주소의 라포 서버가 1.5초 안에 답하면 서버가 알려 준 집 주소(없으면 "")를, 아니면 null. */
+    /** 이 주소의 라포 서버가 5초 안에 답하면 서버가 알려 준 집 주소(없으면 "")를, 아니면 null. */
     static String probe(String base) {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(base + "/api/where").openConnection();
-            c.setConnectTimeout(1500);
-            c.setReadTimeout(2000);
+            c.setConnectTimeout(5000);   // 중계(DERP)를 거쳐 새로 연결을 맺으면 1.5초를 넘기기도 한다
+            c.setReadTimeout(5000);
             c.setUseCaches(false);
             c.setInstanceFollowRedirects(false);
             if (c.getResponseCode() == 404) return "";          // 예전 서버 — 주소만 맞으면 됨

@@ -2706,7 +2706,7 @@ class Spend {
       const a = cards[i], b = cards[j];
       if (drop.has(a) || drop.has(b) || a.date !== b.date || a.amount !== b.amount) continue;
       const sameTime = a.time === b.time || a.time === '00:00' || b.time === '00:00';
-      if (sameTime && (short(a.merchant) === short(b.merchant) || a.merchant === '현대카드' || b.merchant === '현대카드')) drop.add(a.time === '00:00' ? a : b);
+      if (sameTime && (short(a.merchant) === short(b.merchant) || /^(현대|신한)카드$/.test(a.merchant) || /^(현대|신한)카드$/.test(b.merchant))) drop.add(a.time === '00:00' ? a : b);
     }
     return list.filter((p) => !drop.has(p));
   }
@@ -2781,7 +2781,7 @@ class SpendView {
     const head = r.createDiv({ cls: 'rd-header' });
     const ht = head.createDiv();
     ht.createDiv({ cls: 'rd-date', text: `💳 ${y}년 ${m}월 소비` });
-    ht.createDiv({ cls: 'rd-sub', text: '현대카드 승인 문자·이용내역 파일과 카카오페이 페이머니 결제에서 모았어요' });
+    ht.createDiv({ cls: 'rd-sub', text: '현대카드 승인 문자·이용내역 파일, 신한카드 카톡 알림, 카카오페이 페이머니 결제에서 모았어요' });
     const act = head.createDiv({ cls: 'rd-actions' });
     this.modeSeg(act);
     act.createEl('button', { text: '◀' }).onclick = () => { this.month = prev; this.cat = ''; this.render(); };
@@ -2868,6 +2868,7 @@ class SpendView {
       shopEl(t, P, p.merchant, () => this.render(), p);
       if (p.item && p.item !== '-') t.createSpan({ cls: 'rd-muted', text: ` · ${p.item}` });
       if (/페이머니/.test(p.method)) t.createSpan({ cls: 'rd-muted', text: ' · 💛 페이머니' });
+      if (/신한/.test(p.method)) t.createSpan({ cls: 'rd-muted', text: ' · 신한카드' });
       { const pm = payMemoOf(P, p);   // 뭘 샀는지 메모: 있으면 글, 없으면 마우스 올릴 때 📝
         const e = t.createSpan({ cls: pm ? 'sp-paymemo' : 'sp-paymemo-add', text: pm ? `📝 ${pm}` : '📝', attr: { 'aria-label': pm ? '메모 고치기' : '뭘 샀는지 메모' } });
         e.onclick = (ev) => { ev.stopPropagation(); askMemos(P, p.merchant, p, () => this.render(), 'pay'); }; }

@@ -311,6 +311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let sleepItem = NSMenuItem(title: "잠자기…", action: #selector(confirmSleep), keyEquivalent: "")
     let shutdownItem = NSMenuItem(title: "맥 끄기…", action: #selector(confirmShutdown), keyEquivalent: "")
     var awakeID: IOPMAssertionID = 0
+    var napGuard: NSObjectProtocol?      // 화면이 꺼져도 앱 낮잠(App Nap)으로 폰 요청·명령 처리가 늦어지지 않게
     var bridgeTimer: Timer?
     var statusTimer: Timer?
     var acks: [[String: Any]] = []
@@ -343,6 +344,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        // 맥이 잠드는 것은 막지 않고(잠자기·자동 잠은 그대로), 낮잠만 막는다
+        napGuard = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Rappo: 폰 요청에 바로 답하기")
         // dmg 안에서 바로 연 경우: 응용 프로그램 폴더로 옮기라고 안내
         if Bundle.main.bundlePath.hasPrefix("/Volumes/"), Bundle.main.infoDictionary?["CNCodeDir"] == nil {
             let a = NSAlert()
@@ -2664,7 +2667,7 @@ final class SettingsWindow: NSWindowController {
         unlockCheck.state = u.on ? .on : .off
         unlockFix.isHidden = !u.on
         unlockFix.title = trusted ? "비밀번호…" : "권한 열기"
-        setState(unlockState, !u.on ? "꺼짐" : !trusted ? "⚠️ 손쉬운 사용 필요" : u.paused ? "⚠️ 멈춤 · 다시 저장" : "✓ 켜짐")
+        setState(unlockState, u.loading && !u.on ? "⚠️ 키체인 허용 필요" : !u.on ? "꺼짐" : !trusted ? "⚠️ 손쉬운 사용 필요" : u.paused ? "⚠️ 멈춤 · 다시 저장" : "✓ 켜짐")
         if let p = u.pendingPhone {
             setState(phoneState, "⚠️ \(p.name) · \(Unlock.code(p.pub))")
             phoneAllow.isHidden = false; phoneDeny.isHidden = false; phoneDeny.title = "거절"

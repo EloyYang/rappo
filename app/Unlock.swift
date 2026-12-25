@@ -24,6 +24,8 @@ final class Unlock {
     private var nonce: (text: String, key: String, at: Date)?
     private(set) var busy = false
     private(set) var lastMsg = ""
+    private(set) var loading = false                  // 키체인을 읽는 중 (macOS 가 허용을 묻고 있으면 답할 때까지)
+    private var gen = 0                               // 읽는 동안 새로 저장하거나 끄면, 늦게 온 옛 답을 버린다
     private var tryFrom = Date.distantPast, lastSleep = Date.distantPast, wentDark = false   // 이번 풀기 동안 맥이 다시 잠들었는지
     var paused: Bool {
         get { UserDefaults.standard.bool(forKey: "unlockPaused") }
@@ -33,7 +35,18 @@ final class Unlock {
 
     func start(_ app: AppDelegate) {
         self.app = app
-        if let b = load() { on = true; phones = b.phones }
+        // 키체인 허용 팝업이 떠 있으면 답할 때까지 돌아오지 않는다 → 따로 읽어서 서버와 앱은 먼저 뜨게
+        loading = true
+        let g = gen
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let b = Unlock.load()
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.loading = false
+                if g == self.gen, let b = b { self.on = true; self.phones = b.phones }
+                self.app?.writeStatus(); self.app?.settingsWC?.refreshStatus()
+            }
+        }
         for n in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] {      // 위젯이 바로 알 수 있게
             DistributedNotificationCenter.default().addObserver(forName: .init(n), object: nil, queue: .main) { [weak self] _ in self?.app?.writeStatus() }
         }
@@ -46,7 +59,7 @@ final class Unlock {
     private static var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: NSUserName()]
     }
-    private func load() -> Box? {
+    private static func load() -> Box? {
         var q = Unlock.query
         q[kSecReturnData as String] = true; q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: AnyObject?
@@ -55,6 +68,7 @@ final class Unlock {
     }
     private func save(_ b: Box) -> Bool {
         guard let d = try? JSONEncoder().encode(b) else { return false }
+        gen += 1
         SecItemDelete(Unlock.query as CFDictionary)
         var add = Unlock.query
         add[kSecValueData as String] = d
@@ -79,18 +93,19 @@ final class Unlock {
         return nil
     }
     func turnOff() {
+        gen += 1
         SecItemDelete(Unlock.query as CFDictionary)
         on = false; phones = []; pending = nil; nonce = nil; paused = false
     }
     func allowPending() -> Bool {
-        guard let p = pendingPhone, var b = load() else { return false }
+        guard let p = pendingPhone, var b = Unlock.load() else { return false }
         b.phones.removeAll { $0.pub == p.pub }
         b.phones = Array((b.phones + [p]).suffix(4))
         pending = nil
         return save(b)
     }
     func denyPending() { pending = nil }
-    func forgetPhones() { guard var b = load() else { return }; b.phones = []; _ = save(b) }
+    func forgetPhones() { guard var b = Unlock.load() else { return }; b.phones = []; _ = save(b) }
     var pendingPhone: Phone? {
         if let p = pending, Date().timeIntervalSince(p.at) < 600 { return p.phone }
         return nil
@@ -107,8 +122,11 @@ final class Unlock {
     }
     private func find(_ key: String) -> Phone? { phones.first { Data(base64Encoded: $0.pub).map(Unlock.keyId) == key } }
 
+    private var offMsg: String {
+        loading ? "맥 화면에 뜬 키체인 창에서 허용해 주세요 — 그 전에는 잠금을 풀 수 없어요" : "맥 라포 설정 › 기본에서 '폰에서 잠금 풀기'를 먼저 켜 주세요"
+    }
     func enroll(pub: String, name: String) -> (Bool, String) {
-        guard on else { return (false, "맥 라포 설정 › 기본에서 '폰에서 잠금 풀기'를 먼저 켜 주세요") }
+        guard on else { return (false, offMsg) }
         guard pub.count < 400, let d = Data(base64Encoded: pub), (try? P256.Signing.PublicKey(derRepresentation: d)) != nil else { return (false, "폰의 열쇠를 읽지 못했어요") }
         pending = (Phone(name: name.isEmpty ? "폰" : String(name.prefix(40)), pub: pub), Date())
         app?.notify("폰 등록을 기다려요", "설정 › 기본 › 등록한 폰에서 코드 \(Unlock.code(pub)) 를 확인하고 허용해 주세요", header: "Rappo · 잠금 풀기")
@@ -116,7 +134,7 @@ final class Unlock {
         return (true, "맥 라포 설정에서 허용해 주세요")
     }
     func begin(key: String) -> (Bool, String) {
-        guard on else { return (false, "맥 라포 설정 › 기본에서 '폰에서 잠금 풀기'를 먼저 켜 주세요") }
+        guard on else { return (false, offMsg) }
         guard find(key) != nil else { return (false, Unlock.notRegistered) }
         guard !paused else { return (false, "잠금 풀기가 멈춰 있어요 — 맥 라포 설정에서 비밀번호를 다시 저장해 주세요") }
         guard AXIsProcessTrusted() else { return (false, "맥의 시스템 설정 › 손쉬운 사용에서 Rappo 를 켜 주세요") }
@@ -142,7 +160,7 @@ final class Unlock {
         let name = find(key)?.name ?? "폰"
         busy = true; lastMsg = ""; tryFrom = Date(); wentDark = false
         app?.fullWake("잠금 풀기")
-        waitScreen(25) { [weak self] in self?.typePassword(name) }
+        waitScreen(25) { [weak self] in self?.readPassword(name) }
         return (true, "잠금을 푸는 중이에요")
     }
 
@@ -180,11 +198,28 @@ final class Unlock {
             e.post(tap: .cghidEventTap)
         }
     }
-    private func typePassword(_ name: String) {
+    /// 키체인이 5초 안에 답하지 않으면(허용 창이 떠 있음) 그만둔다. 늦게 온 비밀번호는 쓰지 않고 버린다
+    private func readPassword(_ name: String) {
+        var done = false                               // 메인 스레드에서만 만진다
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let b = Unlock.load()
+            DispatchQueue.main.async {
+                guard let self = self, !done else { return }
+                done = true
+                if let b = b { self.typePassword(name, b.pw) } else { self.end(false, "저장한 비밀번호를 읽지 못했어요 — 맥 라포 설정에서 다시 저장해 주세요") }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self = self, !done else { return }
+            done = true
+            self.end(false, "맥이 키체인 허용을 기다리고 있어요 — 맥에서 직접 풀고 ‘항상 허용’을 눌러 주세요")
+        }
+    }
+    private func typePassword(_ name: String, _ pw: String) {
         // 잠금 화면이 아니면 절대 치지 않는다 (앞에 있는 앱에 비밀번호가 들어가지 않게) — 글자마다 다시 본다
-        guard Unlock.locked(), let b = load() else { end(true, ""); return }
+        guard Unlock.locked() else { end(true, ""); return }
         guard !asleep else { gaveUp(); return }
-        for ch in b.pw {
+        for ch in pw {
             guard Unlock.locked() else { end(true, ""); return }
             key(49, String(ch)); usleep(12_000)
         }

@@ -84,7 +84,7 @@ cssclasses: [rappo-dash]
 ---
 # 💳 {month} 소비
 
-Rappo 가 현대카드 승인 문자·이용내역 파일과 카카오페이 페이머니 결제 알림에서 모은 내역이에요. 분류(#태그)는 고쳐도 그대로 유지돼요.
+Rappo 가 현대카드 승인 문자·이용내역 파일, 신한카드 카톡 알림, 카카오페이 페이머니 결제 알림에서 모은 내역이에요. 분류(#태그)는 고쳐도 그대로 유지돼요.
 대시보드: [[소비 대시보드]]
 
 """
@@ -442,11 +442,81 @@ def parse_kakao_pay(message: str, attachment: str, sent: float, log_id: str) -> 
     return p
 
 
+def _since(root: Path) -> str:
+    """소비 기록을 시작한 달 (YYYY-MM)."""
+    months = sorted(f.stem for f in ensure_dir(root / "소비").glob("*.md") if re.fullmatch(r"\d{4}-\d{2}", f.stem))
+    return months[0] if months else f"{datetime.now():%Y-%m}"
+
+
 def from_kakao_pay(root: Path, rows: list) -> int:
     """소비 기록을 시작한 달부터만 (그 전 것까지 한꺼번에 들어오지 않게)."""
-    months = sorted(f.stem for f in ensure_dir(root / "소비").glob("*.md") if re.fullmatch(r"\d{4}-\d{2}", f.stem))
-    since = months[0] if months else f"{datetime.now():%Y-%m}"
+    since = _since(root)
     pays = [p for p in (parse_kakao_pay(*r) for r in rows) if p and f"{p['dt']:%Y-%m}" >= since]
     n = save(root, pays) if pays else 0
     print(f"소비: 카카오페이 알림 {len(rows)}건 → 페이머니 결제 {len(pays)}건, 새로 {n}건")
+    return n
+
+
+# ---------- 카톡 신한카드 방 (알림톡) ----------
+# 한 줄로 온 것(신한카드(1234)승인 홍*동 12,000원(일시불)12/25 13:05 OO마트 누적1,234,567원)과
+# 칸으로 나뉜 것(가맹점명: OO마트 / 승인금액: 12,000원 …)을 모두 읽는다.
+_SH_WHEN = re.compile(r"(?:(\d{4})\s*[.\-/년]\s*)?(\d{1,2})\s*[.\-/월]\s*(\d{1,2})\s*[일.]?\s*(?:\([월화수목금토일]\))?\s*(\d{1,2}):(\d{2})(?::\d{2})?")
+_SH_WON = re.compile(r"(-?\d[\d,]*)\s*원")
+_SH_NOT_AMT = r"(?:누적|잔여|잔액|한도|포인트|적립|할인|캐시백|청구)"
+_SH_SHOP = re.compile(r"^[\s\-•▶*·]*(?:이용\s*|사용\s*|승인\s*)?(?:가맹점(?:\s*명)?|사용처|이용처|승인처|사용\s*장소|이용\s*장소)\s*[:：]?\s*(\S.*)$", re.M)
+_SH_CANCEL = re.compile(r"취소(?!\s*(?:시|는|를|문의|방법|하시|하려|가\s*가능|가능))")
+
+
+def parse_shinhan(message: str, attachment: str, sent: float, log_id: str) -> dict | None:
+    """신한카드 알림 → 결제 한 건. 승인·취소 알림이 아니거나 금액·시각을 모르면 None."""
+    text = message or ""
+    if not (_SH_WON.search(text) and _SH_WHEN.search(text)):
+        text = _pay_text(message, attachment)
+    text = re.sub(r"\[Web발신\]", "", text)
+    if re.search(r"\(광고\)|거절|승인\s*(?:실패|불가)|한도\s*초과|결제\s*예정|명세서|청구\s*(?:금액|안내)", text):
+        return None
+    cancel = bool(_SH_CANCEL.search(text))
+    when = _SH_WHEN.search(text)
+    if not when or not (cancel or "승인" in text or _SH_SHOP.search(text)):
+        return None
+    # 금액: 누적·잔액·할인 금액은 빼고, '승인금액' 같은 칸이 있으면 그것부터
+    clean = re.sub(_SH_NOT_AMT + r"[^\n\d]{0,12}-?\d[\d,]*\s*(?:원|P|점)?", "", text)
+    m = re.search(r"(?:승인|이용|결제|취소|사용)\s*금액\s*[:：]?\s*(-?\d[\d,]*)\s*원", clean) or _SH_WON.search(clean)
+    amt = abs(int(m.group(1).replace(",", ""))) if m else 0
+    if not amt:
+        return None
+    sent_dt = datetime.fromtimestamp(float(sent or 0))
+    y, mo, d, hh, mi = when.groups()
+    try:
+        dt = datetime(int(y or sent_dt.year), int(mo), int(d), int(hh), int(mi))
+    except ValueError:
+        return None
+    if not y and dt.date() > sent_dt.date():             # 새해에 받은 지난해 결제
+        dt = dt.replace(year=dt.year - 1)
+    tidy = lambda s: re.sub(r"\s*(?:" + _SH_NOT_AMT + r").*$", "", s).strip(" -·:|/")
+    shop = _SH_SHOP.search(text)
+    merchant = tidy(shop.group(1)) if shop else ""
+    if not merchant:                                       # 칸 이름이 없으면: 시각 바로 뒤, 아니면 그다음 줄
+        rest = clean[_SH_WHEN.search(clean).end():].split("\n") if _SH_WHEN.search(clean) else []
+        for l in rest:
+            l = tidy(re.sub(r"-?\d[\d,]*\s*원\s*(?:\(?(?:일시불|\d+\s*개월)\)?)?", "", l))
+            if l and not re.fullmatch(r"\(?(?:일시불|\d+\s*개월|승인|취소|승인\s*취소)\)?", l):
+                merchant = l
+                break
+    inst = re.search(r"일시불|\d+\s*개월", text)
+    kind = "신한체크카드" if re.search(r"체크", text) else "신한카드"
+    return {"id": "k" + hashlib.sha1(f"shinhan|{log_id}".encode()).hexdigest()[:11], "dt": dt, "amount": -amt if cancel else amt,
+            "merchant": merchant or "신한카드", "item": "", "method": f"{kind}({re.sub(r'\s', '', inst.group(0)) if inst else '일시불'})",
+            "room": "신한카드 카톡", "src": "c"}
+
+
+def from_shinhan(root: Path, rows: list) -> int:
+    """소비 기록을 시작한 달부터만. 못 읽은 알림은 내용 없이 개수만 기록에 남긴다."""
+    since = _since(root)
+    got = [parse_shinhan(*r) for r in rows]
+    pays = [p for p in got if p and f"{p['dt']:%Y-%m}" >= since]
+    n = save(root, pays) if pays else 0
+    noshop = sum(p["merchant"] == "신한카드" for p in pays)
+    print(f"소비: 카톡 신한카드 알림 {len(rows)}건 → 결제 {len(pays)}건, 새로 {n}건"
+          f" (결제로 안 본 것 {got.count(None)}건{f', 가게 이름 모름 {noshop}건' if noshop else ''})")
     return n

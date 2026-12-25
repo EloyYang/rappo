@@ -132,7 +132,7 @@ final class Net {
         HttpURLConnection h = (HttpURLConnection) new URL(base + path).openConnection();
         boolean ok = false;
         try {
-            h.setConnectTimeout(3000);
+            h.setConnectTimeout(5000);
             h.setReadTimeout(15000);
             h.setUseCaches(false);
             h.setInstanceFollowRedirects(false);

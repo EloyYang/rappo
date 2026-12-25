@@ -183,6 +183,8 @@ def _phone(num: str | None) -> str:
 
 CARD_MSGS: list = []   # read_rooms 가 채움: 카톡 현대카드 방의 승인·취소 알림 (message, attachment, sentAt, logId)
 
+SHINHAN_MSGS: list = []   # read_rooms 가 채움: 카톡 신한카드 방의 승인·취소 알림 (같은 모양)
+
 PAY_MSGS: list = []    # read_rooms 가 채움: 카톡 카카오페이 방의 '페이머니' 알림 (같은 모양)
 
 
@@ -249,6 +251,7 @@ def read_rooms(plain: Path, person_only: bool = True) -> tuple[dict[str, list], 
                       "phone": phones.get(r["directChatMemberUserId"], "")}
 
     CARD_MSGS[:] = _read_card(con)
+    SHINHAN_MSGS[:] = _read_card(con, r"신한\s*(?:체크\s*)?카드|신한\s*(?:SOL|쏠)\s*페이", ("승인", "취소", "가맹점"))
     PAY_MSGS[:] = _read_card(con, r"카카오\s*페이", ("페이머니",))
     rooms: dict[str, list] = {}
     for r in con.execute(
