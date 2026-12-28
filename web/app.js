@@ -304,7 +304,7 @@ async function homePage() {
     kpi('mail', '확인할 메일', d.mailCount, d.mails[0] ? `${d.mails[0].name || d.mails[0].from} · ${d.mails[0].why || d.mails[0].subject}` : '챙길 메일이 없어요', 'violet', go('people')),
     kpi('card', '이번 달 지출', won(sp.total), `${sp.count}건 · ${sp.month || ''}`, 'green', go('spend')));
 
-  // ---- 지금 할 것: 할 일 + 진행 중·시작 전 노트를 한 목록으로 (할 일에 이어진 노트는 한 번만)
+  // ---- 지금 할 것: 노트를 보고 고른다 — 진행 중이거나, 시작 전인데 마감이 7일 안(지난 것 포함)
   const statusDot = (it) => {
     const doing = it.status === '진행 중', next = doing ? '완료' : '진행 중';
     return h('button', { cls: 'sdot ' + (doing ? 'doing' : 'todo'), title: `${it.status || '시작 전'} — 누르면 ${next}(으)로`, 'aria-label': `${next}(으)로`, onclick: async (e) => {
@@ -312,13 +312,16 @@ async function homePage() {
       try { await api('/api/note/props', { method: 'POST', body: { path: 'vault:' + it.path, status: next } }); toast(`${it.name} → ${next}`); render(); } catch (x) { toast(x.message); }
     } });
   };
-  const taskNoteNames = new Set(open.map((t) => (/\[\[([^\]|]+)/.exec(t.note || '') || [])[1]).filter(Boolean));
-  const pnotes = PA ? [...PA.board['진행 중'], ...PA.board['시작 전']].filter((n) => !taskNoteNames.has(n.name)) : [];
-  const due = (x) => x || '9999';
+  const isNow = (end) => !!end && daysTo(end) <= 7;
+  const live = (n) => !n.path.startsWith('4. Archive/');
+  const waiting = PA ? PA.board['시작 전'].filter(live) : [];
+  const later = waiting.filter((n) => !isNow(n.end)).length;
   const items = [
-    ...open.map((t) => ({ kind: 'task', t, end: t.due, rank: PRIO_RANK[t.prio] })),
-    ...pnotes.map((n) => ({ kind: 'note', n, end: n.end, rank: n.status === '진행 중' ? 0.5 : 1.5 })),
-  ].sort((a, b) => due(a.end).localeCompare(due(b.end)) || a.rank - b.rank);
+    ...(PA ? PA.board['진행 중'].filter(live) : []).map((n) => ({ kind: 'note', n, end: n.end, rank: 0 })),
+    ...waiting.filter((n) => isNow(n.end)).map((n) => ({ kind: 'note', n, end: n.end, rank: 1 })),
+    // PARA 를 쓰지 않는 볼트에는 할 일 노트가 없어서 할 일 목록에서 같은 기준으로
+    ...(d.paraVault === false ? open.filter((t) => isNow(t.due)) : []).map((t) => ({ kind: 'task', t, end: t.due, rank: 1 + PRIO_RANK[t.prio] })),
+  ].sort((a, b) => (a.end || '9999').localeCompare(b.end || '9999') || a.rank - b.rank);
   const nowRow = (x) => {
     if (x.kind === 'task') {
       const t = x.t;
@@ -331,14 +334,19 @@ async function homePage() {
         h('span', { cls: 'hkind' }, '할 일'));
     }
     const n = x.n;
-    return h('div', { cls: 'hrow click', onclick: () => openNote('vault:' + n.path) }, statusDot(n),
+    const cb = n.status === '진행 중' ? statusDot(n) : h('input', { type: 'checkbox', 'aria-label': '끝냄', onclick: (e) => e.stopPropagation(), onchange: async () => {
+      try { await api('/api/note/props', { method: 'POST', body: { path: 'vault:' + n.path, status: '완료' } }); toast('끝냈어요'); } catch (e) { toast(e.message); }
+      render();
+    } });
+    return h('div', { cls: 'hrow click', onclick: () => openNote('vault:' + n.path) }, cb,
       h('div', { cls: 'hmain' }, h('div', { cls: 'htitle' }, n.name), propChips(n, 'note', saveNote(n))),
-      editBtn(n, 'note'), h('span', { cls: 'hkind' }, '노트'));
+      editBtn(n, 'note'), h('span', { cls: 'hkind' }, n.status));
   };
   const LIMIT = 14;
-  const nowCard = card('지금 할 것', items.length, go('tasks'), h('div', { cls: 'hlist fill' },
-    items.length ? items.slice(0, LIMIT).map(nowRow) : [empty('남은 할 일과 진행 중 노트가 없어요')],
-    items.length > LIMIT ? h('a', { cls: 'more-line', onclick: go('para') }, `+ ${items.length - LIMIT}개 더 보기`) : null));
+  const nowCard = card('지금 할 것', items.length, go('para'), h('div', { cls: 'hlist fill' },
+    items.length ? items.slice(0, LIMIT).map(nowRow) : [empty(PA ? '진행 중이거나 일주일 안에 마감인 노트가 없어요' : '노트를 읽지 못했어요. 잠시 뒤 새로고침해 주세요')],
+    items.length > LIMIT ? h('a', { cls: 'more-line', onclick: go('para') }, `+ ${items.length - LIMIT}개 더 보기`) : null,
+    later ? h('a', { cls: 'more-line', onclick: go('para') }, `나중에 할 것 ${later}개 더 보기`) : null));
   // ---- 진행 중 프로젝트: 진척 막대 + 속성
   const pprojs = PA ? [...PA.doing, ...PA.backlog] : [];
   const projRow = (p) => h('div', { cls: 'hrow click', onclick: () => openNote('vault:' + p.path) }, statusDot(p),

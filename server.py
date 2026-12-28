@@ -374,7 +374,70 @@ def update_task(key: str, d: dict) -> dict:
                 ch["prio"] = c.get("prio", "")
         ls[i] = task_line({**t, **ch})
         p.write_text("\n".join(ls), encoding="utf-8")
+        if "status" in ch:
+            try:
+                note_follows(t, ch["status"])
+            except Exception as e:
+                print(f"할 일 노트 상태를 바꾸지 못함: {e}", file=sys.stderr)
         return parse_task(ls[i], i)
+
+
+# ---------- 할 일 줄 ↔ 이어진 노트(📝)의 상태 ----------
+# 라포 홈 '지금 할 것'은 노트를 보고 그린다. 그래서 한쪽을 바꾸면 다른 쪽도 따라가야 한다 (옵시디언 플러그인과 같은 규칙).
+def note_key(t: dict) -> str:
+    m = re.search(r"\[\[([^\]|#]+)", t.get("note") or "")
+    return unicodedata.normalize("NFC", m.group(1).strip()) if m else ""
+
+
+def line_status(t: dict, note_st: str) -> str:
+    """노트 상태가 이럴 때 할 일 줄의 상태: 완료 → x · 중단 → - · 시작 전/진행 중으로 되돌리면 다시 빈칸."""
+    if note_st == "완료" and t["status"] == " ":
+        return "x"
+    if note_st == "중단" and t["status"] != "-":
+        return "-"
+    if note_st in TODO_ST and t["status"] in "xX":
+        return " "
+    return t["status"]
+
+
+def note_follows(t: dict, status: str):
+    """할 일을 끝냄·지움·되돌림 → 노트도 완료·중단·시작 전. (LOCK 을 쥔 채로 부른다)"""
+    p = find_note(note_key(t)) if note_key(t) else None
+    if not p:
+        return
+    cur = str(frontmatter(p)[0].get("status") or "")
+    if not cur:                                  # 상태를 쓰지 않는 노트는 그대로
+        return
+    new = {"x": "완료", "-": "중단"}.get(status) or ("시작 전" if cur in ("완료", "중단") else cur)
+    if new != cur:
+        with WRITE_LOCK:
+            p.write_text(fm_set(p.read_text(encoding="utf-8"), {"status": new}), encoding="utf-8")
+
+
+def lines_follow(notes: dict):
+    """노트 {이름: 경로} 의 지금 상태대로 할 일.md 의 이어진 줄을 맞춘다."""
+    with LOCK:
+        tp = tasks_path()
+        if not notes or not tp.exists():
+            return
+        ls, hit = tp.read_text(encoding="utf-8").split("\n"), False
+        for i, l in enumerate(ls):
+            t = parse_task(l, i)
+            p = notes.get(note_key(t)) if t else None
+            if p:
+                st = line_status(t, str(frontmatter(p)[0].get("status") or ""))
+                if st != t["status"]:
+                    ls[i], hit = task_line({**t, "status": st}), True
+        if hit:
+            tp.write_text("\n".join(ls), encoding="utf-8")
+
+
+def follow_note(p: Path):
+    """라포에서 노트 상태를 바꾼 뒤 (노트는 이미 저장됨 — 여기서 실패해도 다음에 읽을 때 맞춰진다)"""
+    try:
+        lines_follow({unicodedata.normalize("NFC", p.stem): p})
+    except Exception as e:
+        print(f"할 일 상태를 바꾸지 못함: {e}", file=sys.stderr)
 
 
 # ---------- 메일 · 캘린더 (Rappo 가 플러그인 폴더에 써 둔 JSON) ----------
@@ -1523,6 +1586,8 @@ def save_note(d: dict) -> dict:
             new = fm_set(new, up)
         if new != cur:
             p.write_text(new, encoding="utf-8")
+    if new != cur:
+        follow_note(p)
     return {"ok": True, "hash": text_hash(new)}
 
 
@@ -1560,6 +1625,8 @@ def set_props(d: dict) -> dict:
             raise ValueError("바꿀 것이 없어요")
         new = fm_set(cur, up)
         p.write_text(new, encoding="utf-8")
+    if "status" in up:
+        follow_note(p)
     return {"ok": True}
 
 
@@ -1739,11 +1806,10 @@ def make_task_note(t: dict) -> str:
 def tasks_with_notes() -> list[dict]:
     """할 일 + 이어진 노트(📝)의 프로젝트 · 영역 · 상태 (화면에 함께 보여 주려고)."""
     ts = load_tasks()
-    want = {}
+    want, moved = {}, {}
     for t in ts:
-        m = re.search(r"\[\[([^\]|#]+)", t["note"] or "")
-        if m:
-            want.setdefault(unicodedata.normalize("NFC", m.group(1).strip()), []).append(t)
+        if note_key(t):
+            want.setdefault(note_key(t), []).append(t)
     if want:
         for p, rel in vault_notes():
             nm = unicodedata.normalize("NFC", p.stem)
@@ -1753,8 +1819,16 @@ def tasks_with_notes() -> list[dict]:
                     t["projects"], t["areas"] = link_names(fm.get("project")), link_names(fm.get("area"))
                     t["noteStatus"] = str(fm.get("status") or "")
                     t["noteWith"] = link_names(fm.get("with"), alias=True)
+                    st = line_status(t, t["noteStatus"])
+                    if st != t["status"]:            # 노트만 바뀜 (옵시디언·다른 기기에서) → 할 일도
+                        t["status"], moved[nm] = st, p
                 if not want:
                     break
+    if moved and not OFFLINE:                        # 연결이 끊긴 사본에서는 보여 주기만
+        try:
+            lines_follow(moved)
+        except Exception as e:
+            print(f"할 일 상태를 맞추지 못함: {e}", file=sys.stderr)
     return ts
 
 
@@ -2304,7 +2378,7 @@ def home_for(user: str) -> dict:
 
 def home() -> dict:
     td = date.today().isoformat()
-    ts = load_tasks()
+    ts = memo("tasks", tasks_with_notes)
     open_ = [t for t in ts if t["status"] == " "]
     late = [t for t in open_ if t["due"] and t["due"] < td]
     soon = [t for t in open_ if t["due"] and td <= t["due"] and (date.fromisoformat(t["due"]) - date.today()).days <= 3]
@@ -2315,7 +2389,7 @@ def home() -> dict:
     m = mails()
     now = datetime.now()
     return {"today": td, "label": f"{now.month}월 {now.day}일 {WEEK[now.weekday()]}요일", "host": socket.gethostname().split(".")[0],
-            "tasks": {"open": len(open_), "late": len(late), "soon": len(soon)},
+            "tasks": {"open": len(open_), "late": len(late), "soon": len(soon)}, "paraVault": (VAULT / "0. Inbox").is_dir(),
             "todayItems": today_items, "tomorrow": tm, "tomorrowItems": tomorrow_items, "mails": m["items"][:5], "mailCount": len(m["items"]), "recent": recent(),
             "spend": spend(), "days": upcoming_days(),
             "recentMail": sorted((x for x in m["recent"] + m["items"] if x.get("kind") == "person"), key=lambda x: x["when"], reverse=True)[:10]}

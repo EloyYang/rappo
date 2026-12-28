@@ -1260,11 +1260,12 @@ class TodoView {
     }
     if (t.status === '-') {
       const back = act.createEl('a', { text: '↩︎', attr: { 'aria-label': '되살리기' } });
-      back.onclick = async () => { await tk.update(t, { status: ' ' }); this.render(); };
+      back.onclick = async () => { await this.syncNote(t, '시작 전'); await tk.update(t, { status: ' ' }); setTimeout(() => this.render(), 300); };
     } else {
       const del = act.createEl('a', { text: '🗑', attr: { 'aria-label': '지우기 (잘못 생긴 할 일)' } });
       del.onclick = async () => {
         await tk.update(t, { status: '-' });
+        await this.syncNote(t, '중단');   // 노트가 '시작 전'으로 남으면 라포 홈 '지금 할 것'에 계속 나온다
         if (this.calIds.has(`task:${t.id}`)) new Notice('캘린더 일정은 그대로 둬요. 지운 일 목록에서 「📅 캘린더에서도 지우기」를 누르면 지워져요.', 8000);
         this.render();
       };
@@ -1981,15 +1982,20 @@ class ContactDash {
     // 지금 할 것 | 진행 중 프로젝트 → 영역 → 리소스 → 최근 연락 | 확인할 메일 | 이번 달 소비(분류별 도넛)
     const para = this.paraItems();
     const row1 = r.createDiv({ cls: 'rd-row' });
-    const taskNotes = new Set(open.map((t) => (/\[\[([^\]|]+)/.exec(t.note || '') || [])[1]).filter(Boolean));
+    // 노트를 보고 고른다: 진행 중이거나, 시작 전인데 마감이 7일 안(지난 것 포함). 웹 라포 홈과 같은 기준
+    const isNow = (end) => !!end && -daysSince(end) <= 7;
+    const later = para.notes.filter((n) => n.st !== '진행 중' && !isNow(n.end)).length;
+    const isPara = !!this.app.vault.getAbstractFileByPath('0. Inbox');
     const nowItems = [
-      ...open.map((t) => ({ kind: 'task', t, end: t.due || '', rank: PRIO_RANK[t.prio || ''] ?? 1 })),
-      ...para.notes.filter((n) => !taskNotes.has(n.f.basename)).map((n) => ({ kind: 'note', n, end: n.end, rank: n.st === '진행 중' ? 0.5 : 1.5 })),
+      ...para.notes.filter((n) => n.st === '진행 중' || isNow(n.end)).map((n) => ({ kind: 'note', n, end: n.end, rank: n.st === '진행 중' ? 0 : 1 })),
+      // PARA 를 쓰지 않는 볼트에는 할 일 노트가 없어서 할 일 목록에서 같은 기준으로
+      ...(isPara ? [] : open.filter((t) => isNow(t.due))).map((t) => ({ kind: 'task', t, end: t.due || '', rank: 1 + (PRIO_RANK[t.prio || ''] ?? 1) })),
     ].sort((a, b) => (a.end || '9999').localeCompare(b.end || '9999') || a.rank - b.rank);
-    const nb = section(row1.createDiv({ cls: 'rd-col' }), '지금 할 것', nowItems.length, modal('✅ 할 일', TodoView));
-    if (!nowItems.length) empty(nb, '남은 할 일과 진행 중 노트가 없어요');
+    const allNotes = this.paraOpen();
+    const nb = section(row1.createDiv({ cls: 'rd-col' }), '지금 할 것', nowItems.length, isPara && allNotes ? allNotes : modal('✅ 할 일', TodoView));
+    if (!nowItems.length) empty(nb, '진행 중이거나 일주일 안에 마감인 노트가 없어요');
     for (const it of nowItems.slice(0, 14)) {
-      if (it.kind === 'note') { this.paraLine(nb, it.n, '노트'); continue; }
+      if (it.kind === 'note') { this.paraLine(nb, it.n, '노트', true); continue; }
       const t = it.t, x = rowEl(nb);
       const c = x.createEl('input', { type: 'checkbox' });
       c.onchange = async () => { await P.tasks.setDone(t, true); this.render(); };
@@ -2000,6 +2006,10 @@ class ContactDash {
       x.createSpan({ cls: 'pa-kind', text: '할 일' });
     }
     if (nowItems.length > 14) nb.createDiv({ cls: 'rd-empty', text: `+ ${nowItems.length - 14}개 더 (전체 보기)` });
+    if (later) {
+      const m = nb.createDiv({ cls: 'rd-empty' }), s = `나중에 할 것 ${later}개 더 보기`;
+      if (allNotes) m.createEl('a', { text: s }).onclick = allNotes; else m.setText(s);
+    }
     const pb = section(row1.createDiv({ cls: 'rd-col' }), '진행 중 프로젝트', para.projects.filter((x) => x.st === '진행 중').length, this.paraOpen());
     if (!para.projects.length) empty(pb, '진행 중·시작 전 프로젝트가 없어요');
     for (const it of para.projects.slice(0, 10)) this.paraLine(pb, it);
@@ -2170,9 +2180,13 @@ class ContactDash {
     return dash ? () => app.workspace.getLeaf(false).openFile(dash) : null;
   }
   // 노트·프로젝트 한 줄: 상태 · 이름 · 영역/프로젝트 · 마감 · 다음 단계(▶/✓) · ✎ 편집
-  paraLine(box, it, kindTag) {
+  paraLine(box, it, kindTag, check) {
     const app = this.app;
     const x = box.createDiv({ cls: 'rd-list-row' });
+    if (check && it.st !== '진행 중') {   // 시작 전 노트를 바로 끝내기
+      const c = x.createEl('input', { type: 'checkbox', attr: { 'aria-label': '끝냄' } });
+      c.onchange = async () => { await app.fileManager.processFrontMatter(it.f, (fm) => { fm.status = '완료'; }); new Notice(`${it.f.basename} → 완료`); setTimeout(() => this.render(), 300); };
+    }
     x.createSpan({ cls: 'pa-pill ' + (it.st === '진행 중' ? 'is-doing' : 'is-todo'), text: it.st === '시작 안 함' ? '시작 전' : it.st });
     const a = x.createEl('a', { cls: 'rd-text rd-link', text: it.f.basename });
     a.onclick = (e) => app.workspace.getLeaf(e.metaKey || e.ctrlKey ? 'tab' : false).openFile(it.f);
